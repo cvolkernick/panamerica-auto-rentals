@@ -6,6 +6,7 @@ import type { PortalD1 } from "../../lib/portal/d1";
 import type { PortalEnv } from "../../lib/portal/env";
 import { createImportPreview } from "../../lib/portal/import/service";
 import type { PlatformMapper } from "../../lib/portal/import/types";
+import { currentMonthEastern } from "../../lib/portal/ledger";
 import {
   carLedgerStart,
   clampToLedgerStart,
@@ -15,6 +16,7 @@ import {
 } from "../../lib/portal/ledger-start";
 import { tripsForCars } from "../../lib/portal/managers";
 import { listExpenses } from "../../lib/portal/money-store";
+import { nextMonth } from "../../lib/portal/statement";
 import { listIncome } from "../../lib/portal/team-store";
 import { call, DEALER, devEnv, PANAMERICA, requireDb, startLedgerEarly } from "./support";
 
@@ -64,6 +66,18 @@ const stubMapper: PlatformMapper = {
 };
 
 const VIN = "1TSTLDGR000000001";
+
+/**
+ * Statement history runs from the first activity month through the later of
+ * the last activity month and the current month (America/New_York).
+ */
+function historyMonths(first: string, lastActivity: string): string[] {
+  const current = currentMonthEastern();
+  const end = current > lastActivity ? current : lastActivity;
+  const months: string[] = [];
+  for (let month = first; month <= end; month = nextMonth(month)) months.push(month);
+  return months;
+}
 
 async function addCar(env: PortalEnv, ownerId = 1, vin = VIN, plate = "LDGR001"): Promise<number> {
   const created = await call(env, "POST", "/api/portal/admin/cars", {
@@ -189,7 +203,7 @@ describe("ledger start date", () => {
     assert.equal(nov.statement.incomeCents, 15000);
     assert.equal(nov.statement.expenseCents, 1000);
     assert.equal(nov.statement.trips.length, 2);
-    assert.deepEqual(nov.history.map((row) => row.month), ["2026-11"]);
+    assert.deepEqual(nov.history.map((row) => row.month), historyMonths("2026-11", "2026-11"));
     assert.equal(nov.history[0].openingBalanceCents, 0);
     const oct = await statement(env, carId, "2026-10");
     assert.equal(oct.statement.openingBalanceCents, 0);
@@ -282,7 +296,7 @@ describe("ledger start date", () => {
     assert.equal(nov.ledgerStartDate, "2026-10-01");
     // October now counts: OLD2 (30000) less the October expense (7000) less its fee.
     assert.notEqual(nov.statement.openingBalanceCents, 0);
-    assert.deepEqual(nov.history.map((row) => row.month), ["2026-10", "2026-11"]);
+    assert.deepEqual(nov.history.map((row) => row.month), historyMonths("2026-10", "2026-11"));
     const other = await addCar(env, 1, "1TSTLDGR000000002", "LDGR002");
     assert.equal((await statement(env, other, "2026-11")).ledgerStartDate, "2026-11-01");
   });
