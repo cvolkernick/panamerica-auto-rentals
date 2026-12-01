@@ -18,6 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { carAdminHref } from "@/lib/portal/car-path";
 import { formatMonthLabel, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
+import { isApexHost } from "@/lib/portal/hosts";
+import { managerLedgerHref, managerPathTarget, type ManagerPathTarget } from "@/lib/portal/manager-path";
 import {
   bpsToPercentLabel,
   percentToBps,
@@ -26,6 +28,8 @@ import {
   type ManagerJson,
 } from "@/lib/portal/managers";
 import type { CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
+
+import { ManagerLedger } from "./manager-ledger";
 
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
@@ -49,6 +53,10 @@ type ManagerRow = ManagerJson & {
   accruedCents: number;
   feeCents: number;
   tripCount: number;
+  monthShareCents: number;
+  balanceOwedCents: number;
+  endingOwedCents: number;
+  overpaidCents: number;
 };
 
 type Detail = { manager: ManagerJson; assignments: AssignmentJson[]; accrual: ManagerAccrual };
@@ -96,9 +104,19 @@ export function ManagersAdmin() {
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  const [pathTarget, setPathTarget] = useState<ManagerPathTarget | "pending">("pending");
+  const [listMonth, setListMonth] = useState("");
 
   useEffect(() => {
     let cancelled = false;
+    if (isApexHost(window.location.hostname)) {
+      const target = new URL(window.location.href);
+      target.hostname = "www.panamericafleet.com";
+      target.protocol = "https:";
+      window.location.replace(target.toString());
+      return;
+    }
+    const target = managerPathTarget(window.location.pathname);
     (async () => {
       const session = await portalRequest<SessionJson>("/api/portal/session");
       if (cancelled) return;
@@ -112,8 +130,14 @@ export function ManagersAdmin() {
         setEmail(session.data?.email ?? "");
         return setGate({ kind: "not-admin" });
       }
+      setEmail(session.data.email);
+      setPathTarget(target);
+      if (target !== "list") {
+        setGate({ kind: "ready" });
+        return;
+      }
       const [managerResult, carResult, ownerResult] = await Promise.all([
-        portalRequest<{ managers: ManagerRow[]; currentAssignments: AssignmentJson[] }>(
+        portalRequest<{ managers: ManagerRow[]; currentAssignments: AssignmentJson[]; month: string }>(
           "/api/portal/admin/managers"
         ),
         portalRequest<{ cars: CarJson[] }>("/api/portal/admin/cars"),
@@ -123,7 +147,7 @@ export function ManagersAdmin() {
       if (!managerResult.ok || !managerResult.data || !carResult.ok || !carResult.data) {
         return setGate({ kind: "error" });
       }
-      setEmail(session.data.email);
+      setListMonth(managerResult.data.month);
       setManagers(managerResult.data.managers);
       setCurrent(managerResult.data.currentAssignments);
       setCars(carResult.data.cars);
@@ -405,13 +429,32 @@ export function ManagersAdmin() {
       </PortalShell>
     );
   }
-  if (gate.kind === "loading" || gate.kind === "error") {
+  if (gate.kind === "loading" || gate.kind === "error" || pathTarget === "pending") {
     return (
       <PortalShell eyebrow="Admin" title="Managers">
-        <PortalNotice>{gate.kind === "loading" ? "Loading." : "Could not load the portal. Refresh and try again."}</PortalNotice>
+        <PortalNotice>{gate.kind === "error" ? "Could not load the portal. Refresh and try again." : "Loading."}</PortalNotice>
       </PortalShell>
     );
   }
+  if (typeof pathTarget === "object") {
+    return <ManagerLedger managerId={pathTarget.id} email={email} />;
+  }
+  if (pathTarget === "not-found") {
+    return (
+      <PortalShell eyebrow="Admin" title="Manager not found">
+        <p className="mt-4 max-w-2xl text-base leading-relaxed text-white/70">
+          That manager is not in the portal.
+        </p>
+        <div className="mt-6">
+          <Link href="/admin/managers/" className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white">
+            Back
+          </Link>
+        </div>
+      </PortalShell>
+    );
+  }
+
+  const monthLabel = listMonth ? formatMonthLabel(listMonth) : "This month";
 
   return (
     <PortalShell
@@ -421,7 +464,8 @@ export function ManagersAdmin() {
         <>
           Signed in as {email}. Each manager earns one share of the company fee on every trip
           that starts while they manage the car. Each car has one manager at a time; reassigning
-          keeps the history. Payouts to managers and reimbursement claims come in a later phase.
+          keeps the history. {monthLabel}&apos;s share and the balance owed include approved
+          reimbursements and subtract payouts recorded so far.
         </>
       }
       actions={
@@ -443,7 +487,10 @@ export function ManagersAdmin() {
           {managers.length === 0 ? (
             <p className="text-white/70">No managers yet. Add one below.</p>
           ) : (
-            <table className="w-full min-w-[640px] text-sm">
+            <table className="w-full min-w-[960px] text-sm">
+              <caption className="sr-only">
+                Managers, with {monthLabel.toLowerCase()} share and balance owed
+              </caption>
               <thead>
                 <tr>
                   <th className={th}>Name</th>
@@ -453,6 +500,8 @@ export function ManagersAdmin() {
                   <th className={th}>Trips</th>
                   <th className={th}>Company fee</th>
                   <th className={th}>Accrued share</th>
+                  <th className={th}>This month&apos;s share</th>
+                  <th className={th}>Balance owed</th>
                   <th className={th} />
                 </tr>
               </thead>
@@ -460,7 +509,11 @@ export function ManagersAdmin() {
                 {managers.map((m) => (
                   <Fragment key={m.id}>
                   <tr className="border-t border-white/10">
-                    <td className={td}>{m.name}</td>
+                    <td className={td}>
+                      <Link href={managerLedgerHref(m.id, listMonth || undefined)} className="font-bold text-gold hover:underline">
+                        {m.name}
+                      </Link>
+                    </td>
                     <td className={`${td} wrap-anywhere`}>{m.accountEmail ?? "Not linked"}</td>
                     <td className={td}>
                       {shareLabel(m.shareBps)}
@@ -478,7 +531,18 @@ export function ManagersAdmin() {
                     <td className={td}>{m.tripCount}</td>
                     <td className={td}>{usd(m.feeCents)}</td>
                     <td className={`${td} font-bold text-white`}>{usd(m.accruedCents)}</td>
+                    <td className={`${td} font-bold text-white`}>{usd(m.monthShareCents)}</td>
+                    <td className={`${td} font-bold text-white`}>
+                      {usd(m.balanceOwedCents)}
+                      {m.overpaidCents > 0 ? (
+                        <span className="block text-xs font-normal text-white/55">Overpaid {usd(m.overpaidCents)}</span>
+                      ) : null}
+                    </td>
                     <td className={`${td} whitespace-nowrap`}>
+                      <Link href={managerLedgerHref(m.id, listMonth || undefined)} className="text-gold hover:underline">
+                        Ledger
+                      </Link>{" "}
+                      ·{" "}
                       <button type="button" className="text-gold hover:underline" onClick={() => openDetail(m.id)}>
                         Details
                       </button>{" "}
@@ -516,7 +580,7 @@ export function ManagersAdmin() {
                   </tr>
                   {inviteLinks.invites[m.id] && addedId !== m.id && detail?.manager.id !== m.id ? (
                     <tr>
-                      <td colSpan={8} className="pb-4">
+                      <td colSpan={10} className="pb-4">
                         <InviteLinkPanel
                           url={inviteLinks.invites[m.id].url}
                           copied={inviteLinks.invites[m.id].copied}

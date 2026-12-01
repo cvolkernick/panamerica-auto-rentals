@@ -8,3 +8,6 @@
 /plans/  /management/  301
 /admin/cars/*  /admin/cars/  200
 /admin/imports/*  /admin/imports/  200
+# One static shell for /admin/managers/<id>/. The id stays in the browser URL.
+# public/_routes.json excludes /admin/managers/* so this rewrite runs.
+/admin/managers/*  /admin/managers/  200

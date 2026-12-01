@@ -156,11 +156,14 @@ test("old plans URLs redirect exactly and stay outside Functions", () => {
 test("functions are not invoked for public routes", () => {
   const routes = JSON.parse(source("public/_routes.json")) as FunctionRoutes;
   assert.deepEqual(routes.include, ["/owner", "/owner/*", "/manager", "/manager/*", "/admin", "/admin/*", "/api/portal/*", "/sign-in", "/sign-in/*"]);
-  assert.deepEqual(routes.exclude, ["/admin/cars/*", "/admin/imports/*"]);
+  assert.deepEqual(routes.exclude, ["/admin/cars/*", "/admin/imports/*", "/admin/managers/*"]);
   assert.equal(functionsInvokedFor("/admin/cars/ABC1234", routes), false);
   assert.equal(functionsInvokedFor("/admin/cars/ABC1234/", routes), false);
   assert.equal(functionsInvokedFor("/admin/imports/1", routes), false);
   assert.equal(functionsInvokedFor("/admin/imports/1/", routes), false);
+  assert.equal(functionsInvokedFor("/admin/managers/12", routes), false);
+  assert.equal(functionsInvokedFor("/admin/managers/12/", routes), false);
+  assert.equal(functionsInvokedFor("/admin/managers/", routes), false);
   assert.equal(functionsInvokedFor("/api/portal/admin/cars/by-plate/ABC1234", routes), true);
   for (const path of ["/", "/fleet", "/fleet/", "/plans", "/plans/", "/management", "/management/", "/about", "/contact/", "/sitemap.xml", "/robots.txt"]) {
     assert.equal(functionsInvokedFor(path, routes), false, path);

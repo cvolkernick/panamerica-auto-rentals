@@ -1,10 +1,16 @@
 /**
  * Admin-only manager routes (phase 1). The caller has already checked isAdmin and CSRF.
  *
- *   GET   /api/portal/admin/managers                  list + current cars + accrued share
+ *   GET   /api/portal/admin/managers                  list + current cars + accrued share,
+ *                                                     this month's share, and balance owed (?month=YYYY-MM)
  *   POST  /api/portal/admin/managers                  { name, email, shareBps, effectiveFrom } (new account + first rate)
  *                                                     or { name, ownerId, confirm: true, shareBps, effectiveFrom } (existing account)
  *   GET   /api/portal/admin/managers/:id              manager, rate history, assignment history, accrual
+ *   GET   /api/portal/admin/managers/:id/ledger       monthly report and owed balance (?month=YYYY-MM)
+ *   POST  /api/portal/admin/managers/:id/payouts      { date, amountCents, note }
+ *   DELETE /api/portal/admin/managers/:id/payouts/:payoutId
+ *   POST  /api/portal/admin/managers/:id/reimbursements  { date, amountCents, description, plate? } (approved)
+ *   DELETE /api/portal/admin/managers/:id/reimbursements/:reimbursementId
  *   PATCH /api/portal/admin/managers/:id              { name } (share changes go through rates)
  *   GET   /api/portal/admin/managers/:id/rates        dated share history
  *   POST  /api/portal/admin/managers/:id/rates        { shareBps, effectiveFrom } forward only
@@ -21,7 +27,29 @@ import { getCarById, getOwnerByEmail, getOwnerById, getPasswordHash, uniqueField
 import type { PortalD1 } from "./d1";
 import { json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, MANAGER_INVITE_URL_PREFIX } from "./invite";
-import { todayEastern } from "./ledger";
+import { currentMonthEastern, todayEastern } from "./ledger";
+import {
+  dateBeforeFloor,
+  deleteManagerPayout,
+  deleteManagerReimbursement,
+  getManagerPayout,
+  getManagerReimbursement,
+  insertManagerPayout,
+  insertManagerReimbursement,
+  isMissingManagerLedgerTable,
+  ledgerFloorForWrite,
+  listCarFloors,
+  listMoneyForManager,
+  loadLedgerRows,
+  managerLedgerReady,
+  managerLedgerReport,
+  migrationPending,
+  parseManagerPayout,
+  parseManagerReimbursement,
+  payoutJson,
+  reimbursementJson,
+} from "./manager-ledger";
+import { parseLedgerMonth } from "./validate";
 import {
   assignmentJson,
   closeAssignment,
@@ -156,26 +184,44 @@ export async function routeAdminManagers(
 ): Promise<Response | null> {
   if (path === "/api/portal/admin/managers") {
     if (method === "GET") {
-      const [managers, assignments, allRates] = await Promise.all([
+      const monthRaw = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
+      if (!monthRaw.ok) return validationError(monthRaw.fields);
+      const month = monthRaw.value ?? currentMonthEastern();
+      const [managers, assignments, allRates, floors, tables] = await Promise.all([
         listManagers(db),
         listAllAssignments(db),
         listAllRates(db),
+        listCarFloors(db),
+        loadLedgerRows(db, null),
       ]);
       const today = todayEastern();
+      const currentMonth = currentMonthEastern();
       const rows = [];
       for (const manager of managers) {
-        const mine = assignments.filter((row) => Number(row.manager_id) === Number(manager.id));
-        const rates = allRates.filter((row) => Number(row.manager_id) === Number(manager.id));
+        const id = Number(manager.id);
+        const mine = assignments.filter((row) => Number(row.manager_id) === id);
+        const rates = allRates.filter((row) => Number(row.manager_id) === id);
         const accrual = await managerAccrual(db, rates, mine);
+        const money = listMoneyForManager({
+          shareByMonth: accrual.months,
+          reimbursements: tables.reimbursements.filter((row) => Number(row.manager_id) === id),
+          payouts: tables.payouts.filter((row) => Number(row.manager_id) === id),
+          floors,
+          month,
+          currentMonth,
+        });
         rows.push({
           ...managerJson(manager, rates, today),
           currentCars: mine.filter((row) => row.end_date === null).map(assignmentJson),
           accruedCents: accrual.accruedCents,
           feeCents: accrual.feeCents,
           tripCount: accrual.tripCount,
+          ...money,
         });
       }
       return json({
+        month,
+        ledgerReady: tables.ready,
         managers: rows,
         currentAssignments: assignments.filter((row) => row.end_date === null).map(assignmentJson),
       });
@@ -261,6 +307,105 @@ export async function routeAdminManagers(
     const row = await getManager(db, id);
     if (!row) return notFound();
     return json(await managerDetail(db, row));
+  }
+
+  const ledgerMatch = path.match(/^\/api\/portal\/admin\/managers\/([1-9]\d*)\/ledger$/);
+  if (ledgerMatch) {
+    const id = parsePathId(ledgerMatch[1]);
+    if (id === null) return notFound();
+    const existing = await getManager(db, id);
+    if (!existing) return notFound();
+    if (method !== "GET") return methodNotAllowed("GET");
+    const monthRaw = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
+    if (!monthRaw.ok) return validationError(monthRaw.fields);
+    const month = monthRaw.value ?? currentMonthEastern();
+    const [rates, assignments] = await Promise.all([listRates(db, id), listAssignmentsForManager(db, id)]);
+    return json(await managerLedgerReport(db, existing, rates, assignments, month));
+  }
+
+  const payoutItem = path.match(/^\/api\/portal\/admin\/managers\/([1-9]\d*)\/payouts\/([1-9]\d*)$/);
+  if (payoutItem) {
+    const id = parsePathId(payoutItem[1]);
+    const payoutId = parsePathId(payoutItem[2]);
+    if (id === null || payoutId === null) return notFound();
+    if (!(await getManager(db, id))) return notFound();
+    if (method !== "DELETE") return methodNotAllowed("DELETE");
+    if (!(await managerLedgerReady(db))) return migrationPending();
+    const changes = await deleteManagerPayout(db, id, payoutId);
+    if (changes !== 1) return notFound();
+    return json({ ok: true });
+  }
+
+  const payoutsMatch = path.match(/^\/api\/portal\/admin\/managers\/([1-9]\d*)\/payouts$/);
+  if (payoutsMatch) {
+    const id = parsePathId(payoutsMatch[1]);
+    if (id === null) return notFound();
+    if (!(await getManager(db, id))) return notFound();
+    if (method !== "POST") return methodNotAllowed("POST");
+    if (!(await managerLedgerReady(db))) return migrationPending();
+    const body = await readJson(request);
+    if (!body.ok) return body.response;
+    const parsed = parseManagerPayout(body.value, todayEastern());
+    if (!parsed.ok) return validationError(parsed.fields);
+    const floor = await ledgerFloorForWrite(db, null);
+    if (!floor.ok) return validationError(floor.fields);
+    const early = dateBeforeFloor(parsed.value.date, floor.floor);
+    if (early) return validationError(early);
+    try {
+      const payoutId = await insertManagerPayout(db, id, parsed.value, actorId);
+      const row = await getManagerPayout(db, id, payoutId);
+      if (!row) return json({ error: "server_error" }, 500);
+      return json({ payout: payoutJson(row) }, 201);
+    } catch (error) {
+      if (isMissingManagerLedgerTable(error)) return migrationPending();
+      throw error;
+    }
+  }
+
+  const reimbursementItem = path.match(
+    /^\/api\/portal\/admin\/managers\/([1-9]\d*)\/reimbursements\/([1-9]\d*)$/
+  );
+  if (reimbursementItem) {
+    const id = parsePathId(reimbursementItem[1]);
+    const reimbursementId = parsePathId(reimbursementItem[2]);
+    if (id === null || reimbursementId === null) return notFound();
+    if (!(await getManager(db, id))) return notFound();
+    if (method !== "DELETE") return methodNotAllowed("DELETE");
+    if (!(await managerLedgerReady(db))) return migrationPending();
+    const changes = await deleteManagerReimbursement(db, id, reimbursementId);
+    if (changes !== 1) return notFound();
+    return json({ ok: true });
+  }
+
+  const reimbursementsMatch = path.match(/^\/api\/portal\/admin\/managers\/([1-9]\d*)\/reimbursements$/);
+  if (reimbursementsMatch) {
+    const id = parsePathId(reimbursementsMatch[1]);
+    if (id === null) return notFound();
+    if (!(await getManager(db, id))) return notFound();
+    if (method !== "POST") return methodNotAllowed("POST");
+    if (!(await managerLedgerReady(db))) return migrationPending();
+    const body = await readJson(request);
+    if (!body.ok) return body.response;
+    const parsed = parseManagerReimbursement(body.value, todayEastern());
+    if (!parsed.ok) return validationError(parsed.fields);
+    const floor = await ledgerFloorForWrite(db, parsed.value.plate);
+    if (!floor.ok) return validationError(floor.fields);
+    const early = dateBeforeFloor(parsed.value.date, floor.floor);
+    if (early) return validationError(early);
+    try {
+      const reimbursementId = await insertManagerReimbursement(
+        db,
+        id,
+        { ...parsed.value, plate: floor.plate },
+        actorId
+      );
+      const row = await getManagerReimbursement(db, id, reimbursementId);
+      if (!row) return json({ error: "server_error" }, 500);
+      return json({ reimbursement: reimbursementJson(row) }, 201);
+    } catch (error) {
+      if (isMissingManagerLedgerTable(error)) return migrationPending();
+      throw error;
+    }
   }
 
   const managerMatch = path.match(/^\/api\/portal\/admin\/managers\/([1-9]\d*)$/);
