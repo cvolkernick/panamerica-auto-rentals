@@ -142,3 +142,5 @@ export type StatementJson = CarStatementJson["statement"];
 export type StatementHistoryJson = CarStatementJson["history"][number];
 
 export type PayoutJson = ReturnType<typeof import("./statement-store").payoutJson>;
+
+export type ManagerLedgerJson = Awaited<ReturnType<typeof import("./manager-ledger").managerLedgerReport>>;
