@@ -46,6 +46,11 @@ export const WHEELBASE_REFUND_TYPES = ["Refund", "Reversal"] as const;
 const KNOWN_TYPES = new Set<string>(WHEELBASE_KNOWN_TYPES);
 const REFUND_TYPES = new Set<string>(WHEELBASE_REFUND_TYPES);
 
+/** Wheelbase labels a shortened-trip refund to the renter as "Owner Refund". */
+export function isOwnerRefundType(typeRaw: string): boolean {
+  return typeRaw.trim().toLowerCase().replace(/[\s_-]+/g, "") === "ownerrefund";
+}
+
 const TRANSACTION_DETAIL_KEYS = [
   "Date",
   "Deposit Date",
@@ -143,6 +148,39 @@ export type KnownTxn = {
   wheelbaseFee: number;
   pending: boolean;
 };
+
+/**
+ * An Owner Refund is money returned to the renter, taken out of that trip's
+ * payout. It is never owner income and never an expense. Sign does not matter:
+ * a positive or parenthesized Amount, Credit, or Debit still reduces payout.
+ *
+ * When Credit or Debit already show a movement, the deduction is the absolute
+ * net. When both are zero, the deduction is |Amount| minus returned card and
+ * Wheelbase fees (the same clawback shape as a Reversal), or |Amount| if that
+ * would go negative. Returned fees also come off platform fees.
+ */
+export function ownerRefundMovement(
+  amount: number,
+  credit: number,
+  debit: number,
+  ccFee: number,
+  wheelbaseFee: number
+): Pick<KnownTxn, "credit" | "debit" | "ccFee" | "wheelbaseFee"> {
+  const feeAbs = Math.abs(ccFee) + Math.abs(wheelbaseFee);
+  let deduction: number;
+  if (credit !== 0 || debit !== 0) {
+    deduction = Math.abs(credit - debit);
+  } else {
+    const amountAbs = Math.abs(amount);
+    deduction = amountAbs > feeAbs ? amountAbs - feeAbs : amountAbs;
+  }
+  return {
+    credit: 0,
+    debit: deduction,
+    ccFee: Math.abs(ccFee) === 0 ? 0 : -Math.abs(ccFee),
+    wheelbaseFee: Math.abs(wheelbaseFee) === 0 ? 0 : -Math.abs(wheelbaseFee),
+  };
+}
 
 export type RefundTxn = {
   rowNumber: number;
@@ -266,7 +304,7 @@ function parseWheelbase(
       return;
     }
     bookingsWithRows.add(bookingId);
-    if (!KNOWN_TYPES.has(typeRaw) && !REFUND_TYPES.has(typeRaw)) {
+    if (!KNOWN_TYPES.has(typeRaw) && !REFUND_TYPES.has(typeRaw) && !isOwnerRefundType(typeRaw)) {
       reviewItems.push({
         rowNumber,
         kind: "unknown_type",
@@ -281,7 +319,8 @@ function parseWheelbase(
     const debit = parseMoneyOrZero(record.Debit ?? "");
     const ccFee = parseMoneyOrZero(record["CC Fee"] ?? "");
     const wheelbaseFee = parseMoneyOrZero(record["Wheelbase Fee"] ?? "");
-    const amount = REFUND_TYPES.has(typeRaw) ? parseMoneyToCents(record.Amount ?? "") : 0;
+    const amount =
+      REFUND_TYPES.has(typeRaw) || isOwnerRefundType(typeRaw) ? parseMoneyToCents(record.Amount ?? "") : 0;
     if (
       deposit === "bad" ||
       credit === null ||
@@ -297,6 +336,17 @@ function parseWheelbase(
         typeRaw,
         detail: detailFrom(record, TRANSACTION_DETAIL_KEYS, { bookingId, reason: "unparsed_amount_or_date" }),
       });
+      return;
+    }
+    if (isOwnerRefundType(typeRaw)) {
+      const movement = ownerRefundMovement(amount, credit, debit, ccFee, wheelbaseFee);
+      const ownerBucket = knownByBooking.get(bookingId) ?? [];
+      ownerBucket.push({
+        bookingId,
+        ...movement,
+        pending: deposit === "pending",
+      });
+      knownByBooking.set(bookingId, ownerBucket);
       return;
     }
     if (REFUND_TYPES.has(typeRaw)) {
