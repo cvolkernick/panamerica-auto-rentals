@@ -399,7 +399,7 @@ async function statementOf(env: PortalEnv, carId: number, month: string, owner =
 }
 
 describe("statement API", () => {
-  test("onboarding expense, fee on revenue, and payout only once positive", async () => {
+  test("onboarding expense, fee on revenue, and a per-car net that carries", async () => {
     const env = devEnv(PANAMERICA);
     const created = await call(env, "POST", "/api/portal/admin/cars", carBody());
     const carId = (created.data?.car as { id: number }).id;
@@ -418,20 +418,20 @@ describe("statement API", () => {
     ]);
     const oct = await statementOf(env, carId, "2025-10");
     assert.equal(oct.statement.closingBalanceCents, -80000);
-    assert.equal(oct.statement.payoutDueCents, 0);
     assert.equal(oct.statement.managementFeeCents, 0);
     const nov = await statementOf(env, carId, "2025-11");
     assert.equal(nov.statement.openingBalanceCents, -80000);
     assert.equal(nov.statement.managementFeeCents, 10000);
     assert.equal(nov.statement.closingBalanceCents, -40000);
-    assert.equal(nov.statement.payoutDueCents, 0);
     const dec = await statementOf(env, carId, "2025-12");
     assert.equal(dec.statement.incomeCents, 100000);
     assert.equal(dec.statement.managementFeeCents, 15000);
     assert.equal(dec.statement.closingBalanceCents, 45000);
-    assert.equal(dec.statement.payoutDueCents, 45000);
     assert.equal(dec.statement.trips.length, 2);
-    assert.equal(dec.totalPayoutDueCents, 45000);
+    // No payout lines on a per-car statement or its history.
+    assert.deepEqual(Object.keys(dec).filter((key) => /payout/i.test(key)), []);
+    assert.deepEqual(Object.keys(dec.statement).filter((key) => /payout|paid|ending|overpaid/i.test(key)), []);
+    assert.deepEqual(Object.keys(dec.history[0]).filter((key) => /payout|paid|ending|overpaid/i.test(key)), []);
     const before = await statementOf(env, carId, "2025-08");
     assert.equal(before.statement.closingBalanceCents, 0);
     assert.equal(before.statement.trips.length, 0);
@@ -439,7 +439,7 @@ describe("statement API", () => {
     assert.equal(/guest/i.test(text), false);
   });
 
-  test("admin records and deletes payouts; owners read only their own cars", async () => {
+  test("admin records and deletes owner-level payouts; owners read only their own fleet", async () => {
     const env = devEnv(PANAMERICA);
     const own = await call(env, "POST", "/api/portal/admin/cars", carBody());
     const ownId = (own.data?.car as { id: number }).id;
@@ -456,52 +456,55 @@ describe("statement API", () => {
       "S1,1TSTCAR0000000001,2025-11-03,2025-11-06,10000,,Completed",
       "S2,1TSTCAR0000000002,2025-11-03,2025-11-06,20000,,Completed",
     ]);
-    const paid = await call(env, "POST", `/api/portal/admin/cars/${otherId}/payouts`, {
+    const paid = await call(env, "POST", "/api/portal/admin/owners/2/payouts", {
       periodMonth: "2025-11",
       paidDate: "2025-12-05",
       amountCents: 16000,
       note: "November",
     });
     assert.equal(paid.status, 201, paid.text);
-    const payoutId = (paid.data?.payout as { id: number }).id;
-    const bad = await call(env, "POST", `/api/portal/admin/cars/${otherId}/payouts`, {
+    const payout = paid.data?.payout as { id: number };
+    assert.equal("carId" in payout, false);
+    const bad = await call(env, "POST", "/api/portal/admin/owners/2/payouts", {
       periodMonth: "2025-11",
       paidDate: "2025-12-05",
       amountCents: 100,
       note: "routing 021000021",
     });
     assert.equal(bad.status, 400);
+    // The old per-car payout routes are gone.
+    assert.equal((await call(env, "POST", `/api/portal/admin/cars/${otherId}/payouts`, { amountCents: 1 })).status, 404);
+    assert.equal((await call(env, "GET", `/api/portal/admin/cars/${otherId}/payouts`)).status, 404);
 
     const dealer = { ...env, PORTAL_DEV_EMAIL: DEALER };
     const mine = await statementOf(dealer, otherId, "2025-11", true);
-    assert.equal(mine.statement.paidCents, 16000);
-    assert.equal(mine.statement.payoutDueCents, 0);
-    assert.equal(mine.statement.payouts.length, 1);
+    assert.equal(/payouts|payoutDue|paidCents|endingBalance|overpaid|payout due/i.test(JSON.stringify(mine)), false);
     assert.equal((await call(dealer, "GET", `/api/portal/cars/${ownId}/statement?month=2025-11`)).status, 404);
-    assert.equal((await call(dealer, "GET", `/api/portal/cars/${ownId}/payouts`)).status, 404);
-    const list = await call(dealer, "GET", `/api/portal/cars/${otherId}/payouts`);
-    assert.equal(list.status, 200);
-    assert.equal((list.data?.payouts as unknown[]).length, 1);
+    assert.equal((await call(dealer, "GET", `/api/portal/cars/${otherId}/payouts`)).status, 404);
+    const fleet = await call(dealer, "GET", "/api/portal/fleet/statement?month=2025-11");
+    assert.equal(fleet.status, 200, fleet.text);
+    assert.equal((fleet.data?.cars as unknown[]).length, 1);
+    assert.equal((fleet.data?.payouts as { throughMonthCents: number }).throughMonthCents, 16000);
+    assert.equal(fleet.data?.amountDueCents, 0);
     assert.equal((await call(dealer, "GET", `/api/portal/admin/cars/${otherId}/statement?month=2025-11`)).status, 403);
-    assert.equal((await call(dealer, "POST", `/api/portal/admin/cars/${otherId}/payouts`, {
+    assert.equal((await call(dealer, "GET", "/api/portal/admin/owners/2/fleet-statement?month=2025-11")).status, 403);
+    assert.equal((await call(dealer, "POST", "/api/portal/admin/owners/2/payouts", {
       periodMonth: "2025-11",
       paidDate: "2025-12-05",
       amountCents: 1,
     })).status, 403);
-    assert.equal((await call(dealer, "DELETE", `/api/portal/admin/cars/${otherId}/payouts/${payoutId}`)).status, 403);
-    assert.equal((await call(dealer, "POST", `/api/portal/cars/${otherId}/payouts`, { amountCents: 1 })).status, 404);
-    // The admin's own car is unaffected by the dealer car's payout.
-    const adminCar = await statementOf(env, ownId, "2025-11");
-    assert.equal(adminCar.statement.paidCents, 0);
-    assert.equal(adminCar.statement.payoutDueCents, 8000);
-    // Wrong car id in the path cannot delete another car's payout.
-    assert.equal((await call(env, "DELETE", `/api/portal/admin/cars/${ownId}/payouts/${payoutId}`)).status, 404);
-    assert.equal((await call(env, "DELETE", `/api/portal/admin/cars/${otherId}/payouts/${payoutId}`)).status, 200);
-    const after = await statementOf(env, otherId, "2025-11");
-    assert.equal(after.statement.paidCents, 0);
-    assert.equal(after.statement.payoutDueCents, 16000);
-    // A car with payouts cannot be deleted.
-    await call(env, "POST", `/api/portal/admin/cars/${otherId}/payouts`, {
+    assert.equal((await call(dealer, "DELETE", `/api/portal/admin/owners/2/payouts/${payout.id}`)).status, 403);
+    // The admin's own fleet is unaffected by the dealer's payout.
+    const adminFleet = await call(env, "GET", "/api/portal/fleet/statement?month=2025-11");
+    assert.equal((adminFleet.data?.payouts as { throughMonthCents: number }).throughMonthCents, 0);
+    assert.equal(adminFleet.data?.amountDueCents, 8000);
+    // A payout id under the wrong owner cannot be deleted.
+    assert.equal((await call(env, "DELETE", `/api/portal/admin/owners/1/payouts/${payout.id}`)).status, 404);
+    assert.equal((await call(env, "DELETE", `/api/portal/admin/owners/2/payouts/${payout.id}`)).status, 200);
+    const after = await call(env, "GET", "/api/portal/admin/owners/2/fleet-statement?month=2025-11");
+    assert.equal(after.data?.amountDueCents, 16000);
+    // A car that holds a payout row cannot be deleted.
+    await call(env, "POST", "/api/portal/admin/owners/2/payouts", {
       periodMonth: "2025-11",
       paidDate: "2025-12-05",
       amountCents: 100,
@@ -510,13 +513,13 @@ describe("statement API", () => {
     assert.equal(blocked.status, 409);
   });
 
-  test("a re-import after a payout never edits the payout; the difference flows into the balance", async () => {
+  test("a re-import after a payout never edits the payout; the difference flows into the fleet balance", async () => {
     const env = devEnv(PANAMERICA);
     const created = await call(env, "POST", "/api/portal/admin/cars", carBody());
     const carId = (created.data?.car as { id: number }).id;
     await startLedgerEarly(env, carId);
     await importStub(env, ["S1,1TSTCAR0000000001,2025-09-03,2025-09-06,10000,,Completed"]);
-    const paid = await call(env, "POST", `/api/portal/admin/cars/${carId}/payouts`, {
+    const paid = await call(env, "POST", "/api/portal/admin/owners/1/payouts", {
       periodMonth: "2025-09",
       paidDate: "2025-10-03",
       amountCents: 8000,
@@ -527,30 +530,34 @@ describe("statement API", () => {
       "S1,1TSTCAR0000000001,2025-09-03,2025-09-06,6000,,Completed",
       "S2,1TSTCAR0000000001,2025-10-03,2025-10-06,10000,,Completed",
     ]);
+    const fleetOf = async (month: string) =>
+      (await call(env, "GET", `/api/portal/admin/owners/1/fleet-statement?month=${month}`)).data as unknown as {
+        totals: { netToDateCents: number };
+        balanceCents: number;
+        amountDueCents: number;
+        payouts: { throughMonthCents: number; all: { amountCents: number }[] };
+      };
     const sep = await statementOf(env, carId, "2025-09");
     assert.equal(sep.statement.closingBalanceCents, 4800);
-    assert.equal(sep.statement.paidCents, 8000);
-    assert.equal(sep.statement.overpaidCents, 3200);
-    assert.equal(sep.statement.payoutDueCents, 0);
-    assert.equal(sep.statement.endingBalanceCents, -3200);
-    assert.equal(sep.statement.payouts[0]?.amountCents, 8000);
+    const sepFleet = await fleetOf("2025-09");
+    assert.equal(sepFleet.payouts.throughMonthCents, 8000);
+    assert.equal(sepFleet.balanceCents, -3200);
+    assert.equal(sepFleet.amountDueCents, 0);
     const oct = await statementOf(env, carId, "2025-10");
-    assert.equal(oct.statement.openingBalanceCents, -3200);
-    assert.equal(oct.statement.closingBalanceCents, 4800);
-    assert.equal(oct.statement.payoutDueCents, 4800);
+    assert.equal(oct.statement.openingBalanceCents, 4800);
+    assert.equal(oct.statement.closingBalanceCents, 12800);
+    const octFleet = await fleetOf("2025-10");
+    assert.equal(octFleet.balanceCents, 4800);
+    assert.equal(octFleet.amountDueCents, 4800);
     // Platform later reports more: the extra is owed on the original month.
     await importStub(env, ["S1,1TSTCAR0000000001,2025-09-03,2025-09-06,12000,,Completed"]);
-    const sepUp = await statementOf(env, carId, "2025-09");
-    assert.equal(sepUp.statement.closingBalanceCents, 9600);
-    assert.equal(sepUp.statement.payoutDueCents, 1600);
-    assert.equal(sepUp.statement.endingBalanceCents, 1600);
-    const octUp = await statementOf(env, carId, "2025-10");
-    assert.equal(octUp.statement.openingBalanceCents, 1600);
-    assert.equal(octUp.statement.payoutDueCents, 9600);
-    assert.equal(octUp.totalPayoutDueCents, 9600); // latest balance, not Sep + Oct dues
-    assert.equal(sepUp.statement.payouts[0]?.amountCents, 8000);
-    const payouts = await call(env, "GET", `/api/portal/admin/cars/${carId}/payouts`);
-    assert.deepEqual((payouts.data?.payouts as { amountCents: number }[]).map((row) => row.amountCents), [8000]);
+    const sepUp = await fleetOf("2025-09");
+    assert.equal(sepUp.totals.netToDateCents, 9600);
+    assert.equal(sepUp.amountDueCents, 1600);
+    const octUp = await fleetOf("2025-10");
+    assert.equal(octUp.amountDueCents, 9600);
+    assert.equal(octUp.totals.netToDateCents - octUp.payouts.throughMonthCents, octUp.balanceCents);
+    assert.deepEqual(octUp.payouts.all.map((row) => row.amountCents), [8000]);
   });
 
   test("payout writes need the session CSRF token and a same-origin request", async () => {
@@ -573,7 +580,7 @@ describe("statement API", () => {
     const sessionEnv: PortalEnv = { DB: db };
     const cookie = `${SESSION_COOKIE}=${token}`;
     const body = { periodMonth: "2025-11", paidDate: "2025-12-01", amountCents: 500 };
-    const path = `/api/portal/admin/cars/${carId}/payouts`;
+    const path = "/api/portal/admin/owners/1/payouts";
     const wrong = await handlePortal(request("POST", path, { body, headers: { cookie, "x-csrf-token": "wrong" } }), sessionEnv);
     assert.equal(wrong.status, 403);
     assert.equal(((await wrong.json()) as { reason?: string }).reason, "csrf");

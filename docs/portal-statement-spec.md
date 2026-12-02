@@ -182,3 +182,28 @@ cross-origin request, are 403; the right token on the same origin is 201/200).
    earns no fee and does not refund an earlier fee. Is that right?
 4. Payouts for the current, still-open month are allowed (for mid-month payouts). Should they
    wait until the month closes?
+
+## 8. Fleet summary and owner-level payouts (2026-12-02, Chris t1845u to t1847u, for Justin)
+
+Superseding notes for sections 3 to 5 above:
+
+- **Per-car statements carry no payout lines.** A car's statement and history show income, expenses,
+  the management fee, and the car's own running net (opening, car net carried to the next month).
+  Payouts recorded, payout due, ending balance, and overpaid are gone from the per-car API, the car
+  page, and the printable statement. Expenses and everything else per car are unchanged.
+- **Fleet summary** (owner page, default tab "Fleet summary"; "Each car" tab keeps the per-car
+  views): `GET /api/portal/fleet/statement?month=YYYY-MM` (owner, scoped to that owner's cars) and
+  `GET /api/portal/admin/owners/:id/fleet-statement?month=YYYY-MM` (admin, same payload). One row per
+  car (gross, expenses, Panamerica share, owner net) read straight from that car's own statement,
+  plus a fleet total. Code: `lib/portal/fleet-summary.ts` (pure sums, no new fee or balance math).
+- **One payout per owner on the net of all cars.**
+  `amount due = max(0, sum of car net to date - payouts with period month <= selected month)`.
+  A car with a shortfall now nets against the owner's other cars (this replaces rule 3 in section 1
+  for payouts only; each car's own statement is still self-contained).
+- **Storage, no schema change.** `payouts` is still keyed by `car_id`. A new payout is recorded at
+  owner level (`POST /api/portal/admin/owners/:id/payouts`, `DELETE .../payouts/:payoutId`) and is
+  stored on that owner's lowest-id car. Reads always sum across all of the owner's cars, so existing
+  per-car payout rows keep counting and no data migration is needed. The old per-car payout routes
+  (admin and owner) are removed. A car holding a payout row still cannot be deleted.
+- Month close: there is no month-close or locking in the portal beyond the "open" flag on the
+  current month; the fleet summary shows "(month open)" when the selected month is still open.

@@ -113,7 +113,6 @@ type Statement = {
   ledgerStartDate: string;
   statement: { month: string; openingBalanceCents: number; incomeCents: number; expenseCents: number; trips: unknown[] };
   history: { month: string; openingBalanceCents: number }[];
-  totalPayoutDueCents: number;
 };
 
 async function report(env: PortalEnv, carId: number, month: string, owner = false): Promise<Report> {
@@ -264,7 +263,6 @@ describe("ledger start date", () => {
     const reportAfter = await report(env, carId, "2026-11");
     assert.deepEqual(after.statement, before.statement);
     assert.deepEqual(after.history, before.history);
-    assert.equal(after.totalPayoutDueCents, before.totalPayoutDueCents);
     assert.deepEqual(reportAfter.toDate, reportBefore.toDate);
     assert.deepEqual(reportAfter.allTime, reportBefore.allTime);
     // The stored row did update (idempotent upsert), it just does not count.
