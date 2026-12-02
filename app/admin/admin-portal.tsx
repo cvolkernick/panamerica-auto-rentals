@@ -22,6 +22,8 @@ import { sessionRoleFlags, type PortalRoleFlags } from "@/lib/portal/destination
 import type { AdminAccountJson, CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
 import { parseCarCreate, parseCarPatch, parseOwnerCreate, parseOwnerPatch } from "@/lib/portal/validate";
 
+import { FleetSummary } from "../owner/fleet-summary";
+
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
 const secondaryButton =
@@ -91,6 +93,7 @@ export function AdminPortal() {
   const [saving, setSaving] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const inviteLinks = useInviteLinks();
+  const [fleetOwnerId, setFleetOwnerId] = useState<number | null>(null);
   const [ownerMode, setOwnerMode] = useState<"new" | "existing">("new");
   const [existingForm, setExistingForm] = useState({ accountId: "", confirm: false });
   const [existingErrors, setExistingErrors] = useState<Record<string, string>>({});
@@ -529,7 +532,21 @@ export function AdminPortal() {
                   >
                     {inviteLinks.pendingId === owner.id ? "Creating link" : "Create invite link"}
                   </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={secondaryButton}
+                    aria-expanded={fleetOwnerId === owner.id}
+                    onClick={() => setFleetOwnerId(fleetOwnerId === owner.id ? null : owner.id)}
+                  >
+                    {fleetOwnerId === owner.id ? "Hide fleet summary" : "Fleet summary"}
+                  </Button>
                 </div>
+                {fleetOwnerId === owner.id ? (
+                  <div className="mt-6 border-t border-white/10 pt-6">
+                    <FleetSummary ownerId={owner.id} />
+                  </div>
+                ) : null}
                 {invite ? (
                   <InviteLinkPanel url={invite.url} copied={invite.copied} onCopy={() => copyInvite(owner.id)} />
                 ) : null}

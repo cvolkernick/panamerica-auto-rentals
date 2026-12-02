@@ -72,15 +72,15 @@ describe("writes before the ledger start are rejected", () => {
 
   test("admin payout create: period month and paid date", async () => {
     const env = devEnv(PANAMERICA);
-    const carId = await addCar(env);
-    const early = await call(env, "POST", `/api/portal/admin/cars/${carId}/payouts`, {
+    await addCar(env);
+    const early = await call(env, "POST", "/api/portal/admin/owners/1/payouts", {
       periodMonth: "2026-10",
       paidDate: "2026-10-30",
       amountCents: 500,
     });
     assert.equal(early.status, 400);
     assert.deepEqual(early.data?.fields, { periodMonth: BEFORE, paidDate: BEFORE });
-    const ok = await call(env, "POST", `/api/portal/admin/cars/${carId}/payouts`, {
+    const ok = await call(env, "POST", "/api/portal/admin/owners/1/payouts", {
       periodMonth: "2026-11",
       paidDate: "2026-11-02",
       amountCents: 500,
@@ -124,16 +124,18 @@ describe("payout log", () => {
       )
       .bind(carId)
       .run();
-    const ok = await call(env, "POST", `/api/portal/admin/cars/${carId}/payouts`, {
+    const ok = await call(env, "POST", "/api/portal/admin/owners/1/payouts", {
       periodMonth: "2026-11",
       paidDate: "2026-11-03",
       amountCents: 900,
     });
     assert.equal(ok.status, 201, ok.text);
-    const admin = await call(env, "GET", `/api/portal/admin/cars/${carId}/payouts`);
-    assert.deepEqual((admin.data?.payouts as { periodMonth: string }[]).map((row) => row.periodMonth), ["2026-11"]);
-    const owner = await call(env, "GET", `/api/portal/cars/${carId}/payouts`);
-    assert.deepEqual((owner.data?.payouts as { periodMonth: string }[]).map((row) => row.periodMonth), ["2026-11"]);
+    const admin = await call(env, "GET", "/api/portal/admin/owners/1/fleet-statement?month=2026-11");
+    const allOf = (data: Record<string, unknown> | null) =>
+      ((data?.payouts as { all: { periodMonth: string }[] }).all).map((row) => row.periodMonth);
+    assert.deepEqual(allOf(admin.data), ["2026-11"]);
+    const owner = await call(env, "GET", "/api/portal/fleet/statement?month=2026-11");
+    assert.deepEqual(allOf(owner.data), ["2026-11"]);
     // Kept, never deleted.
     const stored = await requireDb(env)
       .prepare(`SELECT COUNT(*) AS n FROM payouts WHERE car_id = ?`)

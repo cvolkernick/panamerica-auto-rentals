@@ -137,6 +137,10 @@ export type CarStatementJson = Awaited<
   ReturnType<typeof import("./statement-store").carStatement>
 >;
 
+export type FleetStatementJson = Awaited<
+  ReturnType<typeof import("./statement-store").fleetStatement>
+>;
+
 export type StatementJson = CarStatementJson["statement"];
 
 export type StatementHistoryJson = CarStatementJson["history"][number];

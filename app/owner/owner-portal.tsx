@@ -15,6 +15,7 @@ import { sessionRoleFlags } from "@/lib/portal/destinations";
 import type { CarJson, SessionJson } from "@/lib/portal/types";
 
 import { CarMoney } from "../admin/car-money";
+import { FleetSummary } from "./fleet-summary";
 
 type Gate =
   | { kind: "loading" }
@@ -30,7 +31,7 @@ function CarFacts({ car }: { car: CarJson }) {
     ["VIN", car.vin],
   ] as const;
   return (
-    <article className="@container w-full min-w-0 rounded-xl bg-navy-mid p-6 ring-1 ring-white/10">
+    <article id={`car-${car.id}`} className="@container w-full min-w-0 scroll-mt-6 rounded-xl bg-navy-mid p-6 ring-1 ring-white/10">
       <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
         {car.year}
       </p>
@@ -57,6 +58,7 @@ function CarFacts({ car }: { car: CarJson }) {
 export function OwnerPortal() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
+  const [view, setView] = useState<"fleet" | "cars">("fleet");
 
   useEffect(() => {
     let cancelled = false;
@@ -130,14 +132,49 @@ export function OwnerPortal() {
       {gate.cars.length === 0 ? (
         <p className="mt-10 text-base leading-relaxed text-white/70">No cars yet.</p>
       ) : (
-        <ul className="mt-10 grid gap-10">
-          {gate.cars.map((car) => (
-            <li key={car.id} className="min-w-0">
-              <CarFacts car={car} />
-              <CarMoney carId={car.id} mode="owner" />
-            </li>
-          ))}
-        </ul>
+        <>
+          <div role="tablist" aria-label="Owner views" className="mt-10 flex gap-2">
+            {(
+              [
+                ["fleet", "Fleet summary"],
+                ["cars", "Each car"],
+              ] as const
+            ).map(([key, text]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={view === key}
+                onClick={() => setView(key)}
+                className={`h-11 rounded-md px-5 font-heading text-xs tracking-[0.16em] uppercase ring-1 ${
+                  view === key ? "bg-gold text-navy ring-gold" : "bg-transparent text-white ring-white/25 hover:bg-white/10"
+                }`}
+              >
+                {text}
+              </button>
+            ))}
+          </div>
+          {view === "fleet" ? (
+            <div className="mt-8">
+              <FleetSummary
+                ownerId={null}
+                onOpenCar={(carId) => {
+                  setView("cars");
+                  setTimeout(() => document.getElementById(`car-${carId}`)?.scrollIntoView(), 0);
+                }}
+              />
+            </div>
+          ) : (
+            <ul className="mt-10 grid gap-10">
+              {gate.cars.map((car) => (
+                <li key={car.id} className="min-w-0">
+                  <CarFacts car={car} />
+                  <CarMoney carId={car.id} mode="owner" />
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </PortalShell>
   );

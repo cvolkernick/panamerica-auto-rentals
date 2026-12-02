@@ -4,13 +4,13 @@ import {
   buildStatements,
   FEE_TIERS,
   statementForMonth,
-  totalPayoutDueCents,
   type MonthStatement,
   type StatementExpenseInput,
   type StatementPayoutInput,
   type StatementTripInput,
 } from "./statement";
 import type { PayoutWrite } from "./validate";
+import { summarizeFleet } from "./fleet-summary";
 import { carLedgerStart } from "./ledger-start";
 
 export type PayoutRow = {
@@ -158,6 +158,26 @@ async function statementInputs(db: PortalD1, carId: number) {
   return { ledgerStart, trips: tripInputs, expenses: expenseInputs, payouts: payoutInputs };
 }
 
+/** The per-car statement carries no payout lines: payouts live on the owner's fleet summary. */
+export type CarMonthStatement = Omit<
+  MonthStatement,
+  "paidCents" | "endingBalanceCents" | "payoutDueCents" | "overpaidCents" | "payouts"
+>;
+
+function carView(statement: MonthStatement): CarMonthStatement {
+  return {
+    month: statement.month,
+    openingBalanceCents: statement.openingBalanceCents,
+    incomeCents: statement.incomeCents,
+    expenseCents: statement.expenseCents,
+    managementFeeCents: statement.managementFeeCents,
+    closingBalanceCents: statement.closingBalanceCents,
+    open: statement.open,
+    trips: statement.trips,
+    expenses: statement.expenses,
+  };
+}
+
 function historyRow(statement: MonthStatement) {
   return {
     month: statement.month,
@@ -166,20 +186,31 @@ function historyRow(statement: MonthStatement) {
     expenseCents: statement.expenseCents,
     managementFeeCents: statement.managementFeeCents,
     closingBalanceCents: statement.closingBalanceCents,
-    paidCents: statement.paidCents,
-    endingBalanceCents: statement.endingBalanceCents,
-    payoutDueCents: statement.payoutDueCents,
-    overpaidCents: statement.overpaidCents,
     open: statement.open,
   };
 }
 
+/**
+ * One car's statements, oldest first. Built without payouts: a car's running balance is its
+ * own net only. Payouts are owner-level and are subtracted in the fleet summary.
+ */
+async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
+  const inputs = await statementInputs(db, Number(car.id));
+  const { ledgerStart } = inputs;
+  const lastMonth = month > currentMonth ? month : currentMonth;
+  const statements = buildStatements({
+    trips: inputs.trips,
+    expenses: inputs.expenses,
+    payouts: [],
+    lastMonth,
+    currentMonth,
+  });
+  return { ledgerStart, statements, statement: statementForMonth(statements, month, currentMonth) };
+}
+
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
-  const { ledgerStart, ...inputs } = await statementInputs(db, Number(car.id));
-  const lastMonth = month > currentMonth ? month : currentMonth;
-  const statements = buildStatements({ ...inputs, lastMonth, currentMonth });
-  const statement = statementForMonth(statements, month, currentMonth);
+  const { ledgerStart, statements, statement } = await carMonths(db, car, month, currentMonth);
   return {
     car: {
       id: Number(car.id),
@@ -200,11 +231,88 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     rules: {
       attribution: "A trip counts entirely in the month it starts. Expenses count in the month they are dated.",
       fee: "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month.",
-      start: `Money counts from ${ledgerStart}. Earlier trips, expenses, and payouts stay on file but do not count, so the first month opens at $0.00.`,
-      carry: "Each car has one running balance. Unpaid surplus and shortfalls both carry into the next month. A payout is due only when the accrued balance, after payouts already made, is above zero.",
+      start: `Money counts from ${ledgerStart}. Earlier trips and expenses stay on file but do not count, so the first month opens at $0.00.`,
+      carry: "Each car keeps its own running net. Shortfalls and surplus carry into the next month.",
     },
-    statement,
+    statement: carView(statement),
     history: statements.map(historyRow),
-    totalPayoutDueCents: totalPayoutDueCents(statements),
+  };
+}
+
+/** Payouts on any of the owner's cars, oldest first. Stored per car; paid once per owner. */
+export async function listOwnerPayouts(db: PortalD1, cars: CarRow[]): Promise<PayoutRow[]> {
+  const rows = (await Promise.all(cars.map((car) => listPayouts(db, Number(car.id))))).flat();
+  return rows.sort((a, b) =>
+    a.period_month === b.period_month
+      ? a.paid_date === b.paid_date
+        ? Number(a.id) - Number(b.id)
+        : a.paid_date < b.paid_date
+          ? -1
+          : 1
+      : a.period_month < b.period_month
+        ? -1
+        : 1
+  );
+}
+
+/** A payout by id, only if its car belongs to this owner. */
+export async function getOwnerPayout(db: PortalD1, ownerId: number, payoutId: number): Promise<PayoutRow | null> {
+  return db
+    .prepare(
+      `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
+       FROM payouts p JOIN cars c ON c.id = p.car_id WHERE p.id = ? AND c.owner_id = ?`
+    )
+    .bind(payoutId, ownerId)
+    .first<PayoutRow>();
+}
+
+/** Owner-level payout JSON: no car id, because the payout is for the whole fleet. */
+export function ownerPayoutJson(row: PayoutRow): StatementPayoutInput & { createdAt: string } {
+  return {
+    id: Number(row.id),
+    periodMonth: row.period_month,
+    paidDate: row.paid_date,
+    amountCents: Number(row.amount_cents),
+    note: row.note,
+    createdAt: row.created_at,
+  };
+}
+
+/**
+ * All of one owner's cars for a month. Each car's figures come from carMonths (the same
+ * builder behind the per-car statement), so the fleet reconciles to the per-car statements.
+ * Callers pass only that owner's cars.
+ */
+export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string) {
+  const [perCar, payouts] = await Promise.all([
+    Promise.all(
+      cars.map(async (car) => {
+        const { statement } = await carMonths(db, car, month, currentMonth);
+        return {
+          car: {
+            id: Number(car.id),
+            year: Number(car.year),
+            make: car.make,
+            model: car.model,
+            licensePlate: car.license_plate,
+          },
+          statement,
+        };
+      })
+    ),
+    listOwnerPayouts(db, cars),
+  ]);
+  const summary = summarizeFleet({
+    month,
+    cars: perCar,
+    payouts: payouts.map(ownerPayoutJson),
+  });
+  return {
+    currentMonth,
+    ...summary,
+    payouts: {
+      ...summary.payouts,
+      all: payouts.map(ownerPayoutJson),
+    },
   };
 }

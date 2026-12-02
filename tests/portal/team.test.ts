@@ -223,7 +223,6 @@ describe("team connector income and money rules", () => {
       managementFeeCents: number;
       expenseCents: number;
       closingBalanceCents: number;
-      payoutDueCents: number;
       trips: { feeRateBps: number }[];
     };
     assert.equal(statement.incomeCents, 330000);
@@ -231,7 +230,7 @@ describe("team connector income and money rules", () => {
     assert.deepEqual(statement.trips.map((t) => t.feeRateBps), [2000, 1500, 1000]);
     assert.equal(statement.expenseCents, 400000);
     assert.equal(statement.closingBalanceCents, 330000 - 400000 - 41000);
-    assert.equal(statement.payoutDueCents, 0);
+    assert.equal("payoutDueCents" in statement, false);
 
     // Shortfall carries into November as a negative opening balance.
     const nov = await team(env, "GET", `/cars/${carId}/statement?month=2026-11`);

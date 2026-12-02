@@ -100,7 +100,7 @@ export function StatementSheet({
               s.openingBalanceCents < 0
                 ? "Opening balance (shortfall carried in)"
                 : s.openingBalanceCents > 0
-                  ? "Opening balance (unpaid surplus carried in)"
+                  ? "Opening balance (surplus carried in)"
                   : "Opening balance"
             }
             value={signed(s.openingBalanceCents)}
@@ -122,36 +122,8 @@ export function StatementSheet({
             value={signed(-s.managementFeeCents)}
             rule={rule}
           />
-          <Line label="Closing balance" value={signed(s.closingBalanceCents)} rule={rule} strong />
-          <Line label="Payouts recorded" value={signed(-s.paidCents)} rule={rule} />
-          {s.payouts.map((payout) => (
-            <Line
-              key={payout.id}
-              label={`Paid ${payout.paidDate}${payout.note ? ` · ${payout.note}` : ""}`}
-              value={formatUsdFromCents(payout.amountCents)}
-              rule={rule}
-              indent
-            />
-          ))}
-          <Line label="Ending balance, carried to next month" value={signed(s.endingBalanceCents)} rule={rule} strong />
-          {s.endingBalanceCents < 0 ? (
-            <Line label="Payout due (shortfall still being covered)" value={formatUsdFromCents(0)} rule={rule} strong />
-          ) : (
-            <Line
-              label={s.open ? "Payout due if the month closed today" : "Payout due"}
-              value={formatUsdFromCents(s.payoutDueCents)}
-              rule={rule}
-              strong
-            />
-          )}
+          <Line label="Car net, carried to next month" value={signed(s.closingBalanceCents)} rule={rule} strong />
         </dl>
-        {s.overpaidCents > 0 ? (
-          <p className={`mt-3 text-sm ${muted}`}>
-            Payouts recorded are {formatUsdFromCents(s.overpaidCents)} more than the accrued balance now supports,
-            for example after a later trip update. The difference stays in the balance and comes out of later
-            rental income.
-          </p>
-        ) : null}
       </section>
 
       <footer className={`mt-6 border-t pt-4 text-xs leading-relaxed ${rule} ${muted}`}>

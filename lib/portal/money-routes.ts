@@ -1,8 +1,8 @@
-import { getCarById, getOwnedCar } from "./db";
+import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds } from "./ledger";
-import { ledgerStartGuard } from "./ledger-start";
+import { beforeLedgerStartMessage, carLedgerStart, ledgerStartGuard } from "./ledger-start";
 import {
   assignImportLine,
   carMoneyReport,
@@ -25,10 +25,11 @@ import type { CsvFile, ImportUpload } from "./import/types";
 import {
   carStatement,
   deletePayout,
+  fleetStatement,
+  getOwnerPayout,
   getPayout,
   insertPayout,
-  listPayouts,
-  payoutJson,
+  ownerPayoutJson,
 } from "./statement-store";
 import type { CarRow } from "./db";
 import {
@@ -239,14 +240,17 @@ export async function routeOwnerMoney(
     if (!car) return notFound();
     return reportResponse(request, db, id);
   }
-  const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/(statement|payouts)$/);
+  if (path === "/api/portal/fleet/statement") {
+    if (method !== "GET") return notFound();
+    return fleetResponse(request, db, await listOwnedCars(db, ownerId));
+  }
+  const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(statementMatch[1]);
     if (id === null) return notFound();
     const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
-    if (statementMatch[2] === "payouts") return payoutListResponse(db, id);
     return statementResponse(request, db, car);
   }
   const expenseMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/expenses$/);
@@ -277,9 +281,73 @@ async function statementResponse(request: Request, db: PortalD1, car: CarRow): P
   return json(await carStatement(db, car, month.value ?? current, current));
 }
 
-async function payoutListResponse(db: PortalD1, carId: number): Promise<Response> {
-  const rows = await listPayouts(db, carId);
-  return json({ payouts: rows.map(payoutJson) });
+async function fleetResponse(request: Request, db: PortalD1, cars: CarRow[]): Promise<Response> {
+  const month = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
+  if (!month.ok) return validationError(month.fields);
+  const current = currentMonthEastern();
+  return json(await fleetStatement(db, cars, month.value ?? current, current));
+}
+
+/**
+ * Payouts are made once per owner for all their cars. The table is per car (no schema change),
+ * so a new owner-level payout is stored on the owner's lowest-id car. Every read sums across
+ * all of the owner's cars, so which car holds the row never changes any figure.
+ */
+async function ownerPayoutRoutes(
+  request: Request,
+  db: PortalD1,
+  path: string,
+  method: string,
+  actorId: number
+): Promise<Response | null> {
+  const one = path.match(/^\/api\/portal\/admin\/owners\/([1-9]\d*)\/payouts\/([1-9]\d*)$/);
+  if (one) {
+    const ownerId = parsePathId(one[1]);
+    const payoutId = parsePathId(one[2]);
+    if (ownerId === null || payoutId === null) return notFound();
+    if (!(await getOwnerById(db, ownerId))) return notFound();
+    if (method !== "DELETE") return methodNotAllowed("DELETE");
+    const existing = await getOwnerPayout(db, ownerId, payoutId);
+    if (!existing) return notFound();
+    await deletePayout(db, Number(existing.car_id), payoutId);
+    return json({ ok: true });
+  }
+  const list = path.match(/^\/api\/portal\/admin\/owners\/([1-9]\d*)\/(payouts|fleet-statement)$/);
+  if (!list) return null;
+  const ownerId = parsePathId(list[1]);
+  if (ownerId === null) return notFound();
+  if (!(await getOwnerById(db, ownerId))) return notFound();
+  const cars = await listOwnedCars(db, ownerId);
+  if (list[2] === "fleet-statement") {
+    if (method !== "GET") return methodNotAllowed("GET");
+    return fleetResponse(request, db, cars);
+  }
+  if (method !== "POST") return methodNotAllowed("POST");
+  if (cars.length === 0) return validationError({ body: "This owner has no cars to record a payout against." });
+  const body = await readJson(request);
+  if (!body.ok) return body.response;
+  const parsed = parsePayoutCreate(body.value, currentMonthEastern());
+  if (!parsed.ok) return validationError(parsed.fields);
+  const anchor = cars.reduce((low, car) => (Number(car.id) < Number(low.id) ? car : low));
+  // A payout dated before every car's ledger start would never count.
+  const starts = await Promise.all(cars.map((car) => carLedgerStart(db, Number(car.id))));
+  const earliest = starts.reduce((low, value) => (value < low ? value : low));
+  const fields: Record<string, string> = {};
+  if (parsed.value.periodMonth < earliest.slice(0, 7)) fields.periodMonth = beforeLedgerStartMessage(earliest);
+  if (parsed.value.paidDate < earliest) fields.paidDate = beforeLedgerStartMessage(earliest);
+  if (Object.keys(fields).length > 0) return validationError(fields);
+  let id: number;
+  try {
+    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/CHECK constraint failed/i.test(message)) return validationError({ body: "That payout is not valid." });
+    if (/FOREIGN KEY constraint failed/i.test(message)) return notFound();
+    throw error;
+  }
+  const row = await getPayout(db, Number(anchor.id), id);
+  if (!row) return json({ error: "server_error" }, 500);
+  return json({ payout: ownerPayoutJson(row) }, 201);
 }
 
 async function expenseListResponse(request: Request, db: PortalD1, carId: number): Promise<Response> {
@@ -458,54 +526,8 @@ export async function routeAdminMoney(
     return methodNotAllowed("GET, POST");
   }
 
-  const payoutOne = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)\/payouts\/([1-9]\d*)$/);
-  if (payoutOne) {
-    const carId = parsePathId(payoutOne[1]);
-    const payoutId = parsePathId(payoutOne[2]);
-    if (carId === null || payoutId === null) return notFound();
-    const car = await getCarById(db, carId);
-    if (!car) return notFound();
-    if (method !== "DELETE") return methodNotAllowed("DELETE");
-    const existing = await getPayout(db, carId, payoutId);
-    if (!existing) return notFound();
-    await deletePayout(db, carId, payoutId);
-    return json({ ok: true });
-  }
-
-  const payoutList = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)\/payouts$/);
-  if (payoutList) {
-    const carId = parsePathId(payoutList[1]);
-    if (carId === null) return notFound();
-    const car = await getCarById(db, carId);
-    if (!car) return notFound();
-    if (method === "GET") return payoutListResponse(db, carId);
-    if (method === "POST") {
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      const parsed = parsePayoutCreate(body.value, currentMonthEastern());
-      if (!parsed.ok) return validationError(parsed.fields);
-      const tooEarly = await ledgerStartGuard(db, carId, {
-        periodMonth: parsed.value.periodMonth,
-        paidDate: parsed.value.paidDate,
-      });
-      if (tooEarly) return validationError(tooEarly);
-      let id: number;
-      try {
-        id = await insertPayout(db, carId, parsed.value, actorId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (/CHECK constraint failed/i.test(message)) {
-          return validationError({ body: "That payout is not valid." });
-        }
-        if (/FOREIGN KEY constraint failed/i.test(message)) return notFound();
-        throw error;
-      }
-      const row = await getPayout(db, carId, id);
-      if (!row) return json({ error: "server_error" }, 500);
-      return json({ payout: payoutJson(row) }, 201);
-    }
-    return methodNotAllowed("GET, POST");
-  }
+  const ownerPayouts = await ownerPayoutRoutes(request, db, path, method, actorId);
+  if (ownerPayouts) return ownerPayouts;
 
   const statementMatch = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {

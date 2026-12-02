@@ -253,7 +253,7 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
       ) : null}
 
       {monthReady ? (
-        <CarStatement carId={carId} mode={mode} month={month} today={today} reloadToken={reloadToken} />
+        <CarStatement carId={carId} mode={mode} month={month} reloadToken={reloadToken} />
       ) : null}
 
       <h3 className="mt-10 text-xl font-bold text-white">Trips</h3>
