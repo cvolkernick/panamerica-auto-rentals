@@ -69,8 +69,10 @@ export type StatementTripInput = {
   endDate: string | null;
   status: string;
   countsAsIncome: boolean;
-  /** Counted income: payout minus pass-through tax. */
+  /** Owner counted income: payout minus pass-through tax minus delivery. Also the management-fee base. */
   incomeCents: number;
+  /** Turo delivery fee inside the payout. Not owner income and not in the fee base. Missing = 0. */
+  deliveryCents?: number;
   hasPending: boolean;
   pendingPayoutCents: number | null;
 };

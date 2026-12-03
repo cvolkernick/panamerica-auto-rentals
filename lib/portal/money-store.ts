@@ -35,6 +35,7 @@ export type ImportLineRow = {
   platform_fees_cents: number | null;
   payout_cents: number | null;
   tax_cents: number | null;
+  delivery_cents: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
   counts_as_income: number;
@@ -79,6 +80,7 @@ export type ReportTripRow = {
   platform_fees_cents: number | null;
   payout_cents: number;
   tax_cents: number | null;
+  delivery_cents: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -87,6 +89,7 @@ type SumRow = {
   trip_count: number;
   payout_cents: number;
   tax_cents: number | null;
+  delivery_cents: number | null;
   gross_cents: number | null;
   platform_fees_cents: number | null;
   pending_payout_cents: number;
@@ -97,6 +100,7 @@ type PlatformSumRow = {
   platform: string;
   payout_cents: number;
   tax_cents: number | null;
+  delivery_cents: number | null;
 };
 
 function num(value: unknown): number | null {
@@ -151,6 +155,7 @@ export async function insertTripImportRow(
     platformFeesCents: number | null;
     payoutCents: number | null;
     taxCents: number | null;
+    deliveryCents: number | null;
     pendingPayoutCents: number | null;
     hasPending: boolean;
     countsAsIncome: boolean;
@@ -164,9 +169,9 @@ export async function insertTripImportRow(
       `INSERT INTO trip_import_rows (
          import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
          start_at, end_at, start_date, end_date, status_raw, gross_cents,
-         platform_fees_cents, payout_cents, tax_cents, pending_payout_cents,
+         platform_fees_cents, payout_cents, tax_cents, delivery_cents, pending_payout_cents,
          has_pending, counts_as_income, match_status, car_id, error
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       importId,
@@ -184,6 +189,7 @@ export async function insertTripImportRow(
       row.platformFeesCents,
       row.payoutCents,
       row.taxCents,
+      row.deliveryCents,
       row.pendingPayoutCents,
       row.hasPending ? 1 : 0,
       row.countsAsIncome ? 1 : 0,
@@ -248,7 +254,7 @@ export async function listImportLines(db: PortalD1, importId: number): Promise<I
     .prepare(
       `SELECT id, import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
               start_at, end_at, start_date, end_date, status_raw, gross_cents, platform_fees_cents,
-              payout_cents, tax_cents, pending_payout_cents, has_pending, counts_as_income,
+              payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending, counts_as_income,
               match_status, car_id, error
        FROM trip_import_rows WHERE import_id = ? ORDER BY row_number, id`
     )
@@ -404,11 +410,11 @@ export async function commitTripImport(
         `INSERT INTO trips (
            car_id, platform, external_trip_id, start_at, end_at, start_date, end_date,
            status, counts_as_income, gross_cents, platform_fees_cents, payout_cents,
-           tax_cents, pending_payout_cents, has_pending, import_id, updated_at
+           tax_cents, delivery_cents, pending_payout_cents, has_pending, import_id, updated_at
          ) VALUES (
            ?, ?, ?, ?, ?, ?, ?,
            ?, ?, ?, ?, ?,
-           ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+           ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')
          )
          ON CONFLICT(platform, external_trip_id) DO UPDATE SET
            car_id = excluded.car_id,
@@ -422,6 +428,7 @@ export async function commitTripImport(
            platform_fees_cents = excluded.platform_fees_cents,
            payout_cents = excluded.payout_cents,
            tax_cents = excluded.tax_cents,
+           delivery_cents = COALESCE(excluded.delivery_cents, trips.delivery_cents),
            pending_payout_cents = excluded.pending_payout_cents,
            has_pending = excluded.has_pending,
            import_id = excluded.import_id,
@@ -441,6 +448,7 @@ export async function commitTripImport(
         line.platform_fees_cents,
         line.payout_cents,
         line.tax_cents,
+        line.delivery_cents,
         line.pending_payout_cents,
         line.has_pending ? 1 : 0,
         importId
@@ -479,6 +487,7 @@ function lineJson(row: ImportLineRow) {
     platformFeesCents: num(row.platform_fees_cents),
     payoutCents: num(row.payout_cents),
     taxCents: num(row.tax_cents),
+    deliveryCents: num(row.delivery_cents),
     pendingPayoutCents: num(row.pending_payout_cents),
     hasPending: Number(row.has_pending) === 1,
     countsAsIncome: Number(row.counts_as_income) === 1,
@@ -638,6 +647,7 @@ const TRIP_SUM_SQL = `SELECT
   COUNT(*) AS trip_count,
   COALESCE(SUM(payout_cents), 0) AS payout_cents,
   SUM(tax_cents) AS tax_cents,
+  COALESCE(SUM(delivery_cents), 0) AS delivery_cents,
   SUM(gross_cents) AS gross_cents,
   SUM(platform_fees_cents) AS platform_fees_cents,
   COALESCE(SUM(CASE WHEN has_pending = 1 THEN COALESCE(pending_payout_cents, 0) ELSE 0 END), 0) AS pending_payout_cents,
@@ -651,10 +661,13 @@ function totalsFrom(sum: SumRow | null, expenseCents: number) {
   const taxCents = tripCount === 0 || sum?.tax_cents === null || sum?.tax_cents === undefined
     ? null
     : Number(sum.tax_cents);
-  const incomeCents = payoutCents - (taxCents ?? 0);
+  const deliveryCents = Number(sum?.delivery_cents ?? 0);
+  // Owner income excludes delivery (it is inside payout but belongs to company/manager).
+  const incomeCents = payoutCents - (taxCents ?? 0) - deliveryCents;
   return {
     payoutCents,
     taxCents,
+    deliveryCents,
     incomeCents,
     expenseCents,
     netCents: incomeCents - expenseCents,
@@ -735,7 +748,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
         .prepare(
           `SELECT id, platform, external_trip_id, start_at, end_at, start_date, end_date, status,
                   counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents,
-                  pending_payout_cents, has_pending
+                  delivery_cents, pending_payout_cents, has_pending
            FROM trips
            WHERE car_id = ? AND start_date >= ? AND start_date < ?
            ORDER BY start_date, id`
@@ -745,7 +758,8 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       listExpenses(db, carId, bounds, ledgerStart),
       db
         .prepare(
-          `SELECT platform, COALESCE(SUM(payout_cents), 0) AS payout_cents, SUM(tax_cents) AS tax_cents
+          `SELECT platform, COALESCE(SUM(payout_cents), 0) AS payout_cents, SUM(tax_cents) AS tax_cents,
+                  COALESCE(SUM(delivery_cents), 0) AS delivery_cents
            FROM trips
            WHERE car_id = ? AND counts_as_income = 1 AND start_date >= ? AND start_date < ?
            GROUP BY platform
@@ -765,11 +779,13 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
     platforms: platforms.results.map((row) => {
       const payoutCents = Number(row.payout_cents);
       const taxCents = row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents);
+      const deliveryCents = Number(row.delivery_cents ?? 0);
       return {
         platform: row.platform,
         payoutCents,
         taxCents,
-        incomeCents: payoutCents - (taxCents ?? 0),
+        deliveryCents,
+        incomeCents: payoutCents - (taxCents ?? 0) - deliveryCents,
       };
     }),
     trips: trips.results.map((row) => ({
@@ -786,6 +802,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       platformFeesCents: num(row.platform_fees_cents),
       payoutCents: Number(row.payout_cents),
       taxCents: num(row.tax_cents),
+      deliveryCents: num(row.delivery_cents),
       pendingPayoutCents: num(row.pending_payout_cents),
       hasPending: Number(row.has_pending) === 1,
     })),

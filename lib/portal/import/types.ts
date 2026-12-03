@@ -33,6 +33,8 @@ export type MappedTrip = {
   platformFeesCents: number | null;
   payoutCents: number | null;
   taxCents: number | null;
+  /** Turo Delivery fee in cents (already inside payoutCents). null = platform has no Delivery column. */
+  deliveryCents?: number | null;
   pendingPayoutCents: number | null;
   hasPending: boolean;
   countsAsIncome: boolean;

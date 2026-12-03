@@ -1,5 +1,5 @@
 import { missingHeaders, parseCsv } from "./csv";
-import { isTuroActivityExport, turoMapper, TURO_ACTIVITY_REPORT_ERROR, TURO_REQUIRED_HEADERS } from "./turo";
+import { isTuroActivityExport, isTuroTripFileMissingDelivery, turoMapper, TURO_ACTIVITY_REPORT_ERROR, TURO_MISSING_DELIVERY_ERROR, TURO_REQUIRED_HEADERS } from "./turo";
 import type { ImportUpload, PlatformMapper } from "./types";
 import {
   wheelbaseMapper,
@@ -38,6 +38,12 @@ export function selectMapper(
   const parsed = parseCsv(upload.file.text);
   if (!parsed.ok) return parsed;
   const turo = mappers.find((mapper) => mapper.platform === "turo");
+  // Delivery is required to import, but is not in canParse / TURO_REQUIRED_HEADERS,
+  // so a trip file missing only Delivery still gets a specific error here
+  // instead of falling through to "These headers do not match Turo or Wheelbase."
+  if (turo && isTuroTripFileMissingDelivery(parsed.table.headers)) {
+    return { ok: false, error: TURO_MISSING_DELIVERY_ERROR };
+  }
   if (turo?.canParse("single", parsed.table.headers)) return { ok: true, mapper: turo };
   if (turo && isTuroActivityExport(parsed.table.headers)) {
     return { ok: false, error: TURO_ACTIVITY_REPORT_ERROR };

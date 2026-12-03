@@ -120,7 +120,7 @@ describe("net report", () => {
     const december = await call(env, "GET", `/api/portal/admin/cars/${carId}/report?month=2026-12`);
     assert.equal((december.data?.monthTotals as { incomeCents: number }).incomeCents, 5000);
     const platforms = november.data?.platforms as { platform: string; incomeCents: number }[];
-    assert.deepEqual(platforms, [{ platform: "stub", incomeCents: 10000, payoutCents: 10000, taxCents: null }]);
+    assert.deepEqual(platforms, [{ platform: "stub", incomeCents: 10000, payoutCents: 10000, taxCents: null, deliveryCents: 0 }]);
   });
 
   test("owners see only their cars and admin sees each car", async () => {

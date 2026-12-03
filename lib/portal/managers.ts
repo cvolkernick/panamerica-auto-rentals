@@ -383,8 +383,13 @@ export type AccrualTrip = {
   feeRateBps: number;
   incomeCents: number;
   feeCents: number;
+  /** Delivery fee on the trip (company + manager only, outside incomeCents and the fee base). */
+  deliveryCents: number;
   shareBps: number;
+  /** Fee share + delivery share. */
   shareCents: number;
+  /** The delivery part of shareCents. */
+  deliveryShareCents: number;
 };
 
 export type AccrualMonth = { month: string; tripCount: number; feeCents: number; shareCents: number };
@@ -415,8 +420,10 @@ export function buildManagerAccrual(input: {
     for (const trip of input.tripsByCar.get(carId) ?? []) {
       if (!trip.countsAsIncome || !assignmentCovers(assignment, trip.startDate)) continue;
       const fee = feeForTrip(trip);
-      if (fee.feeCents <= 0) continue;
+      const deliveryCents = Math.max(0, trip.deliveryCents ?? 0);
+      if (fee.feeCents <= 0 && deliveryCents <= 0) continue;
       const shareBps = rateOn(input.rates, trip.startDate) ?? 0;
+      const deliveryShareCents = managerShareCents(deliveryCents, shareBps);
       trips.push({
         carId,
         assignmentId: Number(assignment.id),
@@ -428,8 +435,10 @@ export function buildManagerAccrual(input: {
         feeRateBps: fee.feeRateBps,
         incomeCents: trip.incomeCents,
         feeCents: fee.feeCents,
+        deliveryCents,
         shareBps,
-        shareCents: managerShareCents(fee.feeCents, shareBps),
+        shareCents: managerShareCents(fee.feeCents, shareBps) + deliveryShareCents,
+        deliveryShareCents,
       });
     }
   }
@@ -837,18 +846,19 @@ type TripRow = {
   counts_as_income: number;
   payout_cents: number;
   tax_cents: number | null;
+  delivery_cents: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
 
-/** Same income rule as statement-store: counted income = payout minus pass-through tax. */
+/** Same income rule as statement-store: counted income = payout - pass-through tax - delivery. */
 export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<number, StatementTripInput[]>> {
   const map = new Map<number, StatementTripInput[]>();
   for (const carId of [...new Set(carIds)]) {
     const result = await db
       .prepare(
         `SELECT id, car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
-                payout_cents, tax_cents, pending_payout_cents, has_pending
+                payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
            FROM trips WHERE car_id = ? AND start_date >= ? ORDER BY start_date, id`
       )
       .bind(carId, await carLedgerStart(db, carId))
@@ -863,7 +873,11 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
         endDate: row.end_date,
         status: row.status,
         countsAsIncome: Number(row.counts_as_income) === 1,
-        incomeCents: Number(row.payout_cents) - (row.tax_cents === null ? 0 : Number(row.tax_cents)),
+        incomeCents:
+          Number(row.payout_cents) -
+          (row.tax_cents === null ? 0 : Number(row.tax_cents)) -
+          (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
+        deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents),
         hasPending: Number(row.has_pending) === 1,
         pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
       }))
