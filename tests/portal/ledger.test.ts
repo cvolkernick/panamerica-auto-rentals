@@ -550,5 +550,9 @@ describe("ledger admin view", () => {
     assert.match(view, /Net/);
     assert.doesNotMatch(owner, /\/ledger/);
     assert.doesNotMatch(owner, /CarLedger/);
+    assert.doesNotMatch(page, /car-bookings-title/);
+    assert.doesNotMatch(page, /car-maintenance-title/);
+    assert.match(page, /<CarMoney/);
+    assert.match(page, /car-edit-title/);
   });
 });
