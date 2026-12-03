@@ -215,7 +215,7 @@ describe("delivery money", () => {
 
 describe("turo delivery column required", () => {
   test("Delivery is required to import but is not in TURO_REQUIRED_HEADERS", () => {
-    assert.equal(TURO_REQUIRED_HEADERS.includes("Delivery"), false);
+    assert.equal((TURO_REQUIRED_HEADERS as readonly string[]).includes("Delivery"), false);
     assert.equal(TURO_HEADERS.includes("Delivery"), true);
     assert.match(TURO_MISSING_DELIVERY_ERROR, /missing the Delivery column/);
     assert.match(TURO_MISSING_DELIVERY_ERROR, /trip_earnings_export_….csv/);
