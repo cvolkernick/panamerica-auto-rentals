@@ -32,7 +32,7 @@ import {
   type ManagerRow,
   type RateRow,
 } from "./managers";
-import { FEE_TIERS, nextMonth } from "./statement";
+import { FEE_TIERS, nextMonth, tripStatementMonth } from "./statement";
 import { normalizePlateKey } from "./car-path";
 
 export const MANAGER_PAYOUT_NOTE_MAX = 80;
@@ -354,7 +354,7 @@ export function earningsForMonth(trips: readonly AccrualTrip[], month: string): 
   trips: AccrualTrip[];
   cars: MonthCarEarning[];
 } {
-  const rows = trips.filter((trip) => trip.startDate.slice(0, 7) === month);
+  const rows = trips.filter((trip) => tripStatementMonth(trip) === month);
   const cars = new Map<number, MonthCarEarning>();
   for (const trip of rows) {
     const car = cars.get(trip.carId) ?? {

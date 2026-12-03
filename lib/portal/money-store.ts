@@ -723,12 +723,12 @@ async function tripSum(
   const range = countedRange(ledgerStart, bounds);
   if (range.end) {
     return db
-      .prepare(`${TRIP_SUM_SQL} AND start_date >= ? AND start_date < ?`)
+      .prepare(`${TRIP_SUM_SQL} AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?`)
       .bind(carId, range.start, range.end)
       .first<SumRow>();
   }
   return db
-    .prepare(`${TRIP_SUM_SQL} AND start_date >= ?`)
+    .prepare(`${TRIP_SUM_SQL} AND COALESCE(end_date, start_date) >= ?`)
     .bind(carId, range.start)
     .first<SumRow>();
 }
@@ -750,8 +750,8 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
                   counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents,
                   delivery_cents, pending_payout_cents, has_pending
            FROM trips
-           WHERE car_id = ? AND start_date >= ? AND start_date < ?
-           ORDER BY start_date, id`
+           WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
+           ORDER BY COALESCE(end_date, start_date), id`
         )
         .bind(carId, counted.start, counted.end)
         .all<ReportTripRow>(),
@@ -761,7 +761,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
           `SELECT platform, COALESCE(SUM(payout_cents), 0) AS payout_cents, SUM(tax_cents) AS tax_cents,
                   COALESCE(SUM(delivery_cents), 0) AS delivery_cents
            FROM trips
-           WHERE car_id = ? AND counts_as_income = 1 AND start_date >= ? AND start_date < ?
+           WHERE car_id = ? AND counts_as_income = 1 AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
            GROUP BY platform
            ORDER BY platform`
         )
@@ -771,7 +771,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
 
   return {
     month,
-    attribution: "A trip counts entirely in the month it starts. Trips are not split across months.",
+    attribution: "A trip counts entirely in the month it ends. Trips are not split across months.",
     ledgerStartDate: ledgerStart,
     monthTotals: totalsFrom(monthSum, monthExpenses),
     toDate: totalsFrom(toDateSum, toDateExpenses),
