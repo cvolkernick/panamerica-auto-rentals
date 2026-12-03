@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { PortalCarPhoto } from "@/components/portal/car-photo";
 import {
   PortalForbidden,
   PortalLogin,
@@ -33,7 +34,9 @@ function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCar
     ["VIN", car.vin],
   ] as const;
   return (
-    <article id={`car-${car.id}`} className="@container w-full min-w-0 scroll-mt-6 rounded-xl bg-navy-mid p-6 ring-1 ring-white/10">
+    <article id={`car-${car.id}`} className="@container w-full min-w-0 scroll-mt-6 overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10">
+      <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" />
+      <div className="p-6">
       <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
         {car.year}
       </p>
@@ -66,6 +69,7 @@ function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCar
         </div>
       </dl>
       <PurchasePrice car={car} onSaved={onSaved} />
+      </div>
     </article>
   );
 }
