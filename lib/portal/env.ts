@@ -18,4 +18,10 @@ export type PortalEnv = {
    * The team API stays disabled unless PORTAL_TEAM_TOKEN is set.
    */
   PORTAL_TEAM_READ_TOKEN?: string;
+  /**
+   * W-9 encryption key (docs/w9.md): 32 random bytes, base64 or base64url, set as an encrypted
+   * Pages secret. Separate from PORTAL_PEPPER. Unset or malformed means W-9s cannot be saved or
+   * read; nothing falls back to plaintext.
+   */
+  W9_ENCRYPTION_KEY?: string;
 };

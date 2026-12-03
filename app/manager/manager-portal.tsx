@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { W9Section } from "@/components/portal/w9-section";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
@@ -249,7 +250,7 @@ export function ManagerPortal() {
       lede={
         <>
           Signed in as {session.email}. Your share: {self.manager.shareBps === null ? "not started" : bpsToPercentLabel(self.manager.shareBps)} of
-          the company fee on trips that start while you manage the car. This view is read-only.
+          the company fee on trips that start while you manage the car. Car figures are read-only.
         </>
       }
       switcher={<PortalRoleSwitcher roles={sessionRoleFlags(session)} current="manager" />}
@@ -311,6 +312,7 @@ export function ManagerPortal() {
           ))}
         </ul>
       )}
+      <W9Section />
     </PortalShell>
   );
 }

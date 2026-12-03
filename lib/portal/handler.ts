@@ -42,6 +42,7 @@ import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-p
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { handleTeam, isTeamPath } from "./team";
+import { routeAdminW9, routeSelfW9, W9_SELF_PATH } from "./w9-routes";
 import { carDeleteConflict } from "./money-store";
 import {
   parseCarCreate,
@@ -200,6 +201,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   // Manager view: read-only, scoped to this account's managers row and its assignment windows.
   if (isManagerPath(path)) return routeManager(request, db, path, method, auth.owner.id);
 
+  // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
+  if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, auth.owner.id);
+
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
     return json({ cars: await listOwnerCars(db, auth.owner.id) });
@@ -345,6 +349,9 @@ async function routeAdmin(
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);
   if (managers) return managers;
+
+  const w9 = await routeAdminW9(env, db, path, method);
+  if (w9) return w9;
 
   const money = await routeAdminMoney(request, db, path, method, actorId);
   if (money) return money;

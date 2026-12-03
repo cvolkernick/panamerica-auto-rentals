@@ -12,6 +12,7 @@ import {
   PortalShell,
 } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { W9Section } from "@/components/portal/w9-section";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { utilizationDetail } from "@/lib/portal/utilization";
 import type { OwnerCarJson, SessionJson } from "@/lib/portal/types";
@@ -204,6 +205,7 @@ export function OwnerPortal() {
           )}
         </>
       )}
+      <W9Section />
     </PortalShell>
   );
 }
