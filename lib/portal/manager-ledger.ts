@@ -654,8 +654,10 @@ export type ManagerLedgerReport = {
     incomeCents: number;
     feeRateBps: number;
     feeCents: number;
+    deliveryCents: number;
     shareBps: number;
     shareCents: number;
+    deliveryShareCents: number;
   }[];
   reimbursements: ManagerReimbursementJson[];
   pendingReimbursements: ManagerReimbursementJson[];
@@ -742,8 +744,10 @@ export async function managerLedgerReport(
       incomeCents: trip.incomeCents,
       feeRateBps: trip.feeRateBps,
       feeCents: trip.feeCents,
+      deliveryCents: trip.deliveryCents,
       shareBps: trip.shareBps,
       shareCents: trip.shareCents,
+      deliveryShareCents: trip.deliveryShareCents,
     })),
     reimbursements: approved.map(reimbursementJson),
     pendingReimbursements: pending.map(reimbursementJson),

@@ -180,6 +180,7 @@ type TripRow = {
   counts_as_income: number;
   payout_cents: number;
   tax_cents: number | null;
+  delivery_cents: number | null;
 };
 
 type ExpenseRow = {
@@ -212,7 +213,7 @@ async function statementJson(
   const [trips, expenses] = await Promise.all([
     db
       .prepare(
-        `SELECT id, platform, start_date, end_date, status, counts_as_income, payout_cents, tax_cents
+        `SELECT id, platform, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents
            FROM trips WHERE car_id = ? AND start_date >= ? AND start_date < ? ORDER BY start_date, id`
       )
       .bind(carId, counted.start, counted.end)
@@ -229,7 +230,8 @@ async function statementJson(
   const tripRows = trips.results
     .filter((row) => inWindows(scoped, row.start_date))
     .map((row) => {
-      const incomeCents = Number(row.payout_cents) - (row.tax_cents === null ? 0 : Number(row.tax_cents));
+      const deliveryCents = row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents);
+      const incomeCents = Number(row.payout_cents) - (row.tax_cents === null ? 0 : Number(row.tax_cents)) - deliveryCents;
       const fee = feeForTrip({
         id: Number(row.id),
         platform: row.platform,
@@ -239,10 +241,13 @@ async function statementJson(
         status: row.status,
         countsAsIncome: Number(row.counts_as_income) === 1,
         incomeCents,
+        deliveryCents,
         hasPending: false,
         pendingPayoutCents: null,
       });
-      const shareBps = fee.feeCents > 0 ? rateOn(rates, row.start_date) ?? 0 : 0;
+      const countedDeliveryCents = fee.countsAsIncome ? Math.max(0, deliveryCents) : 0;
+      const shareBps = fee.feeCents > 0 || countedDeliveryCents > 0 ? rateOn(rates, row.start_date) ?? 0 : 0;
+      const deliveryShareCents = managerShareCents(countedDeliveryCents, shareBps);
       return {
         id: Number(row.id),
         platform: row.platform,
@@ -254,8 +259,10 @@ async function statementJson(
         days: fee.days,
         feeRateBps: fee.feeRateBps,
         feeCents: fee.feeCents,
+        deliveryCents: countedDeliveryCents,
         shareBps,
-        shareCents: managerShareCents(fee.feeCents, shareBps),
+        shareCents: managerShareCents(fee.feeCents, shareBps) + deliveryShareCents,
+        deliveryShareCents,
       };
     });
   const expenseRows = expenses.results

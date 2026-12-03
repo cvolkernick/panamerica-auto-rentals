@@ -46,6 +46,7 @@ export type ExpenseJson = {
 export type MoneyTotalsJson = {
   payoutCents: number;
   taxCents: number | null;
+  deliveryCents: number;
   incomeCents: number;
   expenseCents: number;
   netCents: number;
@@ -69,6 +70,7 @@ export type MoneyTripJson = {
   platformFeesCents: number | null;
   payoutCents: number;
   taxCents: number | null;
+  deliveryCents: number | null;
   pendingPayoutCents: number | null;
   hasPending: boolean;
 };
@@ -83,6 +85,7 @@ export type MoneyReportJson = {
     platform: string;
     payoutCents: number;
     taxCents: number | null;
+    deliveryCents: number;
     incomeCents: number;
   }[];
   trips: MoneyTripJson[];

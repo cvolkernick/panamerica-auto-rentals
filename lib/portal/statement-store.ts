@@ -37,6 +37,7 @@ type StatementTripRow = {
   counts_as_income: number;
   payout_cents: number;
   tax_cents: number | null;
+  delivery_cents: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -117,7 +118,7 @@ async function statementInputs(db: PortalD1, carId: number) {
     db
       .prepare(
         `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
-                payout_cents, tax_cents, pending_payout_cents, has_pending
+                payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
          FROM trips WHERE car_id = ? AND start_date >= ? ORDER BY start_date, id`
       )
       .bind(carId, ledgerStart)
@@ -140,7 +141,11 @@ async function statementInputs(db: PortalD1, carId: number) {
     endDate: row.end_date,
     status: row.status,
     countsAsIncome: Number(row.counts_as_income) === 1,
-    incomeCents: Number(row.payout_cents) - (row.tax_cents === null ? 0 : Number(row.tax_cents)),
+    // Owner income: delivery is inside payout but is not the owner's.
+    incomeCents:
+      Number(row.payout_cents) -
+      (row.tax_cents === null ? 0 : Number(row.tax_cents)) -
+      (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
     hasPending: Number(row.has_pending) === 1,
     pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
   }));

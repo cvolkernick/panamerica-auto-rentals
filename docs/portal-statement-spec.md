@@ -207,3 +207,19 @@ Superseding notes for sections 3 to 5 above:
   (admin and owner) are removed. A car holding a payout row still cannot be deleted.
 - Month close: there is no month-close or locking in the portal beyond the "open" flag on the
   current month; the fleet summary shows "(month open)" when the selected month is still open.
+
+## Delivery fee (migration 0014)
+
+Turo's trip earnings export (47 columns) has a `Delivery` column. It is already inside `Total earnings`
+(`payout_cents`, unchanged). It belongs to the company and the managing manager, not the owner.
+
+- Stored in `trips.delivery_cents` (and `trip_import_rows.delivery_cents`). NULL = not saved yet
+  (old imports, Wheelbase, manual income); math treats NULL as 0. A blank Turo cell is stored as 0.
+  Re-importing the trip earnings export updates it on the existing trip.
+- Owner counted income = `payout_cents - COALESCE(tax_cents, 0) - COALESCE(delivery_cents, 0)`.
+  This is the owner statement, fleet summary, ROI and car report income, and the management-fee base,
+  so the owner pays no management fee on delivery. Recorded payouts (`car_ledger` payout rows) are untouched.
+- Manager accrual for an income-counting trip covered by an assignment =
+  `managerShareCents(fee, shareBps) + managerShareCents(delivery_cents, shareBps)` (half up).
+  Delivery is not in the fee base, so it is not counted twice. No covering manager: company keeps all delivery.
+- Only trips that count as income move owner or manager money; others still store delivery.
