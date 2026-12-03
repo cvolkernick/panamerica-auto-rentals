@@ -12,19 +12,20 @@ import {
 } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
-import type { CarJson, SessionJson } from "@/lib/portal/types";
+import type { OwnerCarJson, SessionJson } from "@/lib/portal/types";
 
 import { CarMoney } from "../admin/car-money";
 import { FleetSummary } from "./fleet-summary";
+import { PurchasePrice } from "./purchase-price";
 
 type Gate =
   | { kind: "loading" }
   | { kind: "signed-out" }
   | { kind: "forbidden"; email?: string }
   | { kind: "error" }
-  | { kind: "ready"; session: SessionJson; cars: CarJson[] };
+  | { kind: "ready"; session: SessionJson; cars: OwnerCarJson[] };
 
-function CarFacts({ car }: { car: CarJson }) {
+function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCarJson) => void }) {
   const facts = [
     ["Color", car.color],
     ["Plate", car.licensePlate],
@@ -51,6 +52,7 @@ function CarFacts({ car }: { car: CarJson }) {
           </div>
         ))}
       </dl>
+      <PurchasePrice car={car} onSaved={onSaved} />
     </article>
   );
 }
@@ -81,7 +83,7 @@ export function OwnerPortal() {
         setGate({ kind: "error" });
         return;
       }
-      const cars = await portalRequest<{ cars: CarJson[] }>("/api/portal/cars");
+      const cars = await portalRequest<{ cars: OwnerCarJson[] }>("/api/portal/cars");
       if (cancelled) return;
       if (cars.status === 403) {
         setGate({ kind: "forbidden", email: session.data.email });
@@ -168,7 +170,16 @@ export function OwnerPortal() {
             <ul className="mt-10 grid gap-10">
               {gate.cars.map((car) => (
                 <li key={car.id} className="min-w-0">
-                  <CarFacts car={car} />
+                  <CarFacts
+                    car={car}
+                    onSaved={(next) => {
+                      setGate((current) =>
+                        current.kind === "ready"
+                          ? { ...current, cars: current.cars.map((item) => (item.id === next.id ? next : item)) }
+                          : current
+                      );
+                    }}
+                  />
                   <CarMoney carId={car.id} mode="owner" />
                 </li>
               ))}

@@ -1,5 +1,6 @@
 import type { ExpenseCategory } from "./expenses";
 import type { LedgerType } from "./ledger";
+import type { CarRoi } from "./roi";
 
 export type OwnerJson = {
   id: number;
@@ -101,6 +102,15 @@ export type CarJson = {
   updatedAt: string;
   ownerName?: string;
   ownerEmail?: string;
+};
+
+/**
+ * Owner Each-car payload. Purchase price and ROI stay off admin and manager JSON.
+ * roi is null when the owner has not entered a purchase price.
+ */
+export type OwnerCarJson = CarJson & {
+  purchasePriceCents: number | null;
+  roi: CarRoi | null;
 };
 
 /** Every role that applies to the signed-in account. Owner and manager can both be true. */

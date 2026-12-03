@@ -16,7 +16,6 @@ import {
   ledgerJson,
   listAllCars,
   listLedgerEntries,
-  listOwnedCars,
   listOwners,
   ownerJson,
   uniqueField,
@@ -39,6 +38,7 @@ import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
 import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
+import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { handleTeam, isTeamPath } from "./team";
@@ -47,6 +47,7 @@ import {
   parseCarCreate,
   parseCarPatch,
   parseLedgerCreate,
+  parsePurchasePrice,
   parseLedgerMonth,
   parseLedgerPatch,
   parseOwnerCreate,
@@ -201,8 +202,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
-    const cars = await listOwnedCars(db, auth.owner.id);
-    return json({ cars: cars.map(carJson) });
+    return json({ cars: await listOwnerCars(db, auth.owner.id) });
   }
 
   const ownerMoney = await routeOwnerMoney(request, db, path, method, auth.owner.id);
@@ -210,12 +210,33 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
   if (ownedCar) {
-    if (method !== "GET") return methodNotAllowed("GET");
+    if (method !== "GET" && method !== "PATCH") return methodNotAllowed("GET, PATCH");
     const id = parsePathId(ownedCar[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, auth.owner.id);
-    if (!car) return notFound();
-    return json({ car: carJson(car) });
+    if (method === "GET") {
+      const car = await ownerCarById(db, id, auth.owner.id);
+      if (!car) return notFound();
+      return json({ car });
+    }
+    const owned = await getOwnedCar(db, id, auth.owner.id);
+    if (!owned) return notFound();
+    const body = await readJson(request);
+    if (!body.ok) return body.response;
+    const parsed = parsePurchasePrice(body.value);
+    if (!parsed.ok) return validationError(parsed.fields);
+    const saved = await setOwnerPurchasePrice(db, id, auth.owner.id, parsed.value);
+    if (!saved.ok) {
+      if (saved.reason === "migration_pending") {
+        return json({ error: "conflict", reason: "migration_pending" }, 409);
+      }
+      if (saved.reason === "invalid") {
+        return validationError({
+          purchasePriceCents: "Enter a purchase price greater than zero, in cents, or null to clear it.",
+        });
+      }
+      return notFound();
+    }
+    return json({ car: saved.car });
   }
 
   if (path.startsWith("/api/portal/admin")) {

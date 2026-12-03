@@ -12,6 +12,7 @@ import {
 import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
 import { carLedgerStart } from "./ledger-start";
+import { lifetimeStatementNetCents } from "./roi";
 
 export type PayoutRow = {
   id: number;
@@ -206,6 +207,26 @@ async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth:
     currentMonth,
   });
   return { ledgerStart, statements, statement: statementForMonth(statements, month, currentMonth) };
+}
+
+/**
+ * Lifetime net earnings under management: the running car net through the latest
+ * counted month. This is the last per-car statement closing balance.
+ *
+ * carMonths passes payouts: [], so the closing balance is income minus expenses
+ * minus the management fee and does not subtract payouts. Rows before the car's
+ * ledger start never enter the statement. An empty history is zero.
+ */
+export async function lifetimeStatementCarNet(
+  db: PortalD1,
+  car: CarRow,
+  currentMonth: string
+): Promise<{ lifetimeNetCents: number; ledgerStartDate: string }> {
+  const { ledgerStart, statements } = await carMonths(db, car, currentMonth, currentMonth);
+  return {
+    ledgerStartDate: ledgerStart,
+    lifetimeNetCents: lifetimeStatementNetCents(statements),
+  };
 }
 
 /** One car only. Callers check admin access or owner_id before calling. */
