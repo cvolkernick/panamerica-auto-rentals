@@ -7,6 +7,7 @@ import { PortalField, PortalNotice, portalInputClass } from "@/components/portal
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import type { FleetStatementJson } from "@/lib/portal/types";
+import { utilizationDetail } from "@/lib/portal/utilization";
 import { dollarsToCents, formatMonthLabel, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
 
 const primaryButton =
@@ -56,6 +57,7 @@ export function FleetSummary({
   const [amount, setAmount] = useState("");
   const [paidDate, setPaidDate] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [utilizationView, setUtilizationView] = useState<"lifetime" | "month">("lifetime");
   const admin = ownerId !== null;
   const month = monthOverride ?? (today ? today.slice(0, 7) : "");
   const monthReady = /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
@@ -119,6 +121,8 @@ export function FleetSummary({
 
   const monthLabel = monthReady ? formatMonthLabel(month) : "this month";
   const totals = data?.totals;
+  const monthIsCurrent = monthReady && month === today.slice(0, 7);
+  const fleetUtilization = data ? data.utilization[utilizationView] : null;
 
   return (
     <section className="min-w-0" aria-labelledby="fleet-summary-title">
@@ -143,7 +147,7 @@ export function FleetSummary({
       {loadError ? <PortalNotice>{loadError}</PortalNotice> : null}
       {notice ? <PortalNotice>{notice}</PortalNotice> : null}
 
-      {data && totals ? (
+      {data && totals && fleetUtilization ? (
         <>
           <div className="mt-6 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" data-fleet-total>
             <p className="font-heading text-xs tracking-[0.16em] text-gold uppercase">
@@ -154,6 +158,49 @@ export function FleetSummary({
               {signed(totals.ownerNetCents)}
             </p>
             <p className="mt-1 text-sm text-white/65">Owner net for the month, after expenses and the Panamerica share.</p>
+          </div>
+
+          <div className="mt-4 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" data-fleet-utilization>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="font-heading text-xs tracking-[0.16em] text-gold uppercase">Utilization, all cars</p>
+              <div role="group" aria-label="Utilization window" className="flex gap-2">
+                {(
+                  [
+                    ["lifetime", "Lifetime"],
+                    ["month", monthIsCurrent ? "This month" : monthLabel],
+                  ] as const
+                ).map(([key, text]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={utilizationView === key}
+                    onClick={() => setUtilizationView(key)}
+                    className={`h-9 rounded-md px-4 font-heading text-xs tracking-[0.12em] uppercase ring-1 ${
+                      utilizationView === key
+                        ? "bg-gold text-navy ring-gold"
+                        : "bg-transparent text-white ring-white/25 hover:bg-white/10"
+                    }`}
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <p className="mt-2 text-4xl font-bold text-white tabular-nums" data-fleet-utilization-value>
+              {fleetUtilization.percentLabel}
+            </p>
+            <p className="mt-1 text-sm text-white/65" data-fleet-utilization-label>
+              {utilizationView === "lifetime"
+                ? "Lifetime, since each car's ledger start"
+                : monthIsCurrent
+                  ? `${monthLabel} so far (through today)`
+                  : `${monthLabel} only, not lifetime`}{" "}
+              · {utilizationDetail(fleetUtilization)}
+            </p>
+            <p className="mt-1 text-xs text-white/55">
+              Pooled: all booked car-days over all available car-days. Days before a car&apos;s ledger start and days after
+              today do not count.
+            </p>
           </div>
 
           {data.cars.length === 0 ? (

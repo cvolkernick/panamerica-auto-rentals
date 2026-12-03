@@ -13,6 +13,8 @@ import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
 import { carLedgerStart } from "./ledger-start";
 import { lifetimeStatementNetCents } from "./roi";
+import { carUtilization, pooledUtilization, type UtilizationTrip } from "./utilization";
+import { todayEastern } from "./ledger";
 
 export type PayoutRow = {
   id: number;
@@ -164,6 +166,34 @@ async function statementInputs(db: PortalD1, carId: number) {
   return { ledgerStart, trips: tripInputs, expenses: expenseInputs, payouts: payoutInputs };
 }
 
+/**
+ * Trips that can touch utilization: anything that ends on or after the ledger start (a trip
+ * that starts earlier but runs past it is clipped) and starts on or before today.
+ */
+async function utilizationTrips(db: PortalD1, carId: number, ledgerStart: string, today: string) {
+  const result = await db
+    .prepare(
+      `SELECT start_date, end_date, status FROM trips
+       WHERE car_id = ? AND start_date <= ? AND COALESCE(end_date, start_date) >= ?`
+    )
+    .bind(carId, today, ledgerStart)
+    .all<{ start_date: string; end_date: string | null; status: string | null }>();
+  return result.results.map(
+    (row): UtilizationTrip => ({ startDate: row.start_date, endDate: row.end_date, status: row.status })
+  );
+}
+
+/** Lifetime and selected-month utilization for one car. `today` is Eastern, injectable for tests. */
+export async function carUtilizationFor(
+  db: PortalD1,
+  carId: number,
+  month: string,
+  today: string = todayEastern()
+) {
+  const ledgerStart = await carLedgerStart(db, carId);
+  return carUtilization(await utilizationTrips(db, carId, ledgerStart, today), { ledgerStart, month, today });
+}
+
 /** The per-car statement carries no payout lines: payouts live on the owner's fleet summary. */
 export type CarMonthStatement = Omit<
   MonthStatement,
@@ -237,6 +267,7 @@ export async function lifetimeStatementCarNet(
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
   const { ledgerStart, statements, statement } = await carMonths(db, car, month, currentMonth);
+  const utilization = await carUtilizationFor(db, Number(car.id), month);
   return {
     car: {
       id: Number(car.id),
@@ -248,6 +279,7 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     month,
     currentMonth,
     ledgerStartDate: ledgerStart,
+    utilization,
     feeTiers: FEE_TIERS.map((tier) => ({
       label: tier.label,
       minDays: tier.minDays,
@@ -310,6 +342,7 @@ export function ownerPayoutJson(row: PayoutRow): StatementPayoutInput & { create
  * Callers pass only that owner's cars.
  */
 export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string) {
+  const utilizations = await Promise.all(cars.map((car) => carUtilizationFor(db, Number(car.id), month)));
   const [perCar, payouts] = await Promise.all([
     Promise.all(
       cars.map(async (car) => {
@@ -336,6 +369,11 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
   return {
     currentMonth,
     ...summary,
+    cars: summary.cars.map((row, index) => ({ ...row, utilization: utilizations[index] })),
+    utilization: {
+      lifetime: pooledUtilization(utilizations.map((item) => item.lifetime)),
+      month: pooledUtilization(utilizations.map((item) => item.month)),
+    },
     payouts: {
       ...summary.payouts,
       all: payouts.map(ownerPayoutJson),

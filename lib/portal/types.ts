@@ -114,6 +114,8 @@ export type CarJson = {
 export type OwnerCarJson = CarJson & {
   purchasePriceCents: number | null;
   roi: CarRoi | null;
+  /** Lifetime utilization: booked days over days since the ledger start, through today. */
+  utilization: import("./utilization").Utilization;
 };
 
 /** Every role that applies to the signed-in account. Owner and manager can both be true. */

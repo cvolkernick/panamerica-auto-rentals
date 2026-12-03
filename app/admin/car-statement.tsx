@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { PortalNotice } from "@/components/portal/ui";
-import { formatUsdFromCents } from "@/lib/portal/ledger";
+import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
+import { utilizationDetail } from "@/lib/portal/utilization";
 import type { CarStatementJson } from "@/lib/portal/types";
 
 import { StatementSheet } from "./statement-sheet";
@@ -69,6 +70,15 @@ export function CarStatement({
         ) : null}
       </div>
       {loadError ? <PortalNotice>{loadError}</PortalNotice> : null}
+      {data ? (
+        <p className="mt-3 text-sm text-white/80" data-month-utilization>
+          <span className="font-heading text-xs tracking-[0.16em] text-gold uppercase">
+            Utilization, {formatMonthLabel(data.month)}
+          </span>{" "}
+          <span className="font-bold tabular-nums">{data.utilization.month.percentLabel}</span>{" "}
+          <span className="text-white/65">· {utilizationDetail(data.utilization.month)}</span>
+        </p>
+      ) : null}
       {data ? (
         <div className="mt-4">
           <StatementSheet data={data} variant="dark" />

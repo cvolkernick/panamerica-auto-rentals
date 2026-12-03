@@ -12,6 +12,7 @@ import {
 } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
+import { utilizationDetail } from "@/lib/portal/utilization";
 import type { OwnerCarJson, SessionJson } from "@/lib/portal/types";
 
 import { CarMoney } from "../admin/car-money";
@@ -51,6 +52,18 @@ function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCar
             <dd className="min-w-0 text-base text-white wrap-anywhere">{value}</dd>
           </div>
         ))}
+        <div
+          data-car-utilization
+          className="grid min-w-0 grid-cols-1 gap-1 py-4 @md:grid-cols-[minmax(0,9rem)_minmax(0,1fr)] @md:items-baseline"
+        >
+          <dt className="font-heading text-xs tracking-[0.16em] text-white/55 uppercase">Utilization</dt>
+          <dd className="min-w-0 text-base text-white wrap-anywhere">
+            <span className="font-bold tabular-nums">{car.utilization.percentLabel}</span>
+            <span className="block text-sm text-white/65">
+              Lifetime since {car.utilization.windowStart} · {utilizationDetail(car.utilization)}
+            </span>
+          </dd>
+        </div>
       </dl>
       <PurchasePrice car={car} onSaved={onSaved} />
     </article>
