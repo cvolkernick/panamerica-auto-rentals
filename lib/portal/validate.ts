@@ -478,3 +478,26 @@ export function parsePayoutCreate(
   }
   return { ok: true, value: { periodMonth, paidDate, amountCents, note } };
 }
+
+const PURCHASE_PRICE_ERROR =
+  "Enter a purchase price greater than zero, in cents, or null to clear it.";
+
+/** Owner-only purchase price. Null clears it. Zero, negative, and fractions are rejected. */
+export function parsePurchasePrice(body: unknown): ParseResult<number | null> {
+  if (!isRecord(body)) return fail({ body: "Expected an object." });
+  if (!("purchasePriceCents" in body)) return fail({ purchasePriceCents: PURCHASE_PRICE_ERROR });
+  const value = body.purchasePriceCents;
+  if (value === null) return { ok: true, value: null };
+  let amount: number;
+  if (typeof value === "number") {
+    amount = value;
+  } else if (typeof value === "string" && /^[1-9]\d*$/.test(value.trim())) {
+    amount = Number(value.trim());
+  } else {
+    return fail({ purchasePriceCents: PURCHASE_PRICE_ERROR });
+  }
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    return fail({ purchasePriceCents: PURCHASE_PRICE_ERROR });
+  }
+  return { ok: true, value: amount };
+}
