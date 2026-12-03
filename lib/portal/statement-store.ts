@@ -119,7 +119,8 @@ async function statementInputs(db: PortalD1, carId: number) {
       .prepare(
         `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
                 payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
-         FROM trips WHERE car_id = ? AND start_date >= ? ORDER BY start_date, id`
+         FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
+         ORDER BY COALESCE(end_date, start_date), id`
       )
       .bind(carId, ledgerStart)
       .all<StatementTripRow>(),
@@ -287,7 +288,7 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
       bps: tier.bps,
     })),
     rules: {
-      attribution: "A trip counts entirely in the month it starts. Expenses count in the month they are dated.",
+      attribution: "A trip counts entirely in the month it ends. Expenses count in the month they are dated.",
       fee: "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month.",
       start: `Money counts from ${ledgerStart}. Earlier trips and expenses stay on file but do not count, so the first month opens at $0.00.`,
       carry: "Each car keeps its own running net. Shortfalls and surplus carry into the next month.",
