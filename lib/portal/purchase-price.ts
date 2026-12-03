@@ -10,7 +10,7 @@ import { carJson, getOwnedCar, listOwnedCars, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { currentMonthEastern } from "./ledger";
 import { buildCarRoi } from "./roi";
-import { lifetimeStatementCarNet } from "./statement-store";
+import { carUtilizationFor, lifetimeStatementCarNet } from "./statement-store";
 import type { OwnerCarJson } from "./types";
 
 export function isMissingPurchasePriceColumn(error: unknown): boolean {
@@ -64,7 +64,8 @@ async function toOwnerCar(
   car: CarRow,
   purchasePriceCents: number | null
 ): Promise<OwnerCarJson> {
-  const base = carJson(car);
+  const utilization = (await carUtilizationFor(db, Number(car.id), currentMonthEastern())).lifetime;
+  const base = { ...carJson(car), utilization };
   if (purchasePriceCents === null) {
     return { ...base, purchasePriceCents: null, roi: null };
   }
