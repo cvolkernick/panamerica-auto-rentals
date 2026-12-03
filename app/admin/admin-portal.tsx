@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { InviteLinkPanel, useInviteLinks } from "@/components/portal/invite-link";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { Button } from "@/components/ui/button";
@@ -665,8 +666,10 @@ export function AdminPortal() {
               return (
               <li
                 key={car.id}
-                className="min-w-0 overflow-hidden rounded-xl bg-navy-mid p-6 ring-1 ring-white/10"
+                className="min-w-0 overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10"
               >
+                <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" />
+                <div className="p-6">
                 <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
                   {car.year}
                 </p>
@@ -720,6 +723,7 @@ export function AdminPortal() {
                   >
                     Delete
                   </Button>
+                </div>
                 </div>
               </li>
               );

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { PortalCarPhoto } from "@/components/portal/car-photo";
 import {
   PortalField,
   PortalForbidden,
@@ -287,6 +288,13 @@ export function CarAdmin() {
           <h2 id="car-details-title" className="text-2xl font-bold text-white">
             Car
           </h2>
+          <PortalCarPhoto
+            year={car.year}
+            make={car.make}
+            model={car.model}
+            size="page"
+            className="mt-6 rounded-xl ring-1 ring-white/10"
+          />
           <dl className="mt-6 grid gap-4 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:grid-cols-2 sm:p-8">
             <Detail label="Year" value={String(car.year)} />
             <Detail label="Make" value={car.make} />
