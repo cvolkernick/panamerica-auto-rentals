@@ -412,20 +412,6 @@ export function CarAdmin() {
           </div>
         </form>
       </section>
-
-      <section className="mt-16" aria-labelledby="car-bookings-title">
-        <h2 id="car-bookings-title" className="text-2xl font-bold text-white">
-          Bookings
-        </h2>
-        <div className="mt-6 min-h-28 rounded-xl ring-1 ring-white/10" />
-      </section>
-
-      <section className="mt-16" aria-labelledby="car-maintenance-title">
-        <h2 id="car-maintenance-title" className="text-2xl font-bold text-white">
-          Maintenance
-        </h2>
-        <div className="mt-6 min-h-28 rounded-xl ring-1 ring-white/10" />
-      </section>
     </PortalShell>
   );
 }
