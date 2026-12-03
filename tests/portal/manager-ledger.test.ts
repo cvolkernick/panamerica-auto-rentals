@@ -556,6 +556,8 @@ describe("manager ledger page", () => {
     );
     assert.match(page, /Earnings by car/);
     assert.match(page, /Earnings by trip/);
+    assert.match(page, /"Company fee", "Delivery", "Share rate", "Share"/);
+    assert.match(page, /formatUsdFromCents\(trip\.deliveryCents\)/);
     assert.doesNotMatch(page, /EXAMPLE/);
     assert.doesNotMatch(page, /guest/i);
     assert.doesNotMatch(page, /externalTripId/);

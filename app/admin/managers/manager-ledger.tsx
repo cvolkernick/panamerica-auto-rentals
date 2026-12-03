@@ -345,7 +345,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                 <caption className="sr-only">Counted trips starting in {monthLabel}</caption>
                 <thead className="bg-white/5">
                   <tr>
-                    {["Start", "End", "Car", "Platform", "Trip income", "Fee rate", "Company fee", "Share rate", "Share"].map(
+                    {["Start", "End", "Car", "Platform", "Trip income", "Fee rate", "Company fee", "Delivery", "Share rate", "Share"].map(
                       (label) => (
                         <th key={label} className={th}>
                           {label}
@@ -357,7 +357,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                 <tbody>
                   {report.earningsByTrip.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className={`${td} text-white/70`}>
+                      <td colSpan={10} className={`${td} text-white/70`}>
                         No counted trips start this month.
                       </td>
                     </tr>
@@ -371,6 +371,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                       <td className={td}>{formatUsdFromCents(trip.incomeCents)}</td>
                       <td className={td}>{bpsToPercentLabel(trip.feeRateBps)}</td>
                       <td className={td}>{formatUsdFromCents(trip.feeCents)}</td>
+                      <td className={td}>{formatUsdFromCents(trip.deliveryCents)}</td>
                       <td className={td}>{bpsToPercentLabel(trip.shareBps)}</td>
                       <td className={td}>{formatUsdFromCents(trip.shareCents)}</td>
                     </tr>
