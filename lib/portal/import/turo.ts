@@ -142,6 +142,10 @@ function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
   const end = parseTuroStamp(record["Trip end"] ?? "");
   const gross = parseMoneyToCents(record["Trip price"] ?? "");
   const payout = parseMoneyToCents(record["Total earnings"] ?? "");
+  // Delivery is already inside Total earnings. A blank cell means no delivery, stored as 0;
+  // an unreadable value is stored as null (unknown) rather than guessed.
+  const deliveryText = (record.Delivery ?? "").trim();
+  const delivery = deliveryText === "" ? 0 : parseMoneyToCents(deliveryText);
 
   let error: string | null = null;
   if (!externalTripId) error = "missing_trip_id";
@@ -165,6 +169,7 @@ function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
     platformFeesCents: null,
     payoutCents: payout,
     taxCents: null,
+    deliveryCents: delivery,
     pendingPayoutCents: 0,
     hasPending: false,
     countsAsIncome: error === null && payout !== null && status ? turoCountsAsIncome(status, payout) : false,
