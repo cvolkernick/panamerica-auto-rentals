@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
@@ -291,7 +292,9 @@ export function ManagerPortal() {
       ) : (
         <ul className="mt-10 grid gap-10">
           {cars.map((car) => (
-            <li key={car.id} className={`min-w-0 ${card}`}>
+            <li key={car.id} className="min-w-0 overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10">
+              <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" />
+              <div className="p-5 sm:p-8">
               <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
                 {car.year} · {car.current ? "Managing now" : "Managed before"}
               </p>
@@ -303,6 +306,7 @@ export function ManagerPortal() {
               </p>
               <p className="mt-2 text-sm text-white/60">Your dates: {car.windows.map(windowLabel).join(", ")}</p>
               <CarStatement car={car} />
+              </div>
             </li>
           ))}
         </ul>
