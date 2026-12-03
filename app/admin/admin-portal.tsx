@@ -355,6 +355,12 @@ export function AdminPortal() {
           >
             Managers
           </Link>
+          <Link
+            href="/admin/w9/"
+            className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white"
+          >
+            W-9s
+          </Link>
           <PortalLogout onDone={() => setReloadToken((value) => value + 1)} />
         </div>
       }
