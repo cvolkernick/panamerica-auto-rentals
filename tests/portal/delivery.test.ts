@@ -3,7 +3,14 @@ import { describe, test } from "node:test";
 
 import type { PortalD1 } from "../../lib/portal/d1";
 import type { PortalEnv } from "../../lib/portal/env";
-import { TURO_HEADERS, turoMapper } from "../../lib/portal/import/turo";
+import { selectMapper } from "../../lib/portal/import/registry";
+import {
+  TURO_ACTIVITY_REPORT_ERROR,
+  TURO_HEADERS,
+  TURO_MISSING_DELIVERY_ERROR,
+  TURO_REQUIRED_HEADERS,
+  turoMapper,
+} from "../../lib/portal/import/turo";
 import { buildManagerAccrual, tripsForCars } from "../../lib/portal/managers";
 import { loadMigrationSql } from "./memory-d1";
 import { call, csvFile, devEnv, PANAMERICA, requireDb, uploadImport } from "./support";
@@ -13,12 +20,21 @@ function csvEscape(value: string): string {
   return value;
 }
 
-function turoCsv(rows: Record<string, string>[]): string {
+function turoCsv(rows: Record<string, string>[], headers: readonly string[] = TURO_HEADERS): string {
   return [
-    TURO_HEADERS.join(","),
-    ...rows.map((row) => TURO_HEADERS.map((header) => csvEscape(row[header] ?? "")).join(",")),
+    headers.join(","),
+    ...rows.map((row) => headers.map((header) => csvEscape(row[header] ?? "")).join(",")),
   ].join("\n");
 }
+
+function turoCsvWithoutDelivery(rows: Record<string, string>[]): string {
+  return turoCsv(rows, TURO_REQUIRED_HEADERS);
+}
+
+const ACTIVITY_CSV = [
+  ["Type", "Reservation URL", "Vehicle", "Vehicle ID", "Date", "Earnings", "Payment", "Failed payment"].join(","),
+  "Trip,https://turo.com/reservation/10000001,Test Model,10001,2026-11-02,$50.00,,",
+].join("\n");
 
 // Synthetic data only. Total earnings $500.00 already includes a $108.00 Delivery.
 function turoRow(overrides: Record<string, string> = {}): Record<string, string> {
@@ -42,11 +58,15 @@ function carBody() {
   return { ownerId: 1, year: 2022, make: "Testmake", model: "Testmodel", color: "White", licensePlate: "TEST001", vin: "1TSTCAR0000000001" };
 }
 
-async function importCommit(env: PortalEnv, csv: string) {
+async function previewImport(env: PortalEnv, csv: string, platform: "turo" | null = "turo", filename = "trip_earnings_export.csv") {
   const form = new FormData();
-  form.set("platform", "turo");
-  form.set("file", csvFile("trip_earnings_export.csv", csv));
-  const up = await uploadImport(env, form);
+  if (platform) form.set("platform", platform);
+  form.set("file", csvFile(filename, csv));
+  return uploadImport(env, form);
+}
+
+async function importCommit(env: PortalEnv, csv: string) {
+  const up = await previewImport(env, csv);
   assert.equal(up.status, 201);
   const id = (up.data as unknown as { import: { id: number } }).import.id;
   assert.equal((await call(env, "POST", `/api/portal/admin/imports/${id}/commit`)).status, 200);
@@ -190,5 +210,123 @@ describe("delivery money", () => {
       }]]]),
     });
     assert.equal(accrual.trips[0].deliveryShareCents, 51);
+  });
+});
+
+describe("turo delivery column required", () => {
+  test("Delivery is required to import but is not in TURO_REQUIRED_HEADERS", () => {
+    assert.equal(TURO_REQUIRED_HEADERS.includes("Delivery"), false);
+    assert.equal(TURO_HEADERS.includes("Delivery"), true);
+    assert.match(TURO_MISSING_DELIVERY_ERROR, /missing the Delivery column/);
+    assert.match(TURO_MISSING_DELIVERY_ERROR, /trip_earnings_export_….csv/);
+    assert.match(TURO_MISSING_DELIVERY_ERROR, /8-column earnings activity export/);
+  });
+
+  test("mapper and auto-detect reject a trip file that has the required columns but no Delivery", () => {
+    const csv = turoCsvWithoutDelivery([turoRow()]);
+    const parsed = turoMapper.parse({ file: { filename: "t.csv", text: csv, bytes: csv.length } });
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) assert.equal(parsed.error, TURO_MISSING_DELIVERY_ERROR);
+
+    const selectedTuro = selectMapper({
+      platform: "turo",
+      file: { filename: "t.csv", text: csv, bytes: csv.length },
+      reservations: null,
+      transactions: null,
+    });
+    assert.equal(selectedTuro.ok, true);
+
+    const selectedAuto = selectMapper({
+      platform: null,
+      file: { filename: "t.csv", text: csv, bytes: csv.length },
+      reservations: null,
+      transactions: null,
+    });
+    assert.equal(selectedAuto.ok, false);
+    if (!selectedAuto.ok) {
+      assert.equal(selectedAuto.error, TURO_MISSING_DELIVERY_ERROR);
+      assert.doesNotMatch(selectedAuto.error, /do not match Turo or Wheelbase/);
+    }
+  });
+
+  test("a file missing Delivery is rejected on both paths and does not change stored delivery", async () => {
+    const { env } = await setup();
+    const db = requireDb(env);
+    await importCommit(env, turoCsv([turoRow()]));
+    assert.equal(await deliveryOf(db, "D100"), 10800);
+
+    const missing = turoCsvWithoutDelivery([turoRow({ Delivery: "$1.00" })]);
+    const explicit = await previewImport(env, missing, "turo");
+    assert.equal(explicit.status, 400);
+    assert.equal((explicit.data?.fields as { file?: string } | undefined)?.file, TURO_MISSING_DELIVERY_ERROR);
+
+    const auto = await previewImport(env, missing, null);
+    assert.equal(auto.status, 400);
+    assert.equal((auto.data?.fields as { file?: string } | undefined)?.file, TURO_MISSING_DELIVERY_ERROR);
+
+    assert.equal(await deliveryOf(db, "D100"), 10800);
+    const imports = await db.prepare(`SELECT COUNT(*) AS n FROM trip_imports`).bind().first<{ n: number }>();
+    assert.equal(Number(imports?.n), 1);
+  });
+
+  test("a file with the Delivery column and a blank cell stores 0", async () => {
+    const { env } = await setup();
+    const db = requireDb(env);
+    await importCommit(env, turoCsv([turoRow()]));
+    assert.equal(await deliveryOf(db, "D100"), 10800);
+    await importCommit(env, turoCsv([turoRow({ Delivery: "" })]));
+    assert.equal(await deliveryOf(db, "D100"), 0);
+  });
+
+  test("re-import of the 47-column file with a Delivery value updates delivery", async () => {
+    const { env } = await setup();
+    const db = requireDb(env);
+    await importCommit(env, turoCsv([turoRow({ Delivery: "$54.00" })]));
+    assert.equal(await deliveryOf(db, "D100"), 5400);
+    await importCommit(env, turoCsv([turoRow({ Delivery: "$108.00" })]));
+    assert.equal(await deliveryOf(db, "D100"), 10800);
+  });
+
+  test("the 8-column earnings activity export is still rejected on both paths", async () => {
+    const { env } = await setup();
+    const db = requireDb(env);
+    await importCommit(env, turoCsv([turoRow()]));
+
+    const parsed = turoMapper.parse({
+      file: { filename: "earnings_export.csv", text: ACTIVITY_CSV, bytes: ACTIVITY_CSV.length },
+    });
+    assert.equal(parsed.ok, false);
+    if (!parsed.ok) assert.equal(parsed.error, TURO_ACTIVITY_REPORT_ERROR);
+
+    const selected = selectMapper({
+      platform: null,
+      file: { filename: "earnings_export.csv", text: ACTIVITY_CSV, bytes: ACTIVITY_CSV.length },
+      reservations: null,
+      transactions: null,
+    });
+    assert.equal(selected.ok, false);
+    if (!selected.ok) assert.equal(selected.error, TURO_ACTIVITY_REPORT_ERROR);
+
+    const explicit = await previewImport(env, ACTIVITY_CSV, "turo", "earnings_export.csv");
+    assert.equal(explicit.status, 400);
+    assert.equal((explicit.data?.fields as { file?: string } | undefined)?.file, TURO_ACTIVITY_REPORT_ERROR);
+
+    const auto = await previewImport(env, ACTIVITY_CSV, null, "earnings_export.csv");
+    assert.equal(auto.status, 400);
+    assert.equal((auto.data?.fields as { file?: string } | undefined)?.file, TURO_ACTIVITY_REPORT_ERROR);
+
+    assert.equal(await deliveryOf(db, "D100"), 10800);
+  });
+
+  test("an unreadable Delivery is stored as null and a re-import does not clear a saved delivery", async () => {
+    const [unreadable] = parse([turoRow({ Delivery: "not-a-number" })]);
+    assert.equal(unreadable.deliveryCents, null);
+
+    const { env } = await setup();
+    const db = requireDb(env);
+    await importCommit(env, turoCsv([turoRow()]));
+    assert.equal(await deliveryOf(db, "D100"), 10800);
+    await importCommit(env, turoCsv([turoRow({ Delivery: "not-a-number" })]));
+    assert.equal(await deliveryOf(db, "D100"), 10800);
   });
 });

@@ -89,6 +89,23 @@ export const TURO_ACTIVITY_REPORT_ERROR =
   "In Turo on the web, open Business › Earnings, choose the Trip earnings view, set the date range " +
   "(all time for the first import) and export that CSV instead. It is usually named trip_earnings_export_….csv.";
 
+/** A trip-earnings-shaped file that still lacks the Delivery column. */
+export const TURO_MISSING_DELIVERY_ERROR =
+  "This Turo file is missing the Delivery column, so nothing was imported. " +
+  "Use Turo's trip earnings export (usually trip_earnings_export_….csv), " +
+  "not the 8-column earnings activity export.";
+
+/**
+ * True when the headers already match a Turo trip file (the columns used for
+ * auto-detect) but Delivery is absent. Delivery is required to import, and is
+ * checked separately so a file missing only that column gets this specific
+ * error instead of "These headers do not match Turo or Wheelbase."
+ */
+export function isTuroTripFileMissingDelivery(headers: readonly string[]): boolean {
+  return missingHeaders(headers, TURO_REQUIRED_HEADERS).length === 0
+    && missingHeaders(headers, ["Delivery"]).length > 0;
+}
+
 /** True when the headers look like the earnings activity export rather than the trip earnings export. */
 export function isTuroActivityExport(headers: readonly string[]): boolean {
   const present = new Set(headers.map((header) => header.trim().toLowerCase()));
@@ -191,6 +208,9 @@ function parseTuro(input: MapperInput): { ok: true; value: { trips: MappedTrip[]
       ok: false,
       error: `This Turo file is missing required columns: ${missing.join(", ")}.`,
     };
+  }
+  if (isTuroTripFileMissingDelivery(parsed.table.headers)) {
+    return { ok: false, error: TURO_MISSING_DELIVERY_ERROR };
   }
   const seen = new Set<string>();
   const trips = parsed.table.rows.map((cells, index) => {

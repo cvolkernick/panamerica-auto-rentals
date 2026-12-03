@@ -428,7 +428,7 @@ export async function commitTripImport(
            platform_fees_cents = excluded.platform_fees_cents,
            payout_cents = excluded.payout_cents,
            tax_cents = excluded.tax_cents,
-           delivery_cents = excluded.delivery_cents,
+           delivery_cents = COALESCE(excluded.delivery_cents, trips.delivery_cents),
            pending_payout_cents = excluded.pending_payout_cents,
            has_pending = excluded.has_pending,
            import_id = excluded.import_id,
