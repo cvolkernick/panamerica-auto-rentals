@@ -18,7 +18,7 @@
 import type { PortalD1 } from "./d1";
 import { normalizeLoginEmail } from "./email";
 import { carLedgerStart } from "./ledger-start";
-import { feeForTrip, type StatementTripInput } from "./statement";
+import { feeForTrip, tripStatementDate, tripStatementMonth, type StatementTripInput } from "./statement";
 
 export const MANAGER_NAME_MAX = 80;
 export const MAX_SHARE_BPS = 10000;
@@ -442,11 +442,15 @@ export function buildManagerAccrual(input: {
       });
     }
   }
-  trips.sort((a, b) => (a.startDate === b.startDate ? a.tripId - b.tripId : a.startDate < b.startDate ? -1 : 1));
+  trips.sort((a, b) => {
+    const dateA = tripStatementDate(a);
+    const dateB = tripStatementDate(b);
+    return dateA === dateB ? a.tripId - b.tripId : dateA < dateB ? -1 : 1;
+  });
   const months = new Map<string, AccrualMonth>();
   const cars = new Map<number, AccrualCar>();
   for (const trip of trips) {
-    const month = trip.startDate.slice(0, 7);
+    const month = tripStatementMonth(trip);
     const m = months.get(month) ?? { month, tripCount: 0, feeCents: 0, shareCents: 0 };
     m.tripCount += 1;
     m.feeCents += trip.feeCents;
@@ -859,7 +863,8 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
       .prepare(
         `SELECT id, car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
                 payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
-           FROM trips WHERE car_id = ? AND start_date >= ? ORDER BY start_date, id`
+           FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
+           ORDER BY COALESCE(end_date, start_date), id`
       )
       .bind(carId, await carLedgerStart(db, carId))
       .all<TripRow>();

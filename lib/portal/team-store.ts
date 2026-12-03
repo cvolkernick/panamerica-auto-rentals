@@ -249,12 +249,13 @@ export async function listIncome(
     ? await db
         .prepare(
           `SELECT ${INCOME_COLUMNS} FROM trips
-           WHERE car_id = ? AND start_date >= ? AND start_date < ? ORDER BY start_date, id`
+           WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
+           ORDER BY COALESCE(end_date, start_date), id`
         )
         .bind(carId, counted.start, counted.end)
         .all<IncomeRow>()
     : await db
-        .prepare(`SELECT ${INCOME_COLUMNS} FROM trips WHERE car_id = ? AND start_date >= ? ORDER BY start_date, id`)
+        .prepare(`SELECT ${INCOME_COLUMNS} FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? ORDER BY COALESCE(end_date, start_date), id`)
         .bind(carId, ledgerStart)
         .all<IncomeRow>();
   return result.results;

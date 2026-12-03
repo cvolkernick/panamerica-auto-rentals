@@ -212,7 +212,7 @@ describe("team connector income and money rules", () => {
     // 10-day trip: 15%.
     await team(env, "POST", `/cars/${carId}/income`, { startDate: "2026-10-10", endDate: "2026-10-20", payoutCents: 100000 });
     // 30-day trip: 10%.
-    await team(env, "POST", `/cars/${carId}/income`, { startDate: "2026-10-21", endDate: "2026-11-20", payoutCents: 200000 });
+    await team(env, "POST", `/cars/${carId}/income`, { startDate: "2026-10-01", endDate: "2026-10-31", payoutCents: 200000 });
     // Big October expense.
     await team(env, "POST", `/cars/${carId}/expenses`, { ...expense, entryDate: "2026-10-25", amountCents: 400000 });
 

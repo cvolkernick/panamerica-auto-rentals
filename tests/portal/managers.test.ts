@@ -127,7 +127,11 @@ describe("manager share math", () => {
     );
     assert.equal(accrual.feeCents, 45000);
     assert.equal(accrual.accruedCents, 11250);
-    assert.deepEqual(accrual.months, [{ month: "2026-11", tripCount: 3, feeCents: 45000, shareCents: 11250 }]);
+    // Month bucket follows the trip END date: trip 3 ends 12-25, so it accrues in December.
+    assert.deepEqual(accrual.months, [
+      { month: "2026-11", tripCount: 2, feeCents: 25000, shareCents: 6250 },
+      { month: "2026-12", tripCount: 1, feeCents: 20000, shareCents: 5000 },
+    ]);
     assert.deepEqual(accrual.cars, [{ carId: 7, tripCount: 3, feeCents: 45000, shareCents: 11250 }]);
   });
 

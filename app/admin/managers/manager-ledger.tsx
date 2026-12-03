@@ -301,7 +301,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                   {report.earningsByCar.length === 0 ? (
                     <tr>
                       <td colSpan={5} className={`${td} text-white/70`}>
-                        No counted trips start this month.
+                        No counted trips end this month.
                       </td>
                     </tr>
                   ) : null}
@@ -342,7 +342,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
             </h2>
             <div className="mt-4 overflow-x-auto rounded-xl ring-1 ring-white/10">
               <table className="w-full min-w-[56rem] text-left text-sm text-white">
-                <caption className="sr-only">Counted trips starting in {monthLabel}</caption>
+                <caption className="sr-only">Counted trips ending in {monthLabel}</caption>
                 <thead className="bg-white/5">
                   <tr>
                     {["Start", "End", "Car", "Platform", "Trip income", "Fee rate", "Company fee", "Delivery", "Share rate", "Share"].map(
@@ -358,7 +358,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                   {report.earningsByTrip.length === 0 ? (
                     <tr>
                       <td colSpan={10} className={`${td} text-white/70`}>
-                        No counted trips start this month.
+                        No counted trips end this month.
                       </td>
                     </tr>
                   ) : null}

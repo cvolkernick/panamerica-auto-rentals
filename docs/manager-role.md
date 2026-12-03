@@ -22,7 +22,7 @@ Spec: Chris t1702u (11/24 1:16 AM ET). Phase 1 is built.
   actual net payout: 20% under 7 days, 15% for 7-21, 10% over 21) times the manager's share in
   effect on the trip's start date,
   rounded half up to the cent. A trip belongs to whoever managed the car on the trip's start
-  date, the same attribution rule statements use. Read-only: owner statements, expenses,
+  date. The month a trip's fee accrues in is the month of its end date, the same as statements. Read-only: owner statements, expenses,
   payouts and the per-car running balance are unchanged.
 - **Admin page** `/admin/managers/`: add or edit managers, assign or reassign cars with a start
   date, change a manager's share with a start date, see rate history, accrued share by month,

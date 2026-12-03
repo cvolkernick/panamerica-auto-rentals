@@ -137,7 +137,10 @@ async function tripCount(env: PortalEnv, carId: number): Promise<number> {
   return Number(row?.n ?? 0);
 }
 
-/** A car with Sept/Oct history plus a November trip on the 1st and one later. */
+/**
+ * A car with Sept history, a trip that straddles the ledger start (OLD2, 10/31 to 11/03: it ENDS
+ * in November so it counts there), plus a November trip on the 1st and one later.
+ */
 async function carWithHistory(env: PortalEnv, ownerId = 1): Promise<number> {
   const carId = await addCar(env, ownerId);
   await importRows(env, [
@@ -199,9 +202,9 @@ describe("ledger start date", () => {
     const nov = await statement(env, carId, "2026-11");
     assert.equal(nov.ledgerStartDate, "2026-11-01");
     assert.equal(nov.statement.openingBalanceCents, 0);
-    assert.equal(nov.statement.incomeCents, 15000);
+    assert.equal(nov.statement.incomeCents, 45000);
     assert.equal(nov.statement.expenseCents, 1000);
-    assert.equal(nov.statement.trips.length, 2);
+    assert.equal(nov.statement.trips.length, 3);
     assert.deepEqual(nov.history.map((row) => row.month), historyMonths("2026-11", "2026-11"));
     assert.equal(nov.history[0].openingBalanceCents, 0);
     const oct = await statement(env, carId, "2026-10");
@@ -224,12 +227,12 @@ describe("ledger start date", () => {
     assert.equal(oct.toDate.incomeCents, 0);
     assert.equal(oct.trips.length, 0);
     const nov = await report(env, carId, "2026-11");
-    assert.equal(nov.monthTotals.incomeCents, 15000);
-    assert.equal(nov.toDate.incomeCents, 15000);
+    assert.equal(nov.monthTotals.incomeCents, 45000);
+    assert.equal(nov.toDate.incomeCents, 45000);
     assert.equal(nov.toDate.expenseCents, 1000);
-    assert.equal(nov.allTime.incomeCents, 15000);
-    assert.equal(nov.allTime.netCents, 14000);
-    assert.deepEqual(nov.trips.map((trip) => trip.startDate), ["2026-11-01", "2026-11-12"]);
+    assert.equal(nov.allTime.incomeCents, 45000);
+    assert.equal(nov.allTime.netCents, 44000);
+    assert.deepEqual(nov.trips.map((trip) => trip.startDate), ["2026-10-31", "2026-11-01", "2026-11-12"]);
 
     const dealer = { ...env, PORTAL_DEV_EMAIL: DEALER };
     const ownerNov = await report(dealer, carId, "2026-11", true);
@@ -242,11 +245,11 @@ describe("ledger start date", () => {
 
     // Team income, expense lists, manager accrual, and the legacy ledger skip them too.
     const db = requireDb(env);
-    assert.deepEqual((await listIncome(db, carId)).map((row) => row.start_date), ["2026-11-01", "2026-11-12"]);
+    assert.deepEqual((await listIncome(db, carId)).map((row) => row.start_date), ["2026-10-31", "2026-11-01", "2026-11-12"]);
     assert.equal((await listIncome(db, carId, { start: "2026-10-01", end: "2026-11-01" })).length, 0);
     assert.equal((await listExpenses(db, carId, { start: "2026-10-01", end: "2026-11-01" })).length, 0);
     const accrualTrips = (await tripsForCars(db, [carId])).get(carId) ?? [];
-    assert.deepEqual(accrualTrips.map((trip) => trip.startDate), ["2026-11-01", "2026-11-12"]);
+    assert.deepEqual(accrualTrips.map((trip) => trip.startDate), ["2026-10-31", "2026-11-01", "2026-11-12"]);
     await insertLedgerEntry(db, carId, { entryDate: "2026-10-02", type: "trip_income", amountCents: 999, note: null }, 1);
     await insertLedgerEntry(db, carId, { entryDate: "2026-11-02", type: "trip_income", amountCents: 111, note: null }, 1);
     assert.deepEqual((await listLedgerEntries(db, carId)).map((row) => row.entry_date), ["2026-11-02"]);
@@ -258,7 +261,7 @@ describe("ledger start date", () => {
     const before = await statement(env, carId, "2026-11");
     const reportBefore = await report(env, carId, "2026-11");
     // The platform later reports different numbers for the old trips.
-    await importRows(env, [`OLD1,${VIN},2026-09-10,2026-09-14,99000`, `OLD2,${VIN},2026-10-31,2026-11-03,1`]);
+    await importRows(env, [`OLD1,${VIN},2026-09-10,2026-09-14,99000`]);
     const after = await statement(env, carId, "2026-11");
     const reportAfter = await report(env, carId, "2026-11");
     assert.deepEqual(after.statement, before.statement);
@@ -274,27 +277,27 @@ describe("ledger start date", () => {
     assert.equal(await tripCount(env, carId), 4);
   });
 
-  test("a trip on 11/01 counts; 10/31 does not", async () => {
+  test("a trip counts when it ENDS on or after 11/01; one that ends 10/31 does not", async () => {
     const env = devEnv(PANAMERICA);
     const carId = await addCar(env);
-    await importRows(env, [`EDGE0,${VIN},2026-10-31,2026-11-01,2000`, `EDGE1,${VIN},2026-11-01,2026-11-02,3000`]);
+    await importRows(env, [`EDGE0,${VIN},2026-10-31,2026-11-01,2000`, `EDGE1,${VIN},2026-11-01,2026-11-02,3000`, `EDGE2,${VIN},2026-10-20,2026-10-31,4000`]);
     const nov = await report(env, carId, "2026-11");
-    assert.equal(nov.monthTotals.incomeCents, 3000);
-    assert.deepEqual(nov.trips.map((trip) => trip.startDate), ["2026-11-01"]);
+    assert.equal(nov.monthTotals.incomeCents, 5000);
+    assert.deepEqual(nov.trips.map((trip) => trip.startDate), ["2026-10-31", "2026-11-01"]);
     const st = await statement(env, carId, "2026-11");
     assert.equal(st.statement.openingBalanceCents, 0);
-    assert.equal(st.statement.incomeCents, 3000);
+    assert.equal(st.statement.incomeCents, 5000);
   });
 
   test("the start is per car: a stored date overrides the default", async () => {
     const env = devEnv(PANAMERICA);
     const early = await carWithHistory(env);
-    await startLedgerEarly(env, early, "2026-10-01");
+    await startLedgerEarly(env, early, "2026-09-01");
     const nov = await statement(env, early, "2026-11");
-    assert.equal(nov.ledgerStartDate, "2026-10-01");
-    // October now counts: OLD2 (30000) less the October expense (7000) less its fee.
+    assert.equal(nov.ledgerStartDate, "2026-09-01");
+    // September now counts: OLD1 (40000, ends 9/14) less its fee carries into November.
     assert.notEqual(nov.statement.openingBalanceCents, 0);
-    assert.deepEqual(nov.history.map((row) => row.month), historyMonths("2026-10", "2026-11"));
+    assert.deepEqual(nov.history.map((row) => row.month), historyMonths("2026-09", "2026-11"));
     const other = await addCar(env, 1, "1TSTLDGR000000002", "LDGR002");
     assert.equal((await statement(env, other, "2026-11")).ledgerStartDate, "2026-11-01");
   });

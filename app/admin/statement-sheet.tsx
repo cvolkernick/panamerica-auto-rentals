@@ -55,7 +55,7 @@ export function StatementSheet({
       </header>
 
       <section className="mt-6">
-        <h4 className={`font-heading text-xs tracking-[0.16em] uppercase ${muted}`}>Trips starting this month</h4>
+        <h4 className={`font-heading text-xs tracking-[0.16em] uppercase ${muted}`}>Trips ending this month</h4>
         {tripRows.length === 0 ? (
           <p className={`mt-2 text-sm ${muted}`}>No trips.</p>
         ) : (

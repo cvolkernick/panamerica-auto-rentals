@@ -214,7 +214,8 @@ async function statementJson(
     db
       .prepare(
         `SELECT id, platform, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents
-           FROM trips WHERE car_id = ? AND start_date >= ? AND start_date < ? ORDER BY start_date, id`
+           FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
+           ORDER BY COALESCE(end_date, start_date), id`
       )
       .bind(carId, counted.start, counted.end)
       .all<TripRow>(),
@@ -228,7 +229,7 @@ async function statementJson(
   ]);
   // A trip belongs to whoever managed the car on its start date (same rule as accrual).
   const tripRows = trips.results
-    .filter((row) => inWindows(scoped, row.start_date))
+    .filter((row) => inWindows(windows, row.start_date))
     .map((row) => {
       const deliveryCents = row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents);
       const incomeCents = Number(row.payout_cents) - (row.tax_cents === null ? 0 : Number(row.tax_cents)) - deliveryCents;

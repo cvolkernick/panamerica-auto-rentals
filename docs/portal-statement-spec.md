@@ -37,8 +37,12 @@ Code: `lib/portal/statement.ts` (`tripLengthDays`, `feeRateBps`, `managementFeeC
   zero or less earns no fee.
 - **Cancellation fees:** a Turo guest or host cancellation with a non-zero payout already counts
   as income (MVP rule), so it earns a fee at the booked trip's length.
-- **Month:** a trip's fee lands in the month its `start_date` falls in, the same attribution the
-  net report uses. Trips are not split across months.
+- **Month:** a trip's fee lands in the month its `end_date` falls in (the scheduled end, so a paid
+  cancellation uses it too; a trip with no `end_date` falls back to `start_date`), the same
+  attribution the net report uses. A trip that does not count as income (Booked, In-progress) earns
+  nothing and never opens a month after the current one, so a still-running trip stays off
+  statements until it finishes. Trips are not split across months.
+  Trip length (fee tier) and manager assignment still use the trip's `start_date`.
 - The fee is shown as the last expense line on the statement, after logged expenses.
 - The old manual `commission` expense category still exists for existing rows, but the admin
   form warns that the management fee is now automatic. Logging the fee by hand would double it.
@@ -50,7 +54,7 @@ Code: `lib/portal/statement.ts` (`tripLengthDays`, `feeRateBps`, `managementFeeC
 Panamerica started running cars through the portal in November 2026, so every car's money
 starts on **2026-11-01** and November opens at $0.00. Code: `lib/portal/ledger-start.ts`.
 
-- Trips with `start_date`, expenses with `entry_date`, and legacy `car_ledger` rows dated before a
+- Trips with `end_date` (falling back to `start_date` when null), expenses with `entry_date`, and legacy `car_ledger` rows dated before a
   car's ledger start, and payouts whose `period_month` is before the start month, stay in the
   database and are never deleted. No money or report path reads them: statements and their
   history, opening and closing balances, month, to-date and all-time report totals, the owner
@@ -65,8 +69,13 @@ starts on **2026-11-01** and November opens at $0.00. Code: `lib/portal/ledger-s
   car's ledger start (YYYY-MM-DD)." The payout log lists only payouts on or after the start month.
 
 Code: `buildStatements` in `lib/portal/statement.ts`. Months are America/New_York calendar
-months. Trips count in their `start_date` month, expenses in their `entry_date` month, payouts in
+months. Trips count in their `end_date` month, expenses in their `entry_date` month, payouts in
 their `period_month`.
+
+For trips, the ledger-start check uses the same date as the month: a trip counts when its
+`end_date` (or `start_date` if null) is on or after the car's ledger start. A trip that began
+before the start but ended on or after it (for example 2026-10-26 to 2026-11-01) counts in the
+start month. Utilization keeps its own day-based window and is unchanged.
 
 Each car has **one running balance** (revised 11/23 per Chris's rule that "payouts should only be
 made if there is a net surplus that has accrued" and "expenses should accrue so long as they
@@ -144,7 +153,7 @@ API: `GET /api/portal/admin/cars/:id/statement?month=YYYY-MM` (admin) and
 the car (year, make, model, plate), the month's statement, the full month-by-month history, the
 total owed, and the fee tiers.
 
-Statement lines, in order: opening balance (positive or negative); trips starting this month (platform, dates,
+Statement lines, in order: opening balance (positive or negative); trips ending this month (platform, dates,
 status, days, counted income, fee rate, fee; no guest names); rental income; each expense and the
 expense total; Panamerica management fee (last expense line); closing balance; payouts recorded
 (each one); ending balance carried to next month; payout due (zero while the balance is negative).

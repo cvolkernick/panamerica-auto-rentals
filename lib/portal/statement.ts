@@ -141,6 +141,19 @@ function monthOf(date: string): string {
 }
 
 /**
+ * The date a trip is attributed to on statements: its end date (scheduled end, so a paid
+ * cancellation uses it too). A trip with no end date falls back to its start date so it is
+ * never dropped. Fee tier length, utilization and manager assignment still use the start date.
+ */
+export function tripStatementDate(trip: { startDate: string; endDate: string | null }): string {
+  return trip.endDate || trip.startDate;
+}
+
+export function tripStatementMonth(trip: { startDate: string; endDate: string | null }): string {
+  return monthOf(tripStatementDate(trip));
+}
+
+/**
  * Builds one statement per month, oldest first, from the car's first activity month
  * through max(lastMonth, latest activity month). One running balance per car:
  *
@@ -164,7 +177,12 @@ export function buildStatements(input: {
   currentMonth: string;
 }): MonthStatement[] {
   const months = new Set<string>();
-  for (const trip of input.trips) months.add(monthOf(trip.startDate));
+  // A trip that does not count as income (Booked, In-progress) never opens a month beyond the
+  // current one, so a still-running trip stays off statements until it finishes.
+  for (const trip of input.trips) {
+    const month = tripStatementMonth(trip);
+    if (trip.countsAsIncome || month <= input.currentMonth) months.add(month);
+  }
   for (const expense of input.expenses) months.add(monthOf(expense.entryDate));
   for (const payout of input.payouts) months.add(payout.periodMonth);
   if (months.size === 0) return [];
@@ -176,7 +194,7 @@ export function buildStatements(input: {
   let balance = 0;
   for (let month = first; month <= last; month = nextMonth(month)) {
     const trips = input.trips
-      .filter((trip) => monthOf(trip.startDate) === month)
+      .filter((trip) => tripStatementMonth(trip) === month)
       .map(feeForTrip);
     const expenses = input.expenses.filter((expense) => monthOf(expense.entryDate) === month);
     const payouts = input.payouts.filter((payout) => payout.periodMonth === month);
