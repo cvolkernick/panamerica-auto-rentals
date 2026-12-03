@@ -93,6 +93,7 @@ test("portal pages ask robots not to index", () => {
     "app/admin/imports/page.tsx",
     "app/admin/managers/page.tsx",
     "app/admin/connector/page.tsx",
+    "app/admin/w9/page.tsx",
     "app/owner/invite/page.tsx",
     "app/admin/statement/page.tsx",
     "app/owner/statement/page.tsx",
