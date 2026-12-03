@@ -110,6 +110,7 @@ Workers & Pages → the site project → Settings → Environment variables. Set
 | `ADMIN_EMAILS` | Optional. `panamerica.cars@gmail.com` is already admin from the seed. |
 | `PORTAL_PEPPER` | The HMAC pepper from step 4. Leave it set. |
 | `PORTAL_SETUP_TOKEN` | Only while you are setting the first password. Then unset it. |
+| `W9_ENCRYPTION_KEY` | Encrypted secret. 32 random bytes, base64. Encrypts stored W-9s. Separate from `PORTAL_PEPPER`. See [w9.md](w9.md). |
 | `PORTAL_DEV_AUTH` | Leave unset. |
 | `PORTAL_DEV_EMAIL` | Leave unset. |
 
