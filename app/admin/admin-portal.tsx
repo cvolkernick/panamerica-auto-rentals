@@ -8,6 +8,7 @@ import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { InviteLinkPanel, useInviteLinks } from "@/components/portal/invite-link";
 import { AdminNav, PendingApprovalsCallout } from "@/components/portal/admin-nav";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { ReceiptStorageBanner } from "@/components/portal/storage-banner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -21,6 +22,7 @@ import {
 } from "@/components/portal/ui";
 import { carAdminHref } from "@/lib/portal/car-path";
 import { sessionRoleFlags, type PortalRoleFlags } from "@/lib/portal/destinations";
+import type { StorageStatusJson } from "@/lib/portal/receipts-usage";
 import type { AdminAccountJson, CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
 import { parseCarCreate, parseCarPatch, parseOwnerCreate, parseOwnerPatch } from "@/lib/portal/validate";
 
@@ -99,6 +101,7 @@ export function AdminPortal() {
   const [ownerMode, setOwnerMode] = useState<"new" | "existing">("new");
   const [existingForm, setExistingForm] = useState({ accountId: "", confirm: false });
   const [existingErrors, setExistingErrors] = useState<Record<string, string>>({});
+  const [storageStatus, setStorageStatus] = useState<StorageStatusJson | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -140,6 +143,9 @@ export function AdminPortal() {
       setOwners(ownerResult.data.owners);
       setCars(carResult.data.cars);
       setGate({ kind: "ready" });
+      // Receipt storage level for the banner. Best effort: any failure just shows no banner.
+      const storage = await portalRequest<{ storage: StorageStatusJson | null }>("/api/portal/admin/receipts-storage");
+      if (!cancelled) setStorageStatus(storage.ok ? (storage.data?.storage ?? null) : null);
     })();
     return () => {
       cancelled = true;
@@ -346,6 +352,7 @@ export function AdminPortal() {
     >
       {message ? <PortalNotice>{message}</PortalNotice> : null}
       <PendingApprovalsCallout />
+      <ReceiptStorageBanner status={storageStatus} />
 
       <section className="mt-14">
         <h2 className="text-2xl font-bold text-white">Owners</h2>
