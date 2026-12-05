@@ -210,6 +210,20 @@ re-checks the Drive copy and then deletes the R2 one.
   answers `503 receipts_unavailable` (`not_configured`) to people allowed to open it, still 404 to
   everyone else. A Drive outage answers 503 `drive_error`; a file Drive no longer has answers 404.
 
+### Deleted expenses and orphans (FE-49)
+
+- A file counts as a candidate only while it has a parent (an expense, or a request entry). A file
+  whose expense was deleted is never copied to Drive.
+- **Orphan sweep**, first in every run: files with no parent that are more than 24 hours old (an upload
+  and its expense land together, so a fresh upload is never caught) get their object(s) and row
+  removed, up to `ARCHIVE_MAX_FILES`. For an `r2` row any stray Drive copy from an interrupted run is
+  removed by its key. This also retries a portal delete whose storage call failed (the portal keeps
+  the row for exactly this). Dry run lists `would_remove_orphan` and changes nothing. The Worker
+  therefore now also deletes `expense_files` rows (only parentless ones, after their objects).
+- **Expense deleted mid-archive:** if the row is gone when the job reaches `record` (or the R2 object
+  is already gone at `r2_get`), the job deletes any Drive copy it made or reused, logs
+  `file_deleted_mid_archive`, counts the file as `skipped_deleted` (not a failure) and moves on.
+
 ### One-time Google setup
 
 **Prerequisites (whoever administers the Panamerica Google account, in Google Cloud Console signed in

@@ -1,5 +1,6 @@
 import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
 import type { PortalEnv } from "./env";
+import { releaseReceiptForEnv } from "./receipt-cleanup";
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds } from "./ledger";
@@ -565,12 +566,16 @@ export async function routeAdminMoney(
     const existing = await getExpense(db, carId, expenseId);
     if (!existing) return notFound();
     if (method === "DELETE") {
-      // Unlinks the receipt. The stored object and its row stay on record for audit.
+      // Unlinks the receipt, then removes the file (row and stored object) unless a request entry
+      // still points at it. A detached file has no parent, so nobody could open it anyway.
+      let unlinked = false;
       try {
         await setExpenseFile(db, carId, expenseId, null);
+        unlinked = true;
       } catch (error) {
         if (!isMissingSchema(error)) throw error;
       }
+      if (unlinked) await releaseReceiptForEnv(db, env, existing.file_id, "expense.file.remove");
     } else {
       const upload = await readExpenseFileOnly(request);
       if (upload instanceof Response) return upload;
@@ -581,6 +586,10 @@ export async function routeAdminMoney(
       } catch (error) {
         await discardReceipt(db, placed.bucket, placed.stored);
         throw error;
+      }
+      // The replaced file is now unreferenced: remove it too (unless a request entry still has it).
+      if (existing.file_id && existing.file_id !== placed.stored.fileId) {
+        await releaseReceiptForEnv(db, env, existing.file_id, "expense.file.replace");
       }
     }
     const row = await getExpense(db, carId, expenseId);
@@ -620,6 +629,8 @@ export async function routeAdminMoney(
       const existing = await getExpense(db, carId, expenseId);
       if (!existing) return notFound();
       await deleteExpense(db, carId, expenseId);
+      // Remove the receipt too: its row and the stored object (R2 or Drive). Never fails the delete.
+      await releaseReceiptForEnv(db, env, existing.file_id, "expense.delete");
       return json({ ok: true });
     }
     return methodNotAllowed("PATCH, DELETE");

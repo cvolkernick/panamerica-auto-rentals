@@ -25,10 +25,12 @@ const NOBODY = "nobody.account@example.com";
 class FakeBucket implements ReceiptBucket {
   objects = new Map<string, Uint8Array>();
   failDelete = false;
+  gets = 0;
   async put(key: string, value: ArrayBuffer | Uint8Array) {
     this.objects.set(key, value instanceof Uint8Array ? value.slice() : new Uint8Array(value.slice(0)));
   }
   async get(key: string) {
+    this.gets += 1;
     const bytes = this.objects.get(key);
     return bytes ? { arrayBuffer: async () => bytes.slice().buffer as ArrayBuffer } : null;
   }
@@ -279,8 +281,9 @@ describe("replace and remove a file on an existing expense", () => {
     const removed = await send(f.env, "DELETE", url);
     assert.equal(removed.status, 200);
     assert.equal((removed.data?.expense as ExpenseOut).receipt, null);
-    // Objects stay on record (audit); only the link is gone.
-    assert.equal(f.bucket.objects.size, 2);
+    // FE-49: replacing removed the first file's object and row; removing removed the second's.
+    assert.equal(f.bucket.objects.size, 0);
+    assert.equal(await count(f.db, "expense_files"), 0);
   });
 
   test("bad input and unknown targets", async () => {
@@ -517,12 +520,16 @@ describe("who can open a file (visibility matrix)", () => {
     assert.equal((await open(as(f.env, OTHER), f2)).status, 404);
   });
 
-  test("unlinking a receipt makes it unreachable for the owner but not for admin", async () => {
+  test("unlinking a receipt removes it: unreachable for the owner and for admin, object and row gone", async () => {
     const { f, f1 } = await matrix();
     const id = Number(((await f.db.prepare(`SELECT id FROM expenses WHERE file_id = ?`).bind(f1).first<{ id: number }>()))?.id);
+    const key = (await f.db.prepare(`SELECT r2_key FROM expense_files WHERE id = ?`).bind(f1).first<{ r2_key: string }>())?.r2_key as string;
+    assert.ok(f.bucket.objects.has(key));
     assert.equal((await send(f.env, "DELETE", `/api/portal/admin/cars/${f.carA}/expenses/${id}/file`)).status, 200);
     assert.equal((await open(as(f.env, DEALER), f1)).status, 404);
-    assert.equal((await open(f.env, f1)).status, 200);
+    assert.equal((await open(f.env, f1)).status, 404);
+    assert.ok(!f.bucket.objects.has(key), "the stored object is gone");
+    assert.equal(await f.db.prepare(`SELECT id FROM expense_files WHERE id = ?`).bind(f1).first(), null);
   });
 
   test("unauthenticated is 401; unknown or malformed ids are 404; a missing object is 404", async () => {
@@ -713,10 +720,10 @@ describe("CSRF on real sessions", () => {
     form.set("file", blob(JPG(), "b.jpg"));
     assert.equal((await go("PUT", url, form, {})).status, 403);
     assert.equal((await go("DELETE", url, undefined, {})).status, 403);
-    assert.equal((await go("DELETE", url, undefined, { "x-csrf-token": csrf })).status, 200);
     // Reading a file is a GET: the cookie alone is enough.
     const read = await go("GET", `/api/portal/files/${created2.expense.receipt?.id}`, undefined, {});
     assert.equal(read.status, 200);
+    assert.equal((await go("DELETE", url, undefined, { "x-csrf-token": csrf })).status, 200);
   });
 });
 
@@ -775,3 +782,247 @@ describe("cleanup when the database step fails", () => {
   });
 });
 
+
+
+// ---------------------------------------------------------------------------------------------
+// FE-49: deleting an expense (or its file) removes the file row and the stored object, on R2 or
+// Drive, and a file with no parent is never served. Storage failures are logged, never silent.
+// ---------------------------------------------------------------------------------------------
+describe("deleting an expense removes its receipt (FE-49)", () => {
+  const realFetch = globalThis.fetch;
+  let current: FakeDrive | null = null;
+  const errors: string[] = [];
+  const logs: string[] = [];
+  const realError = console.error;
+  const realLog = console.log;
+  beforeEach(() => {
+    errors.length = 0;
+    logs.length = 0;
+    console.error = (...args: unknown[]) => void errors.push(args.map(String).join(" "));
+    console.log = (...args: unknown[]) => void logs.push(args.map(String).join(" "));
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      if (!current) throw new Error("no fake drive");
+      return current.fetch(String(input instanceof Request ? input.url : input), init);
+    }) as typeof fetch;
+  });
+  afterEach(() => {
+    console.error = realError;
+    console.log = realLog;
+    globalThis.fetch = realFetch;
+    current = null;
+  });
+
+  const del = (f: Fixture, carId: number, expenseId: number, env: PortalEnv = f.env) =>
+    send(env, "DELETE", `/api/portal/admin/cars/${carId}/expenses/${expenseId}`);
+  const open = (env: PortalEnv, id: number) => send(env, "GET", `/api/portal/files/${id}`);
+  const fileRow = (f: Fixture, id: number) =>
+    f.db.prepare(`SELECT id, r2_key, storage_backend, drive_file_id, r2_deleted_at FROM expense_files WHERE id = ?`).bind(id).first<{ r2_key: string; storage_backend: string; drive_file_id: string | null; r2_deleted_at: string | null }>();
+
+  /** Moves a file to the fake Drive exactly as the archive job records it. */
+  async function archive(f: Fixture, id: number, options: { keepR2Copy?: boolean } = {}) {
+    const fake = new FakeDrive();
+    const client = new DriveClient({ clientId: DRIVE_TEST_ENV.GOOGLE_DRIVE_CLIENT_ID, clientSecret: "secret-test", refreshToken: "refresh-test" }, fake.fetch);
+    const row = (await fileRow(f, id)) as { r2_key: string };
+    const made = await client.upload(row.r2_key, f.bucket.objects.get(row.r2_key) as Uint8Array, "application/pdf");
+    await f.db
+      .prepare(`UPDATE expense_files SET storage_backend = 'drive', drive_file_id = ?, archived_at = ?, r2_deleted_at = ? WHERE id = ?`)
+      .bind(made.id, "2026-12-05T00:00:00.000Z", options.keepR2Copy ? null : "2026-12-05T00:00:00.000Z", id)
+      .run();
+    if (!options.keepR2Copy) f.bucket.objects.delete(row.r2_key);
+    current = fake;
+    return { fake, driveId: made.id, key: row.r2_key };
+  }
+
+  test("R2: the file route works, then the delete removes the row and the object and the route answers 404", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const id = Number(made.receipt?.id);
+    assert.equal((await open(f.env, id)).status, 200);
+    assert.equal(f.bucket.objects.size, 1);
+    assert.equal((await del(f, f.carA, made.id)).status, 200);
+    assert.equal(f.bucket.objects.size, 0);
+    assert.equal(await fileRow(f, id), null);
+    assert.equal(await count(f.db, "expense_files"), 0);
+    assert.equal((await open(f.env, id)).status, 404);
+    assert.equal((await open(as(f.env, DEALER), id)).status, 404);
+    assert.deepEqual(errors, []);
+  });
+
+  test("an expense with no receipt deletes as before and touches no storage", async () => {
+    const f = await fixture();
+    const made = await send(f.env, "POST", `/api/portal/admin/cars/${f.carA}/expenses`, { body: EXPENSE });
+    const id = (made.data?.expense as ExpenseOut).id;
+    const keep = await addWithFile(f, f.carA, blob(PDF(), "other.pdf"));
+    assert.equal((await del(f, f.carA, id)).status, 200);
+    assert.equal(f.bucket.objects.size, 1, "someone else's receipt is untouched");
+    assert.equal((await open(f.env, Number(keep.receipt?.id))).status, 200);
+  });
+
+  test("Drive (archived): the delete removes the Drive file and the row; R2 had nothing left", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const id = Number(made.receipt?.id);
+    const a = await archive(f, id);
+    const env: PortalEnv = { ...f.env, ...DRIVE_TEST_ENV };
+    assert.equal((await open(env, id)).status, 200, "served from Drive before the delete");
+    assert.equal((await del(f, f.carA, made.id, env)).status, 200);
+    assert.ok(!a.fake.files.has(a.driveId), "Drive copy deleted");
+    assert.equal(await fileRow(f, id), null);
+    assert.equal((await open(env, id)).status, 404);
+    assert.deepEqual(errors, []);
+  });
+
+  test("Drive row whose R2 delete had failed (R2 copy still there): both copies are removed", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const id = Number(made.receipt?.id);
+    const a = await archive(f, id, { keepR2Copy: true });
+    assert.equal(f.bucket.objects.size, 1);
+    const env: PortalEnv = { ...f.env, ...DRIVE_TEST_ENV };
+    assert.equal((await del(f, f.carA, made.id, env)).status, 200);
+    assert.equal(f.bucket.objects.size, 0, "the leftover R2 copy is deleted");
+    assert.ok(!a.fake.files.has(a.driveId));
+    assert.equal(await fileRow(f, id), null);
+  });
+
+  test("R2 delete fails: the delete still succeeds, the failure is logged loudly, the row is kept and the route still 404s", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const id = Number(made.receipt?.id);
+    const key = (await fileRow(f, id))?.r2_key as string;
+    f.bucket.failDelete = true;
+    assert.equal((await del(f, f.carA, made.id)).status, 200);
+    assert.equal(await count(f.db, "expenses"), 0);
+    assert.ok(errors.some((e) => e.includes("STORAGE DELETE FAILED") && e.includes(key)), errors.join("\n"));
+    const structured = logs.map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return null; } }).find((l) => l?.receiptsCleanup === "storage_delete_failed");
+    assert.ok(structured, "a structured line is logged");
+    assert.equal(structured?.fileId, id);
+    assert.equal(structured?.objectKey, key);
+    assert.equal(structured?.backend, "r2");
+    assert.equal(structured?.context, "expense.delete");
+    assert.ok(f.bucket.objects.has(key), "the object is still there to be retried");
+    assert.ok(await fileRow(f, id), "the row is kept as the pointer to it");
+    const gets = f.bucket.gets;
+    assert.equal((await open(f.env, id)).status, 404, "admin gets 404");
+    assert.equal((await open(as(f.env, DEALER), id)).status, 404, "owner gets 404");
+    assert.equal(f.bucket.gets, gets, "the route never touched storage for it");
+  });
+
+  test("Drive delete fails: logged with the Drive id, row kept, route 404", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const id = Number(made.receipt?.id);
+    const a = await archive(f, id);
+    a.fake.fail.set("delete", "always");
+    const env: PortalEnv = { ...f.env, ...DRIVE_TEST_ENV };
+    assert.equal((await del(f, f.carA, made.id, env)).status, 200);
+    assert.ok(errors.some((e) => e.includes("STORAGE DELETE FAILED") && e.includes("on drive")), errors.join("\n"));
+    const structured = logs.map((l) => { try { return JSON.parse(l) as Record<string, unknown>; } catch { return null; } }).find((l) => l?.receiptsCleanup === "storage_delete_failed");
+    assert.equal(structured?.driveFileId, a.driveId);
+    assert.equal(structured?.backend, "drive");
+    assert.ok(a.fake.files.has(a.driveId), "still on Drive");
+    assert.ok(await fileRow(f, id));
+    assert.equal((await open(env, id)).status, 404);
+    assert.ok(!errors.join(" ").includes("secret-test") && !errors.join(" ").includes("refresh-test"), "no secret in the log");
+  });
+
+  test("no storage configured at delete time: logged, row kept, expense still deleted", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const noBucket: PortalEnv = { ...f.env, RECEIPTS: undefined };
+    assert.equal((await del(f, f.carA, made.id, noBucket)).status, 200);
+    assert.ok(errors.some((e) => e.includes("STORAGE DELETE FAILED") && e.includes("backend_not_configured")));
+    assert.equal(await count(f.db, "expense_files"), 1);
+    assert.equal(f.bucket.objects.size, 1);
+  });
+
+  test("the file route answers 404 for an orphan row, for everyone, before any storage call", async () => {
+    const f = await fixture();
+    const key = "receipts/orphan-0000-4000-8000-000000000000";
+    await f.bucket.put(key, PDF());
+    const row = await f.db
+      .prepare(`INSERT INTO expense_files (r2_key, name, content_type, size_bytes, sha256, uploaded_by) VALUES (?, 'orphan.pdf', 'application/pdf', 12, ?, ?)`)
+      .bind(key, "a".repeat(64), f.ids.mia)
+      .run();
+    const id = Number(row.meta.last_row_id);
+    assert.equal((await open(f.env, id)).status, 404, "admin");
+    assert.equal((await open(as(f.env, DEALER), id)).status, 404);
+    assert.equal((await open(as(f.env, MIA), id)).status, 404, "even the uploader");
+    assert.equal(f.bucket.gets, 0, "permission is decided before storage is read");
+    assert.equal((await open({ DB: f.db, RECEIPTS: f.bucket }, id)).status, 401, "unauthenticated is still 401");
+  });
+
+  test("a file shared with a request entry stays while the entry exists, and the submitter can still open it", async () => {
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "shared.pdf"));
+    const id = Number(made.receipt?.id);
+    const req = await f.db
+      .prepare(
+        `INSERT INTO expense_requests (source, submitted_by_account_id, status, entry_count, total_cents, summary_hash)
+         VALUES ('manager', ?, 'pending', 1, 2500, ?)`
+      )
+      .bind(f.ids.mia, "b".repeat(64))
+      .run();
+    await f.db
+      .prepare(
+        `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, billing, file_id)
+         VALUES (?, 1, ?, '2026-12-03', 'cleaning', 2500, 'owner', ?)`
+      )
+      .bind(Number(req.meta.last_row_id), f.carA, id)
+      .run();
+    assert.equal((await del(f, f.carA, made.id)).status, 200);
+    assert.ok(await fileRow(f, id), "the entry still points at it");
+    assert.equal(f.bucket.objects.size, 1);
+    assert.equal((await open(as(f.env, MIA), id)).status, 200);
+    assert.equal((await open(f.env, id)).status, 200);
+    assert.equal((await open(as(f.env, DEALER), id)).status, 404, "the owner no longer has a ledger link");
+  });
+
+  test("the team connector deleting its own expense removes a receipt an admin attached to it", async () => {
+    const f = await fixture();
+    const token = f.env.PORTAL_TEAM_TOKEN as string;
+    const headers = { authorization: `Bearer ${token}`, "x-agent-name": "Forge", "content-type": "application/json" };
+    const created = await handlePortal(
+      new Request(`http://127.0.0.1/api/portal/team/cars/${f.carA}/expenses`, { method: "POST", headers, body: JSON.stringify(EXPENSE) }),
+      f.env
+    );
+    assert.equal(created.status, 201);
+    const expenseId = ((await created.json()) as { expense: { id: number } }).expense.id;
+    const form = new FormData();
+    form.set("file", blob(PDF(), "attached.pdf"));
+    const put = await send(f.env, "PUT", `/api/portal/admin/cars/${f.carA}/expenses/${expenseId}/file`, { form });
+    assert.equal(put.status, 200);
+    const id = Number((put.data?.expense as ExpenseOut).receipt?.id);
+    assert.equal(f.bucket.objects.size, 1);
+    const removed = await handlePortal(new Request(`http://127.0.0.1/api/portal/team/cars/${f.carA}/expenses/${expenseId}`, { method: "DELETE", headers }), f.env);
+    assert.equal(removed.status, 200);
+    assert.equal(f.bucket.objects.size, 0);
+    assert.equal(await fileRow(f, id), null);
+    assert.equal((await open(f.env, id)).status, 404);
+  });
+
+  test("a delete after an archive already moved the file: the row is looked at again and both sides end clean", async () => {
+    // The row says r2 when the delete reads it, then the archive job records it on Drive before the
+    // row delete: the compare-and-delete misses, the next look sees the Drive row and removes that.
+    const f = await fixture();
+    const made = await addWithFile(f, f.carA, blob(PDF(), "r.pdf"));
+    const id = Number(made.receipt?.id);
+    let moved: Awaited<ReturnType<typeof archive>> | null = null;
+    const racingBucket: ReceiptBucket = {
+      put: (key, value, options) => f.bucket.put(key, value),
+      get: (key) => f.bucket.get(key),
+      delete: async (key) => {
+        if (!moved) moved = await archive(f, id); // the archive records the Drive copy, then drops its R2 copy
+        await f.bucket.delete(key);
+      },
+    };
+    const env: PortalEnv = { ...f.env, ...DRIVE_TEST_ENV, RECEIPTS: racingBucket };
+    assert.equal((await del(f, f.carA, made.id, env)).status, 200);
+    assert.ok(moved, "the archive ran in between");
+    const done = moved as Awaited<ReturnType<typeof archive>>;
+    assert.ok(!done.fake.files.has(done.driveId), "the Drive copy was removed too");
+    assert.equal(f.bucket.objects.size, 0);
+    assert.equal(await fileRow(f, id), null);
+    assert.deepEqual(errors, []);
+  });
+});
