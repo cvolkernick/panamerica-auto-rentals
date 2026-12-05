@@ -1,0 +1,232 @@
+/**
+ * Receipt and invoice files for expenses (FE-25). Reference only: the bytes are never read for
+ * content, only sniffed for their type. Stored in a private R2 bucket (binding RECEIPTS) under a
+ * random key. Metadata lives in D1 (expense_files, migration 0018).
+ *
+ * Fail closed: with no RECEIPTS binding, or before 0018 is applied, uploads and downloads answer
+ * 503 receipts_unavailable. Everything else on the expense routes keeps working.
+ */
+import type { PortalD1 } from "./d1";
+import type { PortalEnv } from "./env";
+import { json, validationError } from "./http";
+
+/** The small slice of Cloudflare's R2Bucket the portal uses. Tests pass an in-memory fake. */
+export interface ReceiptBucket {
+  put(key: string, value: ArrayBuffer | Uint8Array, options?: unknown): Promise<unknown>;
+  get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  delete(key: string): Promise<void>;
+}
+
+export const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
+/** Multipart framing and the JSON part add a little to the file itself. */
+export const MAX_RECEIPT_REQUEST_BYTES = MAX_RECEIPT_BYTES + 64 * 1024;
+
+export type ReceiptType = "application/pdf" | "image/jpeg" | "image/png" | "image/heic";
+
+export type ReceiptJson = { id: number; name: string; type: ReceiptType; sizeBytes: number };
+
+export type ReceiptFileRow = {
+  id: number;
+  r2_key: string;
+  name: string;
+  content_type: ReceiptType;
+  size_bytes: number;
+  sha256: string;
+  uploaded_by: number;
+};
+
+const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "heif"]);
+
+/** The type found from the file's first bytes. Extension and browser type are never trusted. */
+export function sniffReceiptType(bytes: Uint8Array): ReceiptType | null {
+  const startsWith = (sig: number[], at = 0) => sig.every((value, i) => bytes[at + i] === value);
+  if (bytes.length >= 5 && startsWith([0x25, 0x50, 0x44, 0x46, 0x2d])) return "application/pdf";
+  if (bytes.length >= 3 && startsWith([0xff, 0xd8, 0xff])) return "image/jpeg";
+  if (bytes.length >= 8 && startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return "image/png";
+  if (bytes.length >= 12 && startsWith([0x66, 0x74, 0x79, 0x70], 4)) {
+    const brand = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase();
+    if (HEIC_BRANDS.has(brand)) return "image/heic";
+  }
+  return null;
+}
+
+/** A display name only: no path parts, no control or markup characters, at most 120 chars. */
+export function cleanReceiptName(raw: string | undefined, type: ReceiptType): string {
+  const fallback = { "application/pdf": "receipt.pdf", "image/jpeg": "receipt.jpg", "image/png": "receipt.png", "image/heic": "receipt.heic" }[type];
+  let name = (raw ?? "").split(/[\\/]/).pop() ?? "";
+  name = name.replace(/[\u0000-\u001f\u007f"<>:*?|;]/g, "").replace(/\s+/g, " ").trim();
+  name = name.replace(/^\.+/, "");
+  if (!name) return fallback;
+  if (name.length > 120) {
+    const dot = name.lastIndexOf(".");
+    const ext = dot > 0 && name.length - dot <= 8 ? name.slice(dot) : "";
+    name = name.slice(0, 120 - ext.length) + ext;
+  }
+  return name;
+}
+
+export function receiptBucket(env: PortalEnv): ReceiptBucket | null {
+  const bucket = env.RECEIPTS;
+  return bucket && typeof bucket.put === "function" ? bucket : null;
+}
+
+export function receiptsUnavailable(reason: "not_configured" | "migration_pending"): Response {
+  return json({ error: "receipts_unavailable", reason }, 503);
+}
+
+export function isMissingSchema(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such (table|column)/i.test(message);
+}
+
+/** True once migration 0018 is applied. */
+export async function receiptSchemaReady(db: PortalD1): Promise<boolean> {
+  try {
+    await db.prepare(`SELECT 1 AS ok FROM expense_files LIMIT 1`).first();
+    await db.prepare(`SELECT file_id FROM expenses LIMIT 1`).first();
+    return true;
+  } catch (error) {
+    if (isMissingSchema(error)) return false;
+    throw error;
+  }
+}
+
+export function receiptJson(row: { file_id: number | null; file_name: string | null; file_type: string | null; file_size: number | null }): ReceiptJson | null {
+  if (row.file_id === null || row.file_id === undefined || !row.file_name || !row.file_type) return null;
+  return {
+    id: Number(row.file_id),
+    name: row.file_name,
+    type: row.file_type as ReceiptType,
+    sizeBytes: Number(row.file_size ?? 0),
+  };
+}
+
+export type ReceiptUpload = { bytes: Uint8Array; type: ReceiptType; name: string; sha256: string };
+
+async function sha256Hex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes as unknown as BufferSource);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Reads and checks one uploaded file part. A Response means reject. */
+export async function readReceiptPart(value: FormDataEntryValue | null): Promise<ReceiptUpload | null | Response> {
+  if (value === null) return null;
+  if (typeof value === "string") {
+    return value.trim() ? validationError({ file: "Choose a file to upload, not text." }) : null;
+  }
+  if (value.size === 0) return validationError({ file: "That file is empty." });
+  if (value.size > MAX_RECEIPT_BYTES) return json({ error: "file_too_large" }, 413);
+  const bytes = new Uint8Array(await value.arrayBuffer());
+  const type = sniffReceiptType(bytes);
+  if (!type) return validationError({ file: "Use a PDF, JPG, PNG or HEIC file." });
+  return { bytes, type, name: cleanReceiptName(value.name, type), sha256: await sha256Hex(bytes) };
+}
+
+export type StoredReceipt = { fileId: number; r2Key: string };
+
+/** R2 first, then the metadata row. If the row fails, the object is removed again. */
+export async function storeReceipt(
+  db: PortalD1,
+  bucket: ReceiptBucket,
+  upload: ReceiptUpload,
+  actorId: number
+): Promise<StoredReceipt> {
+  const r2Key = `receipts/${crypto.randomUUID()}`;
+  await bucket.put(r2Key, upload.bytes, { httpMetadata: { contentType: upload.type } });
+  try {
+    const result = await db
+      .prepare(
+        `INSERT INTO expense_files (r2_key, name, content_type, size_bytes, sha256, uploaded_by)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .bind(r2Key, upload.name, upload.type, upload.bytes.byteLength, upload.sha256, actorId)
+      .run();
+    return { fileId: Number(result.meta.last_row_id), r2Key };
+  } catch (error) {
+    await bucket.delete(r2Key).catch(() => undefined);
+    throw error;
+  }
+}
+
+/** Undo a stored receipt after a later D1 step failed. Best effort, never throws. */
+export async function discardReceipt(db: PortalD1, bucket: ReceiptBucket, stored: StoredReceipt): Promise<void> {
+  await db.prepare(`DELETE FROM expense_files WHERE id = ?`).bind(stored.fileId).run().catch(() => undefined);
+  await bucket.delete(stored.r2Key).catch(() => undefined);
+}
+
+export async function getReceiptFile(db: PortalD1, fileId: number): Promise<ReceiptFileRow | null> {
+  return db
+    .prepare(`SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by FROM expense_files WHERE id = ?`)
+    .bind(fileId)
+    .first<ReceiptFileRow>();
+}
+
+/**
+ * Who may open a file. Admin: any. Everyone else: only through one of two links.
+ *  - a ledger expense on a car they own (expenses.file_id), which is set only for owner-billed
+ *    approvals and admin-form uploads, so internal-expense files are never reachable here;
+ *  - a request entry they submitted (expense_request_entries.file_id).
+ * Anything else is "not found", never "forbidden".
+ */
+export async function canOpenReceipt(db: PortalD1, fileId: number, accountId: number, isAdmin: boolean): Promise<boolean> {
+  if (isAdmin) return true;
+  const owned = await db
+    .prepare(
+      `SELECT 1 AS ok FROM expenses e JOIN cars c ON c.id = e.car_id
+       WHERE e.file_id = ? AND c.owner_id = ? LIMIT 1`
+    )
+    .bind(fileId, accountId)
+    .first<{ ok: number }>();
+  if (owned) return true;
+  const submitted = await db
+    .prepare(
+      `SELECT 1 AS ok FROM expense_request_entries n JOIN expense_requests r ON r.id = n.request_id
+       WHERE n.file_id = ? AND r.source = 'manager' AND r.submitted_by_account_id = ? LIMIT 1`
+    )
+    .bind(fileId, accountId)
+    .first<{ ok: number }>();
+  return Boolean(submitted);
+}
+
+function dispositionName(name: string): string {
+  const ascii = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_");
+  return `filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+/** GET /api/portal/files/:id for a signed-in account. */
+export async function receiptDownload(
+  env: PortalEnv,
+  db: PortalD1,
+  fileId: number,
+  account: { id: number; isAdmin: boolean }
+): Promise<Response> {
+  const notFound = () => json({ error: "not_found" }, 404);
+  let row: ReceiptFileRow | null;
+  let allowed: boolean;
+  try {
+    row = await getReceiptFile(db, fileId);
+    allowed = row ? await canOpenReceipt(db, fileId, account.id, account.isAdmin) : false;
+  } catch (error) {
+    if (isMissingSchema(error)) return notFound();
+    throw error;
+  }
+  if (!row || !allowed) return notFound();
+  const bucket = receiptBucket(env);
+  if (!bucket) return receiptsUnavailable("not_configured");
+  const object = await bucket.get(row.r2_key);
+  if (!object) return notFound();
+  const bytes = await object.arrayBuffer();
+  const inline = row.content_type !== "image/heic";
+  return new Response(bytes, {
+    status: 200,
+    headers: {
+      "content-type": row.content_type,
+      "content-length": String(bytes.byteLength),
+      "content-disposition": `${inline ? "inline" : "attachment"}; ${dispositionName(row.name)}`,
+      "cache-control": "private, no-store",
+      "x-content-type-options": "nosniff",
+      "x-robots-tag": "noindex",
+      "referrer-policy": "no-referrer",
+    },
+  });
+}

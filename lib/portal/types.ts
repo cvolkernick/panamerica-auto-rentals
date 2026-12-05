@@ -23,6 +23,8 @@ export type LedgerEntryJson = {
   createdAt: string;
   updatedAt: string;
   createdBy: number;
+  /** The expense's receipt or invoice file, or null. Opened through /api/portal/files/:id. */
+  receipt?: { id: number; name: string; type: string; sizeBytes: number } | null;
 };
 
 export type LedgerTotalsJson = {
@@ -41,6 +43,8 @@ export type ExpenseJson = {
   createdAt: string;
   updatedAt: string;
   createdBy: number;
+  /** The expense's receipt or invoice file, or null. Opened through /api/portal/files/:id. */
+  receipt?: { id: number; name: string; type: string; sizeBytes: number } | null;
 };
 
 export type MoneyTotalsJson = {
@@ -90,6 +94,8 @@ export type MoneyReportJson = {
   }[];
   trips: MoneyTripJson[];
   expenses: ExpenseJson[];
+  /** Admin report only: true when receipt upload is switched on (bucket bound and migration applied). */
+  receiptsEnabled?: boolean;
 };
 
 export type CarJson = {
