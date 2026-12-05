@@ -105,6 +105,14 @@ def _error_code(resp: httpx.Response) -> str | None:
     return body.get("error") if isinstance(body, dict) else None
 
 
+def _error_reason(resp: httpx.Response) -> str | None:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    return body.get("reason") if isinstance(body, dict) else None
+
+
 def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
             transport: httpx.BaseTransport | None = None) -> Any:
     """Call the team API and return the decoded JSON."""
@@ -133,6 +141,16 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(
             f"Portal refused {method} {path}: this team token is read-only, so writes are not allowed. "
             "Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "approval_required":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: an admin has not approved this write. Nothing was saved. "
+            "Expenses go through propose -> admin approval in the portal -> commit."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "expense_token_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the expense token can only read, propose expense batches, "
+            "and commit approved ones. Nothing was saved."
         )
     if resp.status_code == 404 and path in ("/cars", "/whoami"):
         raise CarConnectorError("Portal returned 404: the team connector is not enabled on this deploy")
@@ -217,6 +235,42 @@ def delete_expense(car_id: int, expense_id: int, transport=None):
                    transport=transport)
 
 
+_BATCH_ENTRY_KEYS = {"car_id": "carId", "entry_date": "entryDate", "category": "category",
+                     "amount_cents": "amountCents", "note": "note"}
+MAX_BATCH_ENTRIES = 20  # keep equal to lib/portal/team-expense-batches.ts
+_HASH = re.compile(r"^[0-9a-f]{64}$")
+
+
+def propose_expense_batch(entries: list[dict], transport=None):
+    """Propose expenses. Nothing is written until an admin approves the batch in the portal and it is committed."""
+    if not isinstance(entries, list) or not 1 <= len(entries) <= MAX_BATCH_ENTRIES:
+        raise CarConnectorError(f"send 1 to {MAX_BATCH_ENTRIES} entries")
+    body_entries = []
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise CarConnectorError(f"entry {index} must be an object")
+        extra = set(entry) - set(_BATCH_ENTRY_KEYS)
+        if extra:
+            raise CarConnectorError(f"entry {index}: cannot set {sorted(extra)}; allowed: {sorted(_BATCH_ENTRY_KEYS)}")
+        item = _expense_body(entry.get("entry_date"), entry.get("category"), entry.get("amount_cents"),
+                             entry.get("note"), partial=False)
+        item["carId"] = _id(f"entry {index} car_id", entry.get("car_id"))
+        body_entries.append(item)
+    return request("POST", "/expense-batches", body={"entries": body_entries}, transport=transport)
+
+
+def get_expense_batch(batch_id: int, transport=None):
+    return request("GET", f"/expense-batches/{_id('batch_id', batch_id)}", transport=transport)
+
+
+def commit_expense_batch(batch_id: int, summary_hash: str, transport=None):
+    """Write an admin-approved batch. The server refuses unless an admin approved exactly this summary_hash."""
+    if not isinstance(summary_hash, str) or not _HASH.match(summary_hash):
+        raise CarConnectorError("summary_hash must be the 64-character hash the proposal returned")
+    return request("POST", f"/expense-batches/{_id('batch_id', batch_id)}/commit",
+                   body={"summaryHash": summary_hash}, transport=transport)
+
+
 def list_income(car_id: int, month: str | None = None, transport=None):
     return request("GET", f"/cars/{_id('car_id', car_id)}/income", params=_check_month(month), transport=transport)
 
@@ -286,6 +340,7 @@ TOOL_NAMES = (
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
+    "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
 )
 
 
@@ -342,6 +397,31 @@ def build_server():
     def panam_delete_expense(car_id: int, expense_id: int) -> dict:
         """Remove an expense the connector itself created (a mistaken entry). Admin-entered rows are refused."""
         return delete_expense(car_id, expense_id)
+
+    @mcp.tool()
+    def panam_propose_expense_batch(entries: list[dict]) -> dict:
+        """Propose expenses for approval. Writes NOTHING.
+
+        entries: 1-20 objects with car_id, entry_date (YYYY-MM-DD), category, amount_cents, note (<=200
+        chars, no emails, phone numbers or guest names). The result has the batch id, the exact summary
+        lines (car, date, category, amount, note) and summary_hash. Show those exact lines to the owner
+        as an approval card, with the portal approval page. An admin must approve this batch in the
+        portal; asking in chat is not approval and the portal will not accept it. Then commit it.
+        """
+        return propose_expense_batch(entries)
+
+    @mcp.tool()
+    def panam_get_expense_batch(batch_id: int) -> dict:
+        """Status of a proposed batch: pending, approved, rejected, committed or expired, with its entries."""
+        return get_expense_batch(batch_id)
+
+    @mcp.tool()
+    def panam_commit_expense_batch(batch_id: int, summary_hash: str) -> dict:
+        """Write an approved batch, once. Refused unless an admin approved this exact summary_hash in the portal.
+
+        Writes only the stored entries. Do not call this before the owner approved the batch.
+        """
+        return commit_expense_batch(batch_id, summary_hash)
 
     @mcp.tool()
     def panam_list_income(car_id: int, month: str | None = None) -> dict:

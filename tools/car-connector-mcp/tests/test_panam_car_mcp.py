@@ -192,3 +192,66 @@ def test_other_403_keeps_the_generic_message():
     with pytest.raises(pm.CarConnectorError, match="HTTP 403") as ei:
         pm.update_income(2, 7, payout_cents=1, transport=_transport(403, {"error": "imported_trip"}))
     assert "read-only" not in str(ei.value)
+
+
+# ---- expense batches (create-only expense token with portal approval) ----
+
+HASH = "a" * 64
+ENTRY = {"car_id": 2, "entry_date": "2026-11-30", "category": "insurance", "amount_cents": 17482, "note": "Roamly"}
+
+
+def test_propose_expense_batch_sends_the_entries_and_nothing_else():
+    seen = []
+    pm.propose_expense_batch([ENTRY], transport=_transport(201, {"batch": {"id": 1}}, seen))
+    req = seen[0]
+    assert req.method == "POST" and req.url.path == "/api/portal/team/expense-batches"
+    assert json.loads(req.content) == {"entries": [{
+        "entryDate": "2026-11-30", "category": "insurance", "amountCents": 17482, "note": "Roamly", "carId": 2}]}
+
+
+@pytest.mark.parametrize("entries", [
+    [],
+    [ENTRY] * 21,
+    [{**ENTRY, "category": "commission"}],
+    [{**ENTRY, "amount_cents": 0}],
+    [{**ENTRY, "car_id": 0}],
+    [{**ENTRY, "approved": True}],
+    ["not an object"],
+])
+def test_propose_expense_batch_rejects_bad_input_before_sending(entries):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.propose_expense_batch(entries, transport=_transport(201, {}, seen))
+    assert seen == []
+
+
+def test_commit_expense_batch_sends_only_the_hash():
+    seen = []
+    pm.commit_expense_batch(3, HASH, transport=_transport(201, {"expenses": []}, seen))
+    req = seen[0]
+    assert req.method == "POST" and req.url.path == "/api/portal/team/expense-batches/3/commit"
+    assert json.loads(req.content) == {"summaryHash": HASH}
+    with pytest.raises(pm.CarConnectorError):
+        pm.commit_expense_batch(3, "short", transport=_transport(201, {}, seen))
+    assert len(seen) == 1
+
+
+def test_get_expense_batch_is_a_get():
+    seen = []
+    pm.get_expense_batch(3, transport=_transport(200, {"batch": {}}, seen))
+    assert seen[0].method == "GET" and seen[0].url.path == "/api/portal/team/expense-batches/3"
+
+
+def test_commit_without_approval_is_a_clean_error():
+    body = {"error": "forbidden", "reason": "approval_required"}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.commit_expense_batch(3, HASH, transport=_transport(403, body))
+    assert "not approved" in str(ei.value) and "Nothing was saved" in str(ei.value)
+    assert TOKEN not in str(ei.value)
+
+
+def test_expense_token_scope_refusal_is_a_clean_error():
+    body = {"error": "forbidden", "reason": "expense_token_scope"}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.delete_expense(2, 5, transport=_transport(403, body))
+    assert "expense token" in str(ei.value) and "Nothing was saved" in str(ei.value)

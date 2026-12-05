@@ -21,8 +21,21 @@ before writing.
 | `panam_delete_income(car_id, income_id)` | `DELETE /cars/:id/income/:tid` (connector-created manual income only) | write |
 | `panam_get_statement(car_id, month?)` | `GET /cars/:id/statement` | read |
 | `panam_get_write_log(car_id?, limit?)` | `GET /write-log` | read |
+| `panam_propose_expense_batch(entries)` | `POST /expense-batches` (expense token only; writes nothing) | write |
+| `panam_get_expense_batch(batch_id)` | `GET /expense-batches/:id` | read |
+| `panam_commit_expense_batch(batch_id, summary_hash)` | `POST /expense-batches/:id/commit` (expense token only; refused until an admin approves the batch in the portal) | write |
 | `panam_get_car_manager(car_id)` | `GET /cars/:id/manager` | read |
 | `panam_list_car_managers()` | `GET /managers/assignments` | read |
+
+### Expense token (create-only) and approval
+
+An agent that must only *create* expenses (Helm) gets `PORTAL_TEAM_EXPENSE_TOKEN` as its
+`PANAM_TEAM_TOKEN`. With it, `panam_add_expense`, `panam_update_expense`, `panam_delete_expense`
+and every other write are refused by the portal. The agent calls `panam_propose_expense_batch`,
+shows the owner an approval card listing the exact entries (car, date, category, amount, note) plus
+the portal approval link (`/admin/expense-approvals/`), and calls `panam_commit_expense_batch` only
+after the batch reads `approved`. The portal enforces this: no card and no approval means no write.
+See docs/team-connector.md ("Expense token and approval").
 
 ### Car-to-manager lookup
 
