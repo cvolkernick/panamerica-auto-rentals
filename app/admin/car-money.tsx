@@ -2,7 +2,8 @@
 
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 
-import { portalRequest } from "@/components/portal/api";
+import { portalRequest, portalUpload } from "@/components/portal/api";
+import { FileLink } from "@/components/portal/file-link";
 import { PortalField, PortalNotice, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -20,6 +21,7 @@ import {
   todayEastern,
 } from "@/lib/portal/ledger";
 import type { ExpenseJson, MoneyReportJson, MoneyTotalsJson, PortalErrorJson } from "@/lib/portal/types";
+import { RECEIPT_ACCEPT, RECEIPT_MAX_BYTES, receiptSizeLabel } from "@/lib/portal/receipt-ui";
 import { parseExpenseCreate } from "@/lib/portal/validate";
 
 import { CarStatement } from "./car-statement";
@@ -89,6 +91,8 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
   const [loadError, setLoadError] = useState("");
   const [saving, setSaving] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  const [receiptFile, setReceiptFile] = useState<File | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0);
   const month = monthOverride ?? (today ? today.slice(0, 7) : "");
   const form = formOverride ?? blankForm(today);
   const reportPath =
@@ -130,33 +134,68 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
       setErrors(fields);
       return;
     }
+    if (receiptFile && receiptFile.size > RECEIPT_MAX_BYTES) {
+      setErrors({ file: "That file is over 10 MB." });
+      return;
+    }
     setSaving(true);
     setNotice("");
-    const result = await portalRequest<{ expense: ExpenseJson }>(
-      editingId
-        ? `/api/portal/admin/cars/${carId}/expenses/${editingId}`
-        : `/api/portal/admin/cars/${carId}/expenses`,
-      {
+    const payload = {
+      entryDate: parsed.value.entryDate,
+      category: parsed.value.category,
+      amountCents: parsed.value.amountCents,
+      note: parsed.value.note,
+    };
+    const base = `/api/portal/admin/cars/${carId}/expenses`;
+    let result;
+    if (!editingId && receiptFile) {
+      const upload = new FormData();
+      upload.set("data", JSON.stringify(payload));
+      upload.set("file", receiptFile);
+      result = await portalUpload<{ expense: ExpenseJson }>(base, upload);
+    } else {
+      result = await portalRequest<{ expense: ExpenseJson }>(editingId ? `${base}/${editingId}` : base, {
         method: editingId ? "PATCH" : "POST",
-        body: {
-          entryDate: parsed.value.entryDate,
-          category: parsed.value.category,
-          amountCents: parsed.value.amountCents,
-          note: parsed.value.note,
-        },
+        body: payload,
+      });
+      if (result.ok && editingId && receiptFile) {
+        const upload = new FormData();
+        upload.set("file", receiptFile);
+        const attached = await portalUpload<{ expense: ExpenseJson }>(`${base}/${editingId}/file`, upload, "PUT");
+        if (!attached.ok) result = attached;
       }
-    );
+    }
     setSaving(false);
     if (!result.ok) {
       setErrors(fieldsFrom(result.error));
-      setNotice("Could not save the expense.");
+      setNotice(
+        result.error?.error === "receipts_unavailable"
+          ? "Receipt upload is not switched on yet, so nothing was saved. Remove the file to save the expense without it."
+          : result.status === 413
+            ? "That file is over 10 MB, so nothing was saved."
+            : "Could not save the expense."
+      );
       return;
     }
     setEditingId(null);
     setFormOverride(blankForm(today));
+    setReceiptFile(null);
+    setFileInputKey((value) => value + 1);
     setErrors({});
     setNotice(editingId ? "Expense saved." : "Expense added.");
     setReloadToken((value) => value + 1);
+  }
+
+  async function removeReceipt(expenseId: number) {
+    if (!window.confirm("Remove this receipt from the expense? The expense stays.")) return;
+    setSaving(true);
+    setNotice("");
+    const result = await portalRequest(`/api/portal/admin/cars/${carId}/expenses/${expenseId}/file`, {
+      method: "DELETE",
+    });
+    setSaving(false);
+    setNotice(result.ok ? "Receipt removed." : "Could not remove the receipt.");
+    if (result.ok) setReloadToken((value) => value + 1);
   }
 
   async function removeExpense(id: number) {
@@ -182,6 +221,7 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
   const monthReady = /^\d{4}-(0[1-9]|1[0-2])$/.test(month);
   const monthLabel = monthReady ? formatMonthLabel(month) : "this month";
   const totals = report?.monthTotals;
+  const editingReceipt = editingId ? (report?.expenses.find((row) => row.id === editingId)?.receipt ?? null) : null;
 
   return (
     <section id="car-money" className="mt-14 min-w-0 scroll-mt-6 overflow-hidden">
@@ -313,6 +353,11 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
                 {formatUsdFromCents(expense.amountCents)}
               </p>
               {expense.note ? <p className="mt-1 wrap-anywhere text-sm text-white/70">{expense.note}</p> : null}
+              {expense.receipt ? (
+                <p className="mt-1 text-sm">
+                  <FileLink file={expense.receipt} label="Receipt" />
+                </p>
+              ) : null}
             </div>
             {mode === "admin" ? (
               <div className="flex gap-2">
@@ -322,6 +367,8 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
                   className={secondaryButton}
                   onClick={() => {
                     setEditingId(expense.id);
+                    setReceiptFile(null);
+                    setFileInputKey((value) => value + 1);
                     setFormOverride({
                       entryDate: expense.entryDate,
                       category: expense.category,
@@ -407,6 +454,63 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
               className={`${controlClass} min-h-24`}
             />
           </PortalField>
+          <PortalField
+            id={`expense-file-${carId}`}
+            label="Receipt or invoice (optional)"
+            error={errors.file}
+          >
+            {report && report.receiptsEnabled === false ? (
+              <p className="rounded-lg border border-dashed border-white/30 bg-white/5 px-4 py-4 text-sm leading-relaxed text-white/70">
+                Receipt upload is not switched on yet. Expenses save without a file until it is.
+              </p>
+            ) : (
+              <>
+                {editingId && editingReceipt ? (
+                  <p className="flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-white/80">
+                    <span>Current file:</span>
+                    <FileLink file={editingReceipt} detail={false} />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className={secondaryButton}
+                      disabled={saving}
+                      onClick={() => removeReceipt(editingId)}
+                    >
+                      Remove receipt
+                    </Button>
+                  </p>
+                ) : null}
+                <label
+                  htmlFor={`expense-file-${carId}`}
+                  className="flex min-h-20 cursor-pointer flex-wrap items-center gap-4 rounded-lg border border-dashed border-white/30 bg-white/5 px-4 py-4 text-sm text-white/80 hover:bg-white/10"
+                >
+                  <span className="inline-flex h-10 items-center rounded-md bg-white/10 px-4 font-heading text-xs tracking-[0.16em] text-white uppercase ring-1 ring-white/25">
+                    {receiptFile || editingReceipt ? "Replace file" : "Choose file"}
+                  </span>
+                  {receiptFile ? (
+                    <span className="min-w-0 wrap-anywhere">
+                      <span className="font-medium text-white">{receiptFile.name}</span>
+                      <span className="text-white/55"> · {receiptSizeLabel(receiptFile.size)}</span>
+                    </span>
+                  ) : (
+                    <span className="text-white/60">No file chosen</span>
+                  )}
+                  <input
+                    key={fileInputKey}
+                    id={`expense-file-${carId}`}
+                    type="file"
+                    accept={RECEIPT_ACCEPT}
+                    className="sr-only"
+                    onChange={(event) => setReceiptFile(event.target.files?.[0] ?? null)}
+                  />
+                </label>
+                <p className="text-xs leading-relaxed text-white/55">
+                  One file. PDF, JPG, PNG or HEIC, up to 10 MB. Stored for reference only (not read or scanned) and
+                  opens in its own tab. The car’s owner sees it as a Receipt link on this expense.
+                </p>
+              </>
+            )}
+          </PortalField>
           <div className="flex flex-wrap gap-3">
             <Button type="submit" className={primaryButton} disabled={saving}>
               {editingId ? "Save expense" : "Add expense"}
@@ -419,6 +523,8 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
                 onClick={() => {
                   setEditingId(null);
                   setFormOverride(blankForm(today));
+                  setReceiptFile(null);
+                  setFileInputKey((value) => value + 1);
                   setErrors({});
                 }}
               >

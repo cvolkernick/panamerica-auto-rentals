@@ -20,12 +20,16 @@ function rememberCsrf(data: unknown) {
   if (typeof token === "string") csrfToken = token;
 }
 
-export async function portalUpload<T>(path: string, form: FormData): Promise<PortalResult<T>> {
+export async function portalUpload<T>(
+  path: string,
+  form: FormData,
+  method: "POST" | "PUT" = "POST"
+): Promise<PortalResult<T>> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (csrfToken) headers["x-csrf-token"] = csrfToken;
   try {
     const response = await fetch(path, {
-      method: "POST",
+      method,
       headers,
       body: form,
       cache: "no-store",

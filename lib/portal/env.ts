@@ -1,4 +1,5 @@
 import type { PortalD1 } from "./d1";
+import type { ReceiptBucket } from "./receipts";
 
 /** Pages project env. PORTAL_DEV_AUTH and PORTAL_SETUP_TOKEN stay unset in production docs. */
 export type PortalEnv = {
@@ -31,4 +32,9 @@ export type PortalEnv = {
    * read; nothing falls back to plaintext.
    */
   W9_ENCRYPTION_KEY?: string;
+  /**
+   * Private R2 bucket for expense receipts and invoices (migration 0018, docs/receipts.md). Unset
+   * means uploads and downloads answer 503 receipts_unavailable; expenses without a file still work.
+   */
+  RECEIPTS?: ReceiptBucket;
 };

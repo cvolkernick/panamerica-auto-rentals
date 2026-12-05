@@ -1,4 +1,5 @@
 import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
+import type { PortalEnv } from "./env";
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds } from "./ledger";
@@ -10,16 +11,30 @@ import {
   deleteExpense,
   discardImportLine,
   discardTripImport,
-  expenseJson,
+  expenseWithReceiptJson,
   getExpense,
   importReviewPayload,
   insertExpense,
+  setExpenseFile,
   listExpenses,
   listTripImports,
   skipImportLine,
   updateExpense,
   type ExpenseRow,
 } from "./money-store";
+import {
+  discardReceipt,
+  isMissingSchema,
+  MAX_RECEIPT_REQUEST_BYTES,
+  readReceiptPart,
+  receiptBucket,
+  receiptSchemaReady,
+  receiptsUnavailable,
+  storeReceipt,
+  type ReceiptBucket,
+  type ReceiptUpload,
+  type StoredReceipt,
+} from "./receipts";
 import { createImportPreview } from "./import/service";
 import type { CsvFile, ImportUpload } from "./import/types";
 import {
@@ -265,12 +280,19 @@ export async function routeOwnerMoney(
   return null;
 }
 
-async function reportResponse(request: Request, db: PortalD1, carId: number): Promise<Response> {
+async function reportResponse(
+  request: Request,
+  db: PortalD1,
+  carId: number,
+  receiptsEnabled?: boolean
+): Promise<Response> {
   const monthRaw = new URL(request.url).searchParams.get("month");
   const month = parseLedgerMonth(monthRaw);
   if (!month.ok) return validationError(month.fields);
   const selected = month.value ?? currentMonthEastern();
-  return json(await carMoneyReport(db, carId, selected, monthBounds(selected)));
+  const report = await carMoneyReport(db, carId, selected, monthBounds(selected));
+  // Admin only: tells the expense form whether file upload is switched on (bucket bound and 0018 applied).
+  return json(receiptsEnabled === undefined ? report : { ...report, receiptsEnabled });
 }
 
 async function statementResponse(request: Request, db: PortalD1, car: CarRow): Promise<Response> {
@@ -355,7 +377,78 @@ async function expenseListResponse(request: Request, db: PortalD1, carId: number
   const month = parseLedgerMonth(monthRaw);
   if (!month.ok) return validationError(month.fields);
   const rows = await listExpenses(db, carId, month.value ? monthBounds(month.value) : undefined);
-  return json({ expenses: rows.map(expenseJson), month: month.value });
+  return json({ expenses: rows.map(expenseWithReceiptJson), month: month.value });
+}
+
+type ExpenseUpload = { body: unknown; file: ReceiptUpload | null };
+
+/**
+ * Admin expense create. JSON works as before. multipart/form-data carries the same JSON in a
+ * "data" field plus an optional "file" part (PDF, JPG, PNG or HEIC, up to 10 MB).
+ */
+async function readExpenseUpload(request: Request): Promise<{ ok: true; value: ExpenseUpload } | { ok: false; response: Response }> {
+  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+  if (!contentType.includes("multipart/form-data")) {
+    const body = await readJson(request);
+    return body.ok ? { ok: true, value: { body: body.value, file: null } } : { ok: false, response: body.response };
+  }
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) {
+    return { ok: false, response: json({ error: "file_too_large" }, 413) };
+  }
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return { ok: false, response: validationError({ file: "Could not read that upload." }) };
+  }
+  const data = form.get("data");
+  if (typeof data !== "string" || !data.trim() || data.length > 100_000) {
+    return { ok: false, response: json({ error: "invalid_json" }, 400) };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(data) as unknown;
+  } catch {
+    return { ok: false, response: json({ error: "invalid_json" }, 400) };
+  }
+  const file = await readReceiptPart(form.get("file"));
+  if (file instanceof Response) return { ok: false, response: file };
+  return { ok: true, value: { body, file } };
+}
+
+/** Stores the file (R2 first, then its row). A Response means the upload cannot be stored. */
+async function storeUpload(
+  db: PortalD1,
+  env: PortalEnv | undefined,
+  file: ReceiptUpload,
+  actorId: number
+): Promise<{ stored: StoredReceipt; bucket: ReceiptBucket } | Response> {
+  const bucket = env ? receiptBucket(env) : null;
+  if (!bucket) return receiptsUnavailable("not_configured");
+  try {
+    return { stored: await storeReceipt(db, bucket, file, actorId), bucket };
+  } catch (error) {
+    if (isMissingSchema(error)) return receiptsUnavailable("migration_pending");
+    throw error;
+  }
+}
+
+async function readExpenseFileOnly(request: Request): Promise<ReceiptUpload | Response> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) return json({ error: "file_too_large" }, 413);
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("multipart/form-data")) {
+    return validationError({ file: "Send the file as multipart form data." });
+  }
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return validationError({ file: "Could not read that upload." });
+  }
+  const file = await readReceiptPart(form.get("file"));
+  if (file === null) return validationError({ file: "Choose a file to upload." });
+  return file;
 }
 
 export async function routeAdminMoney(
@@ -363,7 +456,8 @@ export async function routeAdminMoney(
   db: PortalD1,
   path: string,
   method: string,
-  actorId: number
+  actorId: number,
+  env?: PortalEnv
 ): Promise<Response | null> {
   if (path === "/api/portal/admin/imports") {
     if (method === "GET") {
@@ -460,6 +554,40 @@ export async function routeAdminMoney(
     return payload ? json(payload) : notFound();
   }
 
+  const expenseFile = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)\/expenses\/([1-9]\d*)\/file$/);
+  if (expenseFile) {
+    const carId = parsePathId(expenseFile[1]);
+    const expenseId = parsePathId(expenseFile[2]);
+    if (carId === null || expenseId === null) return notFound();
+    if (method !== "PUT" && method !== "DELETE") return methodNotAllowed("PUT, DELETE");
+    const car = await getCarById(db, carId);
+    if (!car) return notFound();
+    const existing = await getExpense(db, carId, expenseId);
+    if (!existing) return notFound();
+    if (method === "DELETE") {
+      // Unlinks the receipt. The stored object and its row stay on record for audit.
+      try {
+        await setExpenseFile(db, carId, expenseId, null);
+      } catch (error) {
+        if (!isMissingSchema(error)) throw error;
+      }
+    } else {
+      const upload = await readExpenseFileOnly(request);
+      if (upload instanceof Response) return upload;
+      const placed = await storeUpload(db, env, upload, actorId);
+      if (placed instanceof Response) return placed;
+      try {
+        await setExpenseFile(db, carId, expenseId, placed.stored.fileId);
+      } catch (error) {
+        await discardReceipt(db, placed.bucket, placed.stored);
+        throw error;
+      }
+    }
+    const row = await getExpense(db, carId, expenseId);
+    if (!row) return notFound();
+    return json({ expense: expenseWithReceiptJson(row) });
+  }
+
   const expenseOne = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)\/expenses\/([1-9]\d*)$/);
   if (expenseOne) {
     const carId = parsePathId(expenseOne[1]);
@@ -486,7 +614,7 @@ export async function routeAdminMoney(
       }
       const row = await getExpense(db, carId, expenseId);
       if (!row) return notFound();
-      return json({ expense: expenseJson(row) });
+      return json({ expense: expenseWithReceiptJson(row) });
     }
     if (method === "DELETE") {
       const existing = await getExpense(db, carId, expenseId);
@@ -505,23 +633,31 @@ export async function routeAdminMoney(
     if (!car) return notFound();
     if (method === "GET") return expenseListResponse(request, db, carId);
     if (method === "POST") {
-      const body = await readJson(request);
-      if (!body.ok) return body.response;
-      const parsed = parseExpenseCreate(body.value);
+      const upload = await readExpenseUpload(request);
+      if (!upload.ok) return upload.response;
+      const parsed = parseExpenseCreate(upload.value.body);
       if (!parsed.ok) return validationError(parsed.fields);
       const tooEarly = await ledgerStartGuard(db, carId, { entryDate: parsed.value.entryDate });
       if (tooEarly) return validationError(tooEarly);
+      let placed: { stored: StoredReceipt; bucket: ReceiptBucket } | null = null;
+      if (upload.value.file) {
+        const result = await storeUpload(db, env, upload.value.file, actorId);
+        if (result instanceof Response) return result;
+        placed = result;
+      }
       let id: number;
       try {
-        id = await insertExpense(db, carId, parsed.value, actorId);
+        id = await insertExpense(db, carId, parsed.value, actorId, placed?.stored.fileId);
       } catch (error) {
+        // The expense did not save, so the file must not linger: remove its row and object.
+        if (placed) await discardReceipt(db, placed.bucket, placed.stored);
         const denied = await expenseConstraint(error, db, carId);
         if (denied) return denied;
         throw error;
       }
       const row = await getExpense(db, carId, id);
       if (!row) return json({ error: "server_error" }, 500);
-      return json({ expense: expenseJson(row) }, 201);
+      return json({ expense: expenseWithReceiptJson(row) }, 201);
     }
     return methodNotAllowed("GET, POST");
   }
@@ -546,7 +682,8 @@ export async function routeAdminMoney(
     if (carId === null) return notFound();
     const car = await getCarById(db, carId);
     if (!car) return notFound();
-    return reportResponse(request, db, carId);
+    const enabled = Boolean(env && receiptBucket(env)) && (await receiptSchemaReady(db));
+    return reportResponse(request, db, carId, enabled);
   }
 
   return null;

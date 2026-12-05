@@ -41,6 +41,7 @@ import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
+import { receiptDownload } from "./receipts";
 import { handleTeam, isTeamPath } from "./team";
 import { routeAdminBatches } from "./team-expense-batches";
 import { routeAdminW9, routeSelfW9, W9_SELF_PATH } from "./w9-routes";
@@ -197,6 +198,15 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     if (method !== "GET") return methodNotAllowed("GET");
     const roles = await accountRoles(db, auth.owner);
     return json({ email: auth.email, owner: auth.owner, csrfToken: auth.csrfToken, ...roles });
+  }
+
+  // Expense receipt files. Any signed-in account may ask; access is decided per file (receipts.ts).
+  const fileMatch = path.match(/^\/api\/portal\/files\/([1-9]\d*)$/);
+  if (fileMatch) {
+    if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
+    const fileId = parsePathId(fileMatch[1]);
+    if (fileId === null) return notFound();
+    return receiptDownload(env, db, fileId, { id: auth.owner.id, isAdmin: auth.owner.isAdmin });
   }
 
   // Manager view: read-only, scoped to this account's managers row and its assignment windows.
@@ -357,7 +367,7 @@ async function routeAdmin(
   const batches = await routeAdminBatches(request, db, path, method, actorId);
   if (batches) return batches;
 
-  const money = await routeAdminMoney(request, db, path, method, actorId);
+  const money = await routeAdminMoney(request, db, path, method, actorId, env);
   if (money) return money;
 
   const ledger = await routeLedger(request, db, path, method, actorId);

@@ -15,11 +15,12 @@ export function loadMigrationSql(name = "0001_init.sql"): string {
   return readFileSync(join(migrationsDir(), name), "utf8");
 }
 
-export function createMemoryD1(): PortalD1 {
+/** skip: migration file names to leave out, to test the code against a database that has not applied them yet. */
+export function createMemoryD1(options: { skip?: string[] } = {}): PortalD1 {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON;");
   const files = readdirSync(migrationsDir())
-    .filter((name) => name.endsWith(".sql"))
+    .filter((name) => name.endsWith(".sql") && !(options.skip ?? []).includes(name))
     .sort();
   for (const name of files) db.exec(readFileSync(join(migrationsDir(), name), "utf8"));
   // Cloudflare D1 runs one batch at a time per database, each as one transaction. The shared
