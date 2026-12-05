@@ -32,6 +32,7 @@
 import { carJson, getCarById, listAllCars, uniqueField, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
+import { releaseReceiptForEnv } from "./receipt-cleanup";
 import { clientIp } from "./hosts";
 import { json, rateLimited, readJson, unauthorized, validationError } from "./http";
 import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
@@ -500,6 +501,8 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
           after: null,
         })
       );
+      // An admin may have attached a receipt to this expense: remove it too. Never fails the delete.
+      await releaseReceiptForEnv(db, env, existing.file_id, "team.expense.delete");
       return json({ ok: true, writeLogId: logId });
     }
     return methodNotAllowed("GET, PATCH, DELETE");

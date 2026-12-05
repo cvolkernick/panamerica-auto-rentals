@@ -48,6 +48,8 @@ export type ReceiptFileRow = {
   storage_backend: "r2" | "drive";
   /** The verified Drive copy, set together with storage_backend = 'drive' by the archive job. */
   drive_file_id: string | null;
+  /** Set once the R2 copy of an archived file is gone. A drive row with this null still has an R2 copy. */
+  r2_deleted_at: string | null;
 };
 
 const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "heif"]);
@@ -307,7 +309,7 @@ export async function getReceiptFile(db: PortalD1, fileId: number): Promise<Rece
   try {
     return await db
       .prepare(
-        `SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by, storage_backend, drive_file_id
+        `SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by, storage_backend, drive_file_id, r2_deleted_at
          FROM expense_files WHERE id = ?`
       )
       .bind(fileId)
@@ -318,20 +320,39 @@ export async function getReceiptFile(db: PortalD1, fileId: number): Promise<Rece
     const row = await db
       .prepare(`SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by FROM expense_files WHERE id = ?`)
       .bind(fileId)
-      .first<Omit<ReceiptFileRow, "storage_backend" | "drive_file_id">>();
-    return row ? { ...row, storage_backend: "r2", drive_file_id: null } : null;
+      .first<Omit<ReceiptFileRow, "storage_backend" | "drive_file_id" | "r2_deleted_at">>();
+    return row ? { ...row, storage_backend: "r2", drive_file_id: null, r2_deleted_at: null } : null;
   }
 }
 
 /**
- * Who may open a file. Admin: any. Everyone else: only through one of two links.
+ * True while something still points at the file: a ledger expense (expenses.file_id) or a request
+ * entry of a request that still exists. A file with no parent is an orphan: nobody can open it, not
+ * even an admin, and the cleanup in receipt-cleanup.ts removes its row and stored object.
+ */
+export async function receiptHasParent(db: PortalD1, fileId: number): Promise<boolean> {
+  const expense = await db.prepare(`SELECT 1 AS ok FROM expenses WHERE file_id = ? LIMIT 1`).bind(fileId).first<{ ok: number }>();
+  if (expense) return true;
+  const entry = await db
+    .prepare(
+      `SELECT 1 AS ok FROM expense_request_entries n JOIN expense_requests r ON r.id = n.request_id
+       WHERE n.file_id = ? LIMIT 1`
+    )
+    .bind(fileId)
+    .first<{ ok: number }>();
+  return Boolean(entry);
+}
+
+/**
+ * Who may open a file. The file must still have a parent (see receiptHasParent), for everyone.
+ * Admin: any file that has one. Everyone else: only through one of two links.
  *  - a ledger expense on a car they own (expenses.file_id), which is set only for owner-billed
  *    approvals and admin-form uploads, so internal-expense files are never reachable here;
  *  - a request entry they submitted (expense_request_entries.file_id).
  * Anything else is "not found", never "forbidden".
  */
 export async function canOpenReceipt(db: PortalD1, fileId: number, accountId: number, isAdmin: boolean): Promise<boolean> {
-  if (isAdmin) return true;
+  if (isAdmin) return receiptHasParent(db, fileId);
   const owned = await db
     .prepare(
       `SELECT 1 AS ok FROM expenses e JOIN cars c ON c.id = e.car_id
