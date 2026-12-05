@@ -10,7 +10,7 @@ import { handlePortal } from "../../lib/portal/handler";
 import {
   DriveReceiptStorage,
   DualReceiptStorage,
-  ReceiptBackendNotImplementedError,
+  createDriveStorage,
   receiptBackendSetting,
   receiptBucket,
   receiptReadFromSetting,
@@ -18,6 +18,8 @@ import {
   storeReceipt,
   type ReceiptBucket,
 } from "../../lib/portal/receipts";
+import { DriveClient } from "../../lib/portal/drive";
+import { DRIVE_TEST_ENV, FakeDrive } from "./fake-drive";
 import { createMemoryD1 } from "./memory-d1";
 import { PANAMERICA, request } from "./support";
 
@@ -73,10 +75,18 @@ describe("adapter selection", () => {
     assert.equal(selectReceiptStorage({ RECEIPTS: {} as unknown as ReceiptBucket }), null);
   });
 
-  test("drive is a stub today, so drive and dual fail closed even with R2 bound", () => {
+  test("without the Drive secrets, drive and dual fail closed even with R2 bound", () => {
     const r2 = new FakeStore("r2");
     assert.equal(selectReceiptStorage({ RECEIPTS: r2, RECEIPTS_BACKEND: "drive" }), null);
     assert.equal(selectReceiptStorage({ RECEIPTS: r2, RECEIPTS_BACKEND: "dual" }), null);
+    assert.equal(createDriveStorage({ ...DRIVE_TEST_ENV, GOOGLE_DRIVE_REFRESH_TOKEN: " " }), null);
+  });
+
+  test("with the Drive secrets, drive selects the real Drive adapter", () => {
+    const r2 = new FakeStore("r2");
+    assert.ok(selectReceiptStorage({ ...DRIVE_TEST_ENV, RECEIPTS_BACKEND: "drive" }) instanceof DriveReceiptStorage);
+    assert.ok(selectReceiptStorage({ ...DRIVE_TEST_ENV, RECEIPTS: r2, RECEIPTS_BACKEND: "dual" }) instanceof DualReceiptStorage);
+    assert.equal(selectReceiptStorage({ ...DRIVE_TEST_ENV, RECEIPTS: r2 }), r2, "default stays the R2 binding");
   });
 
   test("drive selects the Drive adapter alone; dual needs both and picks the read side", () => {
@@ -96,11 +106,20 @@ describe("adapter selection", () => {
     assert.equal(selectReceiptStorage({ RECEIPTS: r2, RECEIPTS_BACKEND: "dual", RECEIPTS_READ_FROM: "x" }, { drive }), null);
   });
 
-  test("the stub Drive adapter throws on every call", async () => {
-    const stub: ReceiptBucket = new DriveReceiptStorage();
-    await assert.rejects(() => stub.put("receipts/a", PDF()), ReceiptBackendNotImplementedError);
-    await assert.rejects(() => stub.get("receipts/a"), ReceiptBackendNotImplementedError);
-    await assert.rejects(() => stub.delete("receipts/a"), ReceiptBackendNotImplementedError);
+  test("the Drive adapter stores, reads and deletes by the neutral key (fake Drive)", async () => {
+    const fake = new FakeDrive();
+    const adapter: ReceiptBucket = new DriveReceiptStorage(
+      new DriveClient({ clientId: DRIVE_TEST_ENV.GOOGLE_DRIVE_CLIENT_ID, clientSecret: "secret-test", refreshToken: "refresh-test" }, fake.fetch)
+    );
+    assert.equal(await adapter.get("receipts/a"), null, "nothing yet, and no folder is created by a read");
+    assert.deepEqual(fake.writes(), []);
+    await adapter.put("receipts/a", PDF(), { httpMetadata: { contentType: "application/pdf" } });
+    const stored = [...fake.files.values()].find((f) => f.appProperties.objectKey === "receipts/a");
+    assert.ok(stored, "stored under the neutral key");
+    assert.equal(stored.name, "receipts_a", "Drive name is the key, never the person's file name");
+    assert.deepEqual(await bytesOf(await adapter.get("receipts/a")), PDF());
+    await adapter.delete("receipts/a");
+    assert.equal(await adapter.get("receipts/a"), null);
   });
 });
 

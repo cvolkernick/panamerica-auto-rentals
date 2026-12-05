@@ -8,6 +8,7 @@
  * 503 receipts_unavailable. Everything else on the expense routes keeps working.
  */
 import type { PortalD1 } from "./d1";
+import { DriveClient, DriveError, driveConfigFromEnv } from "./drive";
 import type { PortalEnv } from "./env";
 import { json, validationError } from "./http";
 
@@ -43,6 +44,10 @@ export type ReceiptFileRow = {
   size_bytes: number;
   sha256: string;
   uploaded_by: number;
+  /** Where the bytes live (migration 0019). Before 0019 is applied every row reads as r2. */
+  storage_backend: "r2" | "drive";
+  /** The verified Drive copy, set together with storage_backend = 'drive' by the archive job. */
+  drive_file_id: string | null;
 };
 
 const HEIC_BRANDS = new Set(["heic", "heix", "hevc", "hevx", "heim", "heis", "mif1", "msf1", "heif"]);
@@ -78,7 +83,7 @@ export function cleanReceiptName(raw: string | undefined, type: ReceiptType): st
 // ---------------------------------------------------------------------------------------------
 // Storage backends (FE-46). RECEIPTS_BACKEND picks one; unset means r2, exactly as before.
 //   r2    the RECEIPTS binding only (default; the object returned is the binding itself)
-//   drive Google Drive only (STUB: not implemented yet, so it fails closed with 503)
+//   drive Google Drive only (needs the GOOGLE_DRIVE_* secrets; without them it fails closed, 503)
 //   dual  writes go to R2 and Drive; reads come from RECEIPTS_READ_FROM (r2 by default)
 // An unknown value, or a backend that is not ready, answers 503 receipts_unavailable. It never
 // quietly falls back to another backend. Moving backends is a config change plus the copy script
@@ -102,6 +107,7 @@ export function receiptReadFromSetting(env: PortalEnv): ReceiptReadFrom | null {
   return raw === "r2" || raw === "drive" ? raw : null;
 }
 
+/** Kept for callers of the FE-46 stub; nothing throws it now that the Drive adapter is real. */
 export class ReceiptBackendNotImplementedError extends Error {
   constructor(backend: string) {
     super(`The ${backend} receipts backend is not implemented yet`);
@@ -109,28 +115,42 @@ export class ReceiptBackendNotImplementedError extends Error {
   }
 }
 
+/** The Drive client for this env, or null when any GOOGLE_DRIVE_* secret is missing. */
+export function createDriveClient(env: PortalEnv): DriveClient | null {
+  const config = driveConfigFromEnv(env);
+  return config ? new DriveClient(config) : null;
+}
+
 /**
- * Google Drive adapter (Panamerica account). STUB: every method throws. The real one maps the
- * neutral key to a Drive file by name inside one folder (the Drive file is named exactly the key),
- * so expense_files needs no new column. Config it will read: GOOGLE_DRIVE_CLIENT_ID,
- * GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN, GOOGLE_DRIVE_RECEIPTS_FOLDER_ID.
+ * Google Drive adapter (Panamerica account, FE-48). Each file is stored in the app's own folder
+ * under the neutral key (appProperties.objectKey = receipts/<uuid>; the Drive name is the key too,
+ * never the person's file name). Scope drive.file; nothing is shared.
  */
 export class DriveReceiptStorage implements ReceiptBucket {
-  async put(): Promise<unknown> {
-    throw new ReceiptBackendNotImplementedError("drive");
+  constructor(readonly client: DriveClient) {}
+
+  async put(key: string, value: ArrayBuffer | Uint8Array, options?: unknown): Promise<unknown> {
+    const bytes = value instanceof Uint8Array ? value : new Uint8Array(value);
+    const type = (options as { httpMetadata?: { contentType?: string } } | undefined)?.httpMetadata?.contentType ?? "application/octet-stream";
+    return this.client.upload(key, bytes, type);
   }
-  async get(): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null> {
-    throw new ReceiptBackendNotImplementedError("drive");
+
+  async get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null> {
+    const meta = await this.client.findByKey(key);
+    if (!meta) return null;
+    return this.client.download(meta.id);
   }
-  async delete(): Promise<void> {
-    throw new ReceiptBackendNotImplementedError("drive");
+
+  async delete(key: string): Promise<void> {
+    const meta = await this.client.findByKey(key);
+    if (meta) await this.client.delete(meta.id);
   }
 }
 
-/** The Drive adapter for this env, or null while it is only a stub. Flip this when it is real. */
-// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the real adapter will read its config from env
+/** The Drive adapter for this env, or null while the Drive secrets are not set. */
 export function createDriveStorage(env: PortalEnv): ReceiptBucket | null {
-  return null;
+  const client = createDriveClient(env);
+  return client ? new DriveReceiptStorage(client) : null;
 }
 
 /**
@@ -198,7 +218,7 @@ export function receiptBucket(env: PortalEnv): ReceiptBucket | null {
   return selectReceiptStorage(env);
 }
 
-export function receiptsUnavailable(reason: "not_configured" | "migration_pending"): Response {
+export function receiptsUnavailable(reason: "not_configured" | "migration_pending" | "drive_error"): Response {
   return json({ error: "receipts_unavailable", reason }, 503);
 }
 
@@ -284,10 +304,23 @@ export async function discardReceipt(db: PortalD1, bucket: ReceiptBucket, stored
 }
 
 export async function getReceiptFile(db: PortalD1, fileId: number): Promise<ReceiptFileRow | null> {
-  return db
-    .prepare(`SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by FROM expense_files WHERE id = ?`)
-    .bind(fileId)
-    .first<ReceiptFileRow>();
+  try {
+    return await db
+      .prepare(
+        `SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by, storage_backend, drive_file_id
+         FROM expense_files WHERE id = ?`
+      )
+      .bind(fileId)
+      .first<ReceiptFileRow>();
+  } catch (error) {
+    // Before migration 0019 there are no location columns: every file is on R2.
+    if (!/no such column/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    const row = await db
+      .prepare(`SELECT id, r2_key, name, content_type, size_bytes, sha256, uploaded_by FROM expense_files WHERE id = ?`)
+      .bind(fileId)
+      .first<Omit<ReceiptFileRow, "storage_backend" | "drive_file_id">>();
+    return row ? { ...row, storage_backend: "r2", drive_file_id: null } : null;
+  }
 }
 
 /**
@@ -322,12 +355,32 @@ function dispositionName(name: string): string {
   return `filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
 
-/** GET /api/portal/files/:id for a signed-in account. */
+function receiptHeaders(row: ReceiptFileRow, length: number): Record<string, string> {
+  const inline = row.content_type !== "image/heic";
+  return {
+    "content-type": row.content_type,
+    "content-length": String(length),
+    "content-disposition": `${inline ? "inline" : "attachment"}; ${dispositionName(row.name)}`,
+    "cache-control": "private, no-store",
+    "x-content-type-options": "nosniff",
+    "x-robots-tag": "noindex",
+    "referrer-policy": "no-referrer",
+  };
+}
+
+/**
+ * GET /api/portal/files/:id for a signed-in account. Same URL and the same who-may-open rule for
+ * every backend. Where the bytes come from follows the row's recorded location (migration 0019):
+ * an archived file (storage_backend = 'drive') is streamed from Drive server-side, never shared or
+ * redirected; everything else comes from the configured receipt storage exactly as before.
+ * `deps.drive` lets tests pass a Drive client; otherwise it is built from the GOOGLE_DRIVE_* secrets.
+ */
 export async function receiptDownload(
   env: PortalEnv,
   db: PortalD1,
   fileId: number,
-  account: { id: number; isAdmin: boolean }
+  account: { id: number; isAdmin: boolean },
+  deps: { drive?: DriveClient | null } = {}
 ): Promise<Response> {
   const notFound = () => json({ error: "not_found" }, 404);
   let row: ReceiptFileRow | null;
@@ -340,22 +393,25 @@ export async function receiptDownload(
     throw error;
   }
   if (!row || !allowed) return notFound();
+  if (row.storage_backend === "drive") {
+    if (!row.drive_file_id) return notFound();
+    const drive = deps.drive !== undefined ? deps.drive : createDriveClient(env);
+    if (!drive) return receiptsUnavailable("not_configured");
+    let upstream: Response | null;
+    try {
+      upstream = await drive.download(row.drive_file_id);
+    } catch (error) {
+      if (!(error instanceof DriveError)) throw error;
+      console.log(JSON.stringify({ receiptsDownload: "drive_error", fileId: row.id, step: error.step, status: error.status }));
+      return receiptsUnavailable("drive_error");
+    }
+    if (!upstream || !upstream.body) return notFound();
+    return new Response(upstream.body, { status: 200, headers: receiptHeaders(row, Number(row.size_bytes)) });
+  }
   const bucket = receiptBucket(env);
   if (!bucket) return receiptsUnavailable("not_configured");
   const object = await bucket.get(row.r2_key);
   if (!object) return notFound();
   const bytes = await object.arrayBuffer();
-  const inline = row.content_type !== "image/heic";
-  return new Response(bytes, {
-    status: 200,
-    headers: {
-      "content-type": row.content_type,
-      "content-length": String(bytes.byteLength),
-      "content-disposition": `${inline ? "inline" : "attachment"}; ${dispositionName(row.name)}`,
-      "cache-control": "private, no-store",
-      "x-content-type-options": "nosniff",
-      "x-robots-tag": "noindex",
-      "referrer-policy": "no-referrer",
-    },
-  });
+  return new Response(bytes, { status: 200, headers: receiptHeaders(row, bytes.byteLength) });
 }

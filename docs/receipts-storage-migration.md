@@ -5,6 +5,10 @@ is **10 GB-month**. The plan is to move the files to Google Drive (the Panameric
 R2 would ever charge for overage. This change makes that move a config flip plus a copy script, with
 **no schema change**. Nothing here moves any file by itself.
 
+Since FE-48 there is also a **nightly 90-day archive** (section "90-day archive" below): receipts
+uploaded more than 90 days ago move to Drive automatically, so R2 only ever holds about the last 90
+days. The 7/8 GB banner and the full cutover below stay as the backstop.
+
 ## Triggers
 
 Cloudflare counts decimal gigabytes (1 GB = 1,000,000,000 bytes). A daily check (below) sums the
@@ -34,13 +38,14 @@ Rough scale: a phone photo receipt is 1 to 4 MB (the cap is 10 MB), so 8 GB is o
   - `drive`: Google Drive only.
   - Anything else, or a backend that is not ready, answers `503 receipts_unavailable`. It never
     quietly falls back to R2.
-  - **The Drive adapter is a stub today.** `drive` and `dual` fail closed (503) until a real one
-    replaces `DriveReceiptStorage` and `createDriveStorage` in `lib/portal/receipts.ts`. That is step 1
-    of the cutover, and it goes through the normal PR gate.
+  - **The Drive adapter is real since FE-48** (`lib/portal/drive.ts`, Drive REST over fetch, scope
+    `drive.file`). `drive` and `dual` still fail closed (503) while the `GOOGLE_DRIVE_*` secrets are
+    not set.
 - **Backend-neutral keys.** `expense_files.r2_key` holds `receipts/<uuid>`. That value is not an R2
-  path; it is the neutral object key, and the column name is just history. The Drive adapter names
-  each Drive file exactly that key inside one folder, so a key finds the same file on either backend.
-  No new column, no migration.
+  path; it is the neutral object key, and the column name is just history. On Drive the key is stored
+  in the file's `appProperties.objectKey` (the Drive name is the key too), so a key finds the same file
+  on either backend. The 90-day archive adds location columns in migration 0019 (below); the key
+  itself never changes.
 - **Copy and verify script** (`scripts/receipts-copy-to-drive.ts`, logic in
   `lib/portal/receipts-migration.ts`). Dry run by default.
 - **Usage check** (`workers/receipts-usage`, logic in `lib/portal/receipts-usage.ts`) and the admin-only
@@ -50,15 +55,13 @@ Rough scale: a phone photo receipt is 1 to 4 MB (the cap is 10 MB), so 8 GB is o
 
 Each step is safe to stop after. Rollback for each is in the next section.
 
-1. **Prepare Drive (operator, once).** In the Panamerica Google account: create a folder
-   `Panamerica receipts` (private, not shared by link). Create an OAuth client and mint a refresh token
-   for that account. Use the `drive` scope if the folder is created by hand in Drive's own UI. The narrower
-   `drive.file` scope only works if the same OAuth client creates the folder. Keep the client ID, secret, refresh token and the
-   folder ID in the operator's secret store. They are never committed. Cloudflare Pages secrets:
-   `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`, `GOOGLE_DRIVE_REFRESH_TOKEN`,
-   `GOOGLE_DRIVE_RECEIPTS_FOLDER_ID` (the adapter and the script use the same names).
-2. **Ship the real Drive adapter** (PR, gated). Replace the stub. Tests with a fake Drive; one live
-   probe file in and out of the folder before merge.
+1. **Prepare Drive (operator, once).** Same as "One-time Google setup" in the 90-day archive section:
+   the app creates its own private folder (scope `drive.file`), so nothing is made by hand. For the copy
+   script, set `GOOGLE_DRIVE_RECEIPTS_FOLDER_ID` to that folder's id (Drive shows it in the folder URL).
+   Secrets are never committed. Names: `GOOGLE_DRIVE_CLIENT_ID`, `GOOGLE_DRIVE_CLIENT_SECRET`,
+   `GOOGLE_DRIVE_REFRESH_TOKEN`, optional `GOOGLE_DRIVE_RECEIPTS_FOLDER_ID`.
+2. **Ship the real Drive adapter** (done in FE-48). One live probe file in and out of the folder
+   before relying on it.
 3. **Dry run the copy** against production, read only (see "Running the copy script"). It must show
    counts matching D1 and R2 and no problems. Nothing is written.
 4. **Dual-write on.** Set `RECEIPTS_BACKEND=dual` (leave `RECEIPTS_READ_FROM` unset, so reads are still
@@ -149,6 +152,119 @@ receipts bucket), no D1 access, and no public URL.
 
 Alternative if a Worker is not wanted: a scheduled job anywhere that runs the same `runUsageCheck`
 with R2 S3 credentials. The Worker is preferred because it needs no extra credentials.
+
+## 90-day archive (FE-48)
+
+Every night a scheduled Worker moves receipts **uploaded more than 90 days ago** from R2 to the
+Panamerica Google Drive (panamerica.cars@gmail.com). There is no button. Owners, managers and admins
+see no difference: `GET /api/portal/files/:id` keeps the same URL and the same who-may-open rule, and
+the portal streams an archived file from Drive itself (never a Drive link, never a redirect, never a
+shared file).
+
+### What runs where
+
+| Piece | Where | Notes |
+| --- | --- | --- |
+| Job logic | `lib/portal/receipts-archive.ts` | `runArchive()`; fully tested against fakes. |
+| Drive client | `lib/portal/drive.ts` | Drive REST via fetch. Scope `drive.file` only. Token refresh, one retry on 401. |
+| Worker | `workers/receipts-archive` | Cron `37 8 * * *` (3:37 AM Eastern Standard). Bindings: `RECEIPTS` (R2), `DB` (D1). Secrets: the three `GOOGLE_DRIVE_*`. `workers_dev = false`. **Not deployed by CI.** |
+| Download | `lib/portal/receipts.ts` `receiptDownload` | Reads the row's location; R2 rows exactly as before, Drive rows streamed from Drive. |
+| Schema | `migrations/0019_receipt_storage_location.sql` | **Migration flag.** Adds `storage_backend` (`r2`/`drive`, default `r2`), `drive_file_id`, `archived_at`, `r2_deleted_at` to `expense_files`, and the `receipt_archive_runs` table. |
+
+Why a sibling Worker and not `workers/receipts-usage`: the usage check only needs the bucket and keeps
+no D1 or Google access. The archive needs D1 and Drive secrets, so it gets its own Worker with only
+those. It lives on the same Cloudflare account as the bucket (9b78...), because an R2 binding cannot
+cross accounts. D1 bindings cannot be limited to tables, so the code is the boundary: it reads and
+updates only the `expense_files` location columns and writes only `receipt_archive_runs`.
+
+### Per file, in order
+
+1. Read the bytes from R2.
+2. Check size and sha256 against the `expense_files` row. A mismatch stops here.
+3. Look for this key's Drive copy from an earlier interrupted run (`appProperties.objectKey`). A copy
+   that matches is reused; a copy that does not is deleted and replaced.
+4. Upload (multipart). The Drive name is the neutral key, never the person's file name.
+5. Verify the Drive copy: size, and Drive's `sha256Checksum` (or download and hash it if Drive did not
+   give one). A bad copy is deleted from Drive.
+6. Record: `storage_backend='drive'`, `drive_file_id`, `archived_at`, only if the row still says `r2`.
+7. Delete from R2, then set `r2_deleted_at`.
+
+A failure at any step leaves the file on R2 and readable as before, logs one JSON line
+(`{"receiptsArchive":true,"event":"file_failed","fileId":..,"step":..,"reason":..,"leftOn":"r2"}`; no
+names, no keys, no secrets) and adds one to `failed` in that night's `receipt_archive_runs` row. If
+only step 7 failed, the row already points at the verified Drive copy and the next night's cleanup pass
+re-checks the Drive copy and then deletes the R2 one.
+
+- **Cutoff.** Strictly older than 90 days at run time (`created_at < now - 90 days`, UTC). 89 days and
+  exactly 90 days stay; 91 days moves.
+- **Re-runs.** Safe any time. Only rows still on `r2` are picked; a verified Drive copy is reused, not
+  duplicated; a second run the same night does nothing.
+- **Per-run cap.** `ARCHIVE_MAX_FILES` (default 8) keeps one run inside the Workers subrequest limit.
+  Any backlog moves over the following nights.
+- **Dry run.** `ARCHIVE_DRY_RUN` is `"1"` in `wrangler.toml`, so the first deploy only reads and logs
+  `would_archive` / `would_clean` lines. It writes nothing anywhere: no Drive folder or file, no D1
+  change, no run row, no R2 delete. Set it to `"0"` and redeploy after a clean dry run.
+- **Before 0019.** The portal treats every file as R2 (as today) and the job logs
+  `migration_0019_pending` and does nothing.
+- **No Drive secrets.** The job logs `drive_not_configured` and does nothing. A Drive-backed file then
+  answers `503 receipts_unavailable` (`not_configured`) to people allowed to open it, still 404 to
+  everyone else. A Drive outage answers 503 `drive_error`; a file Drive no longer has answers 404.
+
+### One-time Google setup
+
+**Prerequisites (whoever administers the Panamerica Google account, in Google Cloud Console signed in
+as panamerica.cars@gmail.com; about 10 minutes):**
+
+1. Pick or create a Google Cloud project owned by panamerica.cars@gmail.com and enable the
+   **Google Drive API**.
+2. OAuth consent screen (Google Auth Platform): user type **External**, app name "Panamerica portal",
+   add the scope `https://www.googleapis.com/auth/drive.file`, then **Publish app** (status "In
+   production"). `drive.file` is a non-sensitive scope, so no Google review is needed. Do not leave it
+   in "Testing": refresh tokens of Testing apps expire after 7 days and the archive would stop.
+3. Clients, **Create client**, type **TVs and Limited Input devices**, name "Panamerica receipts
+   archive". Download the JSON to the operator machine (it holds the client secret; never commit it;
+   `client_secret*.json` and `/.secrets/` are git-ignored).
+
+**Capture the refresh token (operator runs, account owner clicks once):**
+
+```bash
+npx tsx scripts/drive-oauth-device.ts --client-file /path/to/client_secret.json
+```
+
+It prints a short URL (`https://www.google.com/device`) and a code. **The one step for the account
+owner:** open that URL signed in as panamerica.cars@gmail.com, type the code, click **Allow**. The
+script then writes the refresh token to `.secrets/drive-refresh-token` (mode 600). It never prints it.
+
+**Load the secrets (operator), without the token touching the terminal:**
+
+```bash
+# Pages (to stream archived files)
+npx wrangler pages secret put GOOGLE_DRIVE_CLIENT_ID     --project-name panamerica-site
+npx wrangler pages secret put GOOGLE_DRIVE_CLIENT_SECRET --project-name panamerica-site
+npx wrangler pages secret put GOOGLE_DRIVE_REFRESH_TOKEN --project-name panamerica-site < .secrets/drive-refresh-token
+# Archive Worker
+npx wrangler secret put GOOGLE_DRIVE_CLIENT_ID     --config workers/receipts-archive/wrangler.toml
+npx wrangler secret put GOOGLE_DRIVE_CLIENT_SECRET --config workers/receipts-archive/wrangler.toml
+npx wrangler secret put GOOGLE_DRIVE_REFRESH_TOKEN --config workers/receipts-archive/wrangler.toml < .secrets/drive-refresh-token
+```
+
+### Go-live order (each step gated by Grok)
+
+1. Apply `migrations/0019_receipt_storage_location.sql` to `panamerica-portal`.
+2. Deploy the Pages build that reads the location columns (this PR). Nothing changes yet: every row is `r2`.
+3. One-time Google setup above; Pages and Worker secrets.
+4. Put the D1 id in `workers/receipts-archive/wrangler.toml` (kept out of git) and deploy the Worker,
+   still `ARCHIVE_DRY_RUN = "1"`. Check the next night's log lines (`npx wrangler tail`).
+5. Set `ARCHIVE_DRY_RUN = "0"`, redeploy. Check `receipt_archive_runs` the next morning, and open one
+   archived receipt as admin and as its car's owner.
+
+### Rollback
+
+- Stop: set `ARCHIVE_DRY_RUN = "1"` (or delete the Worker). Nothing else moves.
+- Archived files keep working from Drive as long as the Pages Drive secrets stay set. To bring a file
+  back to R2, copy its Drive bytes to the same key in R2 and set `storage_backend='r2'`,
+  `drive_file_id=NULL` on its row. The key never changed, so nothing else needs editing.
+- 0019 is additive; the columns can stay even if the archive is never turned on.
 
 ## Time estimate
 

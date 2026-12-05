@@ -3,7 +3,7 @@
  * bytes here are tiny hand-made headers, never real receipts or guest data.
  */
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { afterEach, beforeEach, describe, test } from "node:test";
 
 import { randomToken, sha256Hex } from "../../lib/portal/codec";
 import { insertSession } from "../../lib/portal/db";
@@ -12,6 +12,8 @@ import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
 import { cleanReceiptName, sniffReceiptType, type ReceiptBucket } from "../../lib/portal/receipts";
 import { SESSION_COOKIE } from "../../lib/portal/session";
+import { DriveClient } from "../../lib/portal/drive";
+import { DRIVE_TEST_ENV, FakeDrive } from "./fake-drive";
 import { createMemoryD1 } from "./memory-d1";
 import { PANAMERICA, request } from "./support";
 
@@ -356,7 +358,7 @@ describe("receipt bucket not bound, or migration 0018 not applied", () => {
   });
 
   test("0018 not applied: reads work with no receipts; uploads answer 503 migration_pending and leave no object", async () => {
-    const f = await fixture({ skip: ["0018_expense_files.sql"] });
+    const f = await fixture({ skip: ["0018_expense_files.sql", "0019_receipt_storage_location.sql"] });
     const path = `/api/portal/admin/cars/${f.carA}/expenses`;
     const refused = await send(f.env, "POST", path, { form: expenseForm(blob(PDF(), "r.pdf")) });
     assert.equal(refused.status, 503);
@@ -377,6 +379,18 @@ describe("receipt bucket not bound, or migration 0018 not applied", () => {
     assert.equal(patched.status, 200);
     assert.equal((await send(f.env, "GET", "/api/portal/files/1")).status, 404);
     assert.equal((await send(f.env, "DELETE", `${path}/${expId}/file`)).status, 200);
+  });
+});
+
+describe("migration 0019 not applied yet (FE-48)", () => {
+  test("uploads and downloads work exactly as before: every file is on R2", async () => {
+    const f = await fixture({ skip: ["0019_receipt_storage_location.sql"] });
+    const made = await addWithFile(f, f.carA, blob(PDF(), "before-0019.pdf", "application/pdf"));
+    const res = await send(f.env, "GET", `/api/portal/files/${made.receipt?.id}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual([...res.bytes], [...PDF()]);
+    assert.equal((await send(as(f.env, DEALER), "GET", `/api/portal/files/${made.receipt?.id}`)).status, 200);
+    assert.equal((await send(as(f.env, OTHER), "GET", `/api/portal/files/${made.receipt?.id}`)).status, 404);
   });
 });
 
@@ -544,6 +558,127 @@ describe("who can open a file (visibility matrix)", () => {
     const text = await teamList.text();
     assert.ok(!text.includes("receipt"), "connector output must not carry receipt metadata");
     assert.ok(!text.includes("tire-kingdom"));
+  });
+
+  // FE-48: the same matrix after every file was archived to Drive. Same URL, same answers, same
+  // headers and bytes; only the server-side source changes. Drive is a fake behind global fetch.
+  describe("after the files are archived to Drive (FE-48)", () => {
+    async function archivedMatrix() {
+      const m = await matrix();
+      const fake = new FakeDrive();
+      const client = new DriveClient({ clientId: DRIVE_TEST_ENV.GOOGLE_DRIVE_CLIENT_ID, clientSecret: "secret-test", refreshToken: "refresh-test" }, fake.fetch);
+      const rows = await m.f.db.prepare(`SELECT id, r2_key, content_type FROM expense_files`).all<{ id: number; r2_key: string; content_type: string }>();
+      for (const row of rows.results) {
+        const bytes = m.f.bucket.objects.get(row.r2_key) as Uint8Array;
+        const made = await client.upload(row.r2_key, bytes, row.content_type);
+        await m.f.db
+          .prepare(`UPDATE expense_files SET storage_backend = 'drive', drive_file_id = ?, archived_at = ?, r2_deleted_at = ? WHERE id = ?`)
+          .bind(made.id, "2026-12-05T00:00:00.000Z", "2026-12-05T00:00:00.000Z", row.id)
+          .run();
+        m.f.bucket.objects.delete(row.r2_key);
+      }
+      assert.equal(m.f.bucket.objects.size, 0, "nothing left on R2");
+      const env: PortalEnv = { ...m.f.env, ...DRIVE_TEST_ENV };
+      return { ...m, env, fake };
+    }
+    const realFetch = globalThis.fetch;
+    let current: FakeDrive | null = null;
+    beforeEach(() => {
+      globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+        if (!current) throw new Error("no fake drive");
+        return current.fetch(String(input instanceof Request ? input.url : input), init);
+      }) as typeof fetch;
+    });
+    afterEach(() => {
+      globalThis.fetch = realFetch;
+      current = null;
+    });
+
+    test("admin opens every file with the same bytes and headers as from R2", async () => {
+      const m = await archivedMatrix();
+      current = m.fake;
+      for (const id of [m.f1, m.f2, m.f3, m.f4]) assert.equal((await open(m.env, id)).status, 200, `file ${id}`);
+      const pdf = await open(m.env, m.f1);
+      assert.deepEqual([...pdf.bytes], [...PDF()]);
+      assert.equal(pdf.headers.get("content-type"), "application/pdf");
+      assert.equal(pdf.headers.get("content-length"), String(PDF().byteLength));
+      assert.match(pdf.headers.get("content-disposition") ?? "", /^inline; filename="tire-kingdom\.pdf"/);
+      assert.equal(pdf.headers.get("cache-control"), "private, no-store");
+      assert.equal(pdf.headers.get("x-content-type-options"), "nosniff");
+      assert.equal(pdf.headers.get("x-robots-tag"), "noindex");
+      assert.equal(pdf.headers.get("referrer-policy"), "no-referrer");
+      assert.equal(pdf.headers.get("location"), null, "never a redirect to Drive");
+      assert.ok(!new TextDecoder().decode(pdf.bytes).includes("drive.google"), "no Drive link in the body");
+      const heic = await open(m.env, m.f4);
+      assert.match(heic.headers.get("content-disposition") ?? "", /^attachment;/);
+      assert.ok(m.fake.calls.includes("download"));
+    });
+
+    test("owner, other owner, manager and bystander answers are unchanged", async () => {
+      const m = await archivedMatrix();
+      current = m.fake;
+      const dealer = as(m.env, DEALER);
+      assert.equal((await open(dealer, m.f1)).status, 200);
+      assert.equal((await open(dealer, m.f3)).status, 200);
+      assert.equal((await open(dealer, m.f2)).status, 404);
+      assert.equal((await open(dealer, m.f4)).status, 404);
+      for (const id of [m.f1, m.f2, m.f3, m.f4]) assert.equal((await open(as(m.env, OTHER), id)).status, 404);
+      const mia = as(m.env, MIA);
+      for (const id of [m.f2, m.f3, m.f4]) assert.equal((await open(mia, id)).status, 200);
+      assert.equal((await open(mia, m.f1)).status, 404);
+      const before = m.fake.calls.filter((c) => c === "download").length;
+      await open(as(m.env, OTHER), m.f1);
+      assert.equal(m.fake.calls.filter((c) => c === "download").length, before, "a 404 for someone not allowed never touches Drive");
+    });
+
+    test("unauthenticated is 401 and a team token is 401, with no Drive call", async () => {
+      const m = await archivedMatrix();
+      current = m.fake;
+      const callsBefore = m.fake.calls.length;
+      assert.equal((await open({ DB: m.env.DB, ...DRIVE_TEST_ENV }, m.f1)).status, 401);
+      const token = m.env.PORTAL_TEAM_TOKEN as string;
+      const viaToken = await handlePortal(
+        new Request(`http://127.0.0.1/api/portal/files/${m.f1}`, { headers: { authorization: `Bearer ${token}` } }),
+        { DB: m.env.DB, PORTAL_TEAM_TOKEN: token, ...DRIVE_TEST_ENV }
+      );
+      assert.equal(viaToken.status, 401);
+      assert.equal(m.fake.calls.length, callsBefore);
+    });
+
+    test("archived files are served from Drive under any RECEIPTS_BACKEND, even with no R2 binding", async () => {
+      const m = await archivedMatrix();
+      current = m.fake;
+      const noR2: PortalEnv = { ...m.env, RECEIPTS: undefined };
+      assert.equal((await open(noR2, m.f1)).status, 200);
+      assert.equal((await open({ ...m.env, RECEIPTS_BACKEND: "dual" }, m.f1)).status, 200);
+    });
+
+    test("Drive missing the file is 404; Drive not configured or failing is 503; R2 is never consulted", async () => {
+      const m = await archivedMatrix();
+      current = m.fake;
+      const noDrive: PortalEnv = { ...m.f.env };
+      const unconfigured = await open(noDrive, m.f1);
+      assert.equal(unconfigured.status, 503);
+      assert.deepEqual(unconfigured.data, { error: "receipts_unavailable", reason: "not_configured" });
+      m.fake.fail.set("download", "once");
+      const failing = await open(m.env, m.f1);
+      assert.equal(failing.status, 503);
+      assert.deepEqual(failing.data, { error: "receipts_unavailable", reason: "drive_error" });
+      m.fake.files.clear();
+      assert.equal((await open(m.env, m.f1)).status, 404);
+      assert.equal((await open(as(m.env, OTHER), m.f1)).status, 404);
+    });
+
+    test("a row still on R2 is read from R2 exactly as before, next to archived ones", async () => {
+      const m = await archivedMatrix();
+      current = m.fake;
+      const extra = await addWithFile(m.f, m.f.carA, blob(PNG(), "fresh.png", "image/png"));
+      const res = await open(m.env, Number(extra.receipt?.id));
+      assert.equal(res.status, 200);
+      assert.deepEqual([...res.bytes], [...PNG()]);
+      const row = await m.f.db.prepare(`SELECT storage_backend FROM expense_files WHERE id = ?`).bind(Number(extra.receipt?.id)).first<{ storage_backend: string }>();
+      assert.equal(row?.storage_backend, "r2");
+    });
   });
 });
 

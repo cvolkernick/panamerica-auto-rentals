@@ -47,6 +47,12 @@ any of these routes, and connector expense output carries no receipt data.
   "no receipts", so deploying before the migration is safe.
 - The app never deletes objects (audit trail). Unlinking or replacing leaves the old object in the bucket.
 
+## 90-day archive to Google Drive (FE-48)
+
+Receipts uploaded more than 90 days ago are moved nightly from R2 to the Panamerica Google Drive and
+streamed from there through the same `GET /api/portal/files/:id` (same auth, no Drive links). See
+docs/receipts-storage-migration.md, "90-day archive". Migration 0019 records where each file lives.
+
 ## Moving to Google Drive later (FE-46)
 
 Reads and writes go through a storage adapter chosen by `RECEIPTS_BACKEND` (unset = `r2`, exactly the

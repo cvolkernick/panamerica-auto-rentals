@@ -1,0 +1,33 @@
+# Nightly 90-day receipt archive, R2 -> Google Drive (FE-48). NOT deployed by CI or Pages.
+# Deploy by hand, once, from the repo root, on Cloudflare account 9b78... (the one with the bucket):
+#   1. Put the panamerica-portal D1 id below (npx wrangler d1 list). It is kept out of git on purpose.
+#   2. npx wrangler secret put GOOGLE_DRIVE_CLIENT_ID     --config workers/receipts-archive/wrangler.toml
+#      npx wrangler secret put GOOGLE_DRIVE_CLIENT_SECRET --config workers/receipts-archive/wrangler.toml
+#      npx wrangler secret put GOOGLE_DRIVE_REFRESH_TOKEN --config workers/receipts-archive/wrangler.toml
+#   3. npx wrangler deploy --config workers/receipts-archive/wrangler.toml
+# It starts in dry-run mode (ARCHIVE_DRY_RUN = "1"): it only reads and logs. Flip to "0" after a
+# clean dry run. See docs/receipts-storage-migration.md, "90-day archive".
+name = "panamerica-receipts-archive"
+main = "index.ts"
+compatibility_date = "2024-12-01"
+# No public URL. The fetch handler answers 404 anyway.
+workers_dev = false
+
+[triggers]
+# 08:37 UTC every day (3:37 AM Eastern Standard), before the 09:17 usage check.
+crons = ["37 8 * * *"]
+
+[vars]
+ARCHIVE_DRY_RUN = "1"
+ARCHIVE_MAX_FILES = "8"
+
+# The private receipts bucket: read, then delete only after the Drive copy is verified and recorded.
+[[r2_buckets]]
+binding = "RECEIPTS"
+bucket_name = "panamerica-receipts"
+
+# The portal D1. The job touches only expense_files (location columns) and receipt_archive_runs.
+[[d1_databases]]
+binding = "DB"
+database_name = "panamerica-portal"
+database_id = "REPLACE_WITH_PANAMERICA_PORTAL_D1_ID"
