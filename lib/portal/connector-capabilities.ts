@@ -70,12 +70,12 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_get_expense_batch",
     access: "read",
-    summary: "Read a proposed batch: pending, approved, rejected, committed or expired, with its exact entries and hash.",
+    summary: "Read a proposed batch: pending, approved, rejected, committed or expired, with its exact entries, hash and each line's own decision (pending, approved or declined).",
   },
   {
     name: "panam_commit_expense_batch",
     access: "write",
-    summary: "Write an expense batch an admin approved in the portal, once. Refused without that approval.",
+    summary: "Write the lines an admin approved in the portal, once. Declined lines are never written; refused while any line is undecided.",
   },
   {
     name: "panam_list_income",

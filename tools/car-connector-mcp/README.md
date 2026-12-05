@@ -22,8 +22,8 @@ before writing.
 | `panam_get_statement(car_id, month?)` | `GET /cars/:id/statement` | read |
 | `panam_get_write_log(car_id?, limit?)` | `GET /write-log` | read |
 | `panam_propose_expense_batch(entries)` | `POST /expense-batches` (expense token only; writes nothing) | write |
-| `panam_get_expense_batch(batch_id)` | `GET /expense-batches/:id` | read |
-| `panam_commit_expense_batch(batch_id, summary_hash)` | `POST /expense-batches/:id/commit` (expense token only; refused until an admin approves the batch in the portal) | write |
+| `panam_get_expense_batch(batch_id)` | `GET /expense-batches/:id` (each entry has its own `decision`: pending, approved or declined; `statusLines` lists them) | read |
+| `panam_commit_expense_batch(batch_id, summary_hash)` | `POST /expense-batches/:id/commit` (expense token only; refused until an admin has decided every line in the portal; writes only the approved lines) | write |
 | `panam_get_car_manager(car_id)` | `GET /cars/:id/manager` | read |
 | `panam_list_car_managers()` | `GET /managers/assignments` | read |
 
@@ -34,7 +34,9 @@ An agent that must only *create* expenses (Helm) gets `PORTAL_TEAM_EXPENSE_TOKEN
 and every other write are refused by the portal. The agent calls `panam_propose_expense_batch`,
 shows the owner an approval card listing the exact entries (car, date, category, amount, note) plus
 the portal approval link (`/admin/expense-approvals/`), and calls `panam_commit_expense_batch` only
-after the batch reads `approved`. The portal enforces this: no card and no approval means no write.
+after the batch reads `approved` (an admin decided every line and approved at least one). Each line is
+approved or declined on its own and only approved lines are written. The portal enforces this: no
+card and no approval means no write.
 See docs/team-connector.md ("Expense token and approval").
 
 ### Car-to-manager lookup
