@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { portalRequest } from "@/components/portal/api";
-import { PortalField, PortalLogout, PortalNotice, portalInputClass } from "@/components/portal/ui";
+import { PortalField, PortalNotice, portalInputClass } from "@/components/portal/ui";
+import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { carAdminHref } from "@/lib/portal/car-path";
@@ -241,11 +242,8 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
           </p>
         ) : null}
       </div>
-      <div className="mt-6 flex flex-wrap items-center gap-4">
-        <Link href="/admin/managers/" className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white">
-          Back
-        </Link>
-        <PortalLogout onDone={() => setReloadToken((value) => value + 1)} />
+      <div className="mt-6">
+        <AdminNav current="managers" onLogout={() => setReloadToken((value) => value + 1)} />
       </div>
 
       {loadError ? <PortalNotice>{loadError}</PortalNotice> : null}

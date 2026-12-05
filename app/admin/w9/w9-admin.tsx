@@ -5,7 +5,8 @@ import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { W9Facts } from "@/components/portal/w9-section";
-import { PortalForbidden, PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
+import { PortalForbidden, PortalLogin, PortalNotice, PortalShell } from "@/components/portal/ui";
+import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import { maskTin, type W9AdminDetailJson, type W9AdminListRow } from "@/lib/portal/w9";
 import type { SessionJson } from "@/lib/portal/types";
@@ -113,7 +114,7 @@ export function W9Admin() {
           .
         </>
       }
-      actions={<PortalLogout onDone={() => setReloadToken((v) => v + 1)} />}
+      actions={<AdminNav current="w9" onLogout={() => setReloadToken((v) => v + 1)} />}
     >
       {gate.migrationPending ? <PortalNotice>W-9 storage is not set up yet (migration 0015 pending).</PortalNotice> : null}
       {message ? <PortalNotice>{message}</PortalNotice> : null}
