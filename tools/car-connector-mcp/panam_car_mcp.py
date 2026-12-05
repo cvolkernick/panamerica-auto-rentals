@@ -259,12 +259,34 @@ def propose_expense_batch(entries: list[dict], transport=None):
     return request("POST", "/expense-batches", body={"entries": body_entries}, transport=transport)
 
 
+def _status_lines(batch: dict) -> list[str]:
+    """One line per entry with its own decision: `1. <summary line> -> approved`. Pure formatting of the server's answer."""
+    lines = []
+    entries = batch.get("entries")
+    if not isinstance(entries, list):
+        return lines
+    for position, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            continue
+        base = entry.get("line") or f"{entry.get('position', position)}. {entry.get('car')} | {entry.get('entryDate')}"
+        lines.append(f"{base} -> {entry.get('decision', 'pending')}")
+    return lines
+
+
 def get_expense_batch(batch_id: int, transport=None):
-    return request("GET", f"/expense-batches/{_id('batch_id', batch_id)}", transport=transport)
+    """Read a batch. Each entry has its own decision (pending, approved or declined); `statusLines` shows them."""
+    result = request("GET", f"/expense-batches/{_id('batch_id', batch_id)}", transport=transport)
+    batch = result.get("batch") if isinstance(result, dict) else None
+    if isinstance(batch, dict) and "statusLines" not in batch:
+        batch["statusLines"] = _status_lines(batch)
+    return result
 
 
 def commit_expense_batch(batch_id: int, summary_hash: str, transport=None):
-    """Write an admin-approved batch. The server refuses unless an admin approved exactly this summary_hash."""
+    """Write an admin-approved batch: only the lines the admin approved, never a declined one.
+
+    The server refuses unless every line has a decision and an admin approved exactly this summary_hash.
+    """
     if not isinstance(summary_hash, str) or not _HASH.match(summary_hash):
         raise CarConnectorError("summary_hash must be the 64-character hash the proposal returned")
     return request("POST", f"/expense-batches/{_id('batch_id', batch_id)}/commit",
@@ -405,21 +427,26 @@ def build_server():
         entries: 1-20 objects with car_id, entry_date (YYYY-MM-DD), category, amount_cents, note (<=200
         chars, no emails, phone numbers or guest names). The result has the batch id, the exact summary
         lines (car, date, category, amount, note) and summary_hash. Show those exact lines to the owner
-        as an approval card, with the portal approval page. An admin must approve this batch in the
-        portal; asking in chat is not approval and the portal will not accept it. Then commit it.
+        as an approval card, with the portal approval page. An admin approves or declines EACH line in
+        the portal; asking in chat is not approval and the portal will not accept it. Then commit it.
         """
         return propose_expense_batch(entries)
 
     @mcp.tool()
     def panam_get_expense_batch(batch_id: int) -> dict:
-        """Status of a proposed batch: pending, approved, rejected, committed or expired, with its entries."""
+        """Status of a proposed batch (pending, approved, rejected, committed or expired) and of each line.
+
+        Every entry has its own decision: pending, approved or declined; statusLines lists them. The batch
+        stays pending until every line is decided. Commit once it reads approved: only approved lines are written.
+        """
         return get_expense_batch(batch_id)
 
     @mcp.tool()
     def panam_commit_expense_batch(batch_id: int, summary_hash: str) -> dict:
         """Write an approved batch, once. Refused unless an admin approved this exact summary_hash in the portal.
 
-        Writes only the stored entries. Do not call this before the owner approved the batch.
+        Writes ONLY the lines the admin approved (declined lines are never written) and is refused while any
+        line is still pending. Do not call this before the owner decided every line.
         """
         return commit_expense_batch(batch_id, summary_hash)
 

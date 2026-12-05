@@ -47,7 +47,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/cars/:id/statement` | read-only; the fee, carry-forward and payout due come from `statement.ts` |
 | GET, POST | `/expense-batches` | expense token only for POST: propose 1 to 20 expenses. Writes nothing. GET lists batches (any team token) |
 | GET | `/expense-batches/:id` | batch status, exact entries and `summaryHash` (any team token) |
-| POST | `/expense-batches/:id/commit` | expense token only: writes the stored entries of an admin-approved batch, once. Body `{summaryHash}` |
+| POST | `/expense-batches/:id/commit` | expense token only: writes only the lines an admin approved, once (refused while any line is undecided). Body `{summaryHash}` |
 | GET | `/write-log` | `?carId=&limit=` (max 200), newest first |
 | GET | `/cars/:id/manager` | read-only; today's manager (America/New_York) or `null`, plus `owner_type`; 404 for an unknown car |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
@@ -89,21 +89,40 @@ enforced by the portal API, not by prompt instructions.
    `summaryHash` (SHA-256 of the canonical entry list), `expiresAt` (24 hours) and `approvalPage`.
 2. **Card.** Helm shows Chris an approval card in its chat with exactly the `summary` lines and the link
    to `/admin/expense-approvals/`. The card is the human-readable request. It is not what the server
-   trusts (see limits).
-3. **Approve.** Chris signs in to the portal as an admin, opens `/admin/expense-approvals/`, checks the
-   listed entries and taps **Approve these entries**. That calls
-   `POST /api/portal/admin/team-expense-batches/:id/approve` with the `summaryHash` shown, through the
-   admin cookie session and CSRF check. The team tokens never reach admin routes (401), and a non-admin
-   gets 403. Approval is refused if the hash does not match (`hash_mismatch`), if the batch expired
-   (`410`), or if it is not pending. **Reject** (`.../reject`) closes it.
-4. **Commit.** `POST /expense-batches/:id/commit` with `{summaryHash}`. The server writes the entries
-   stored with the batch, never anything from the request body, in one D1 batch with one
-   `team_write_log` row per entry. Not approved: `403 approval_required`. Rejected: `409`. Expired:
-   `410`. Already committed, or a parallel commit that lost the race: `409 already_committed` and no
-   rows. Entries are checked again at commit time (car still exists, ledger start), and the stored
-   entries must still hash to the approved hash.
+   trusts (see limits). Chris decides each line on the portal page, so the card should say so
+   ("approve or decline each line there"); the lines are numbered the same on the card and the page.
+3. **Approve or decline each line.** Chris signs in to the portal as an admin and opens
+   `/admin/expense-approvals/`. Every line has its own **Approve** and **Decline** control, and
+   **Approve all** / **Decline all** decide every line still waiting. Each tap calls
+   `POST /api/portal/admin/team-expense-batches/:id/decisions` with
+   `{summaryHash, version, decisions: [{position, decision: "approved" | "declined"}]}` through the admin
+   cookie session and CSRF check. `version` is the batch version the page loaded (it goes up by one on every
+   decision). The team tokens never reach admin routes (401), and a non-admin gets 403.
+   - A decision is refused with `409 stale_version` if the batch changed since the page loaded,
+     `409 line_already_decided` if a line already has a decision (a decision is final),
+     `409 hash_mismatch` if the entries no longer match the `summaryHash`, `410` if the batch expired,
+     and `409 batch_<status>` if the batch is no longer pending. Nothing changes on a refusal.
+   - The batch stays `pending` while any line is `pending`. When the last line is decided the batch is
+     decided: `approved` if at least one line was approved, `rejected` if none were.
+   - The older whole-batch routes still exist as shortcuts over the lines still pending:
+     `.../approve` (needs `summaryHash`, optional `version`) and `.../reject` (optional `version`).
+4. **Commit.** `POST /expense-batches/:id/commit` with `{summaryHash}` (the same hash the proposal returned;
+   decisions never change it). The server writes **only the approved lines** stored with the batch, never
+   anything from the request body and never a declined line, in one D1 batch with one `team_write_log`
+   row per written line (`batchPosition` is the line number). Any line still pending, or the batch not approved:
+   `403 approval_required` (with `pendingLines`). All lines declined (rejected): `409 batch_rejected`.
+   Expired: `410`. Already committed, or a parallel commit that lost the race: `409 already_committed`
+   and no rows. Entries are checked again at commit time (car still exists, ledger start, approved lines
+   only), and the stored entries must still hash to the approved hash.
+5. **Read back.** `GET /expense-batches/:id` (and `panam_get_expense_batch`) returns `version`, per-line
+   `decision` (`pending`, `approved`, `declined`) and `decidedAt`, `pendingLines`, `approvedLines`,
+   `declinedLines`, `approvedTotal`, and after the commit each written line's `expenseId`. The connector adds
+   `statusLines` (`1. <line> -> approved`). Helm should tell Chris which lines were written and which were
+   declined.
 
-The tables are generalized so a later manager-submit flow (FE-25) can share them (`source = 'manager'`, optional `file_key`, `billing`, `decline_reason`, `resubmit_of`). This PR does not add manager routes, a payables table, or object storage. Admin and team list queries only return `source = 'agent'` rows.
+The tables are generalized so a later manager-submit flow (FE-25) can share them (`source = 'manager'`, optional `file_key`, `billing`, `decline_reason`, `resubmit_of`). There are no manager routes, payables table, or object storage here. Admin and team list queries only return `source = 'agent'` rows.
+
+Migration `0017_expense_entry_decisions.sql` adds `expense_request_entries.decision` (`pending` | `approved` | `declined`, default `pending`) and `decided_at`. It is additive: the only other statements are a one-time, idempotent backfill that marks the lines of a batch the 0016 code had already approved/committed as `approved` and of a rejected batch as `declined`. `expense_requests.summary_hash` never covered decisions, so a batch proposed before the migration keeps its hash and works unchanged: its lines default to `pending`, it is decidable per line, and it commits with no re-propose. Until 0017 is applied, the new code answers `409 migration_pending` on the batch routes.
 
 Audit: each expense carries `created_by` = the admin owner (like every connector write), and its
 `team_write_log` row has `action: expense.create`, the calling `X-Agent-Name`, and `after_json` with the
@@ -126,19 +145,22 @@ proposer, the approving admin (`decided_by`, `decided_at`) and `committed_at`.
   write without an admin approving a batch.
 - A compromised admin session can approve anything. That is the admin boundary the rest of the portal
   already relies on.
+- Per-line decisions are final, are stamped with the deciding admin session (`decided_by`, last decider) and
+  the time, and are guarded by the batch version, so two admin tabs cannot overwrite each other.
 - Proposals with an identical existing expense are flagged (`existingExpenseId`) on the approval page so
   a retry is not booked twice by mistake; the server does not block an intentional duplicate.
 
 ### Go-live (not done by the PR)
 
-1. Apply `migrations/0016_expense_requests.sql` to D1 `panamerica-portal` (a new table pair only; this PR only uses the agent source).
+1. Apply `migrations/0016_expense_requests.sql` to D1 `panamerica-portal` (a new table pair only; this PR only uses the agent source). Then `migrations/0017_expense_entry_decisions.sql` (per-line decisions): back up first, take a Time Travel bookmark, apply it by hand, then deploy `main` right after. If a batch was approved on the old page between the migration and the deploy, re-run the backfill statements at the end of 0017.
 2. `wrangler pages secret put PORTAL_TEAM_EXPENSE_TOKEN --project-name panamerica-site` with a new random
    value of 32+ characters, different from `PORTAL_TEAM_TOKEN` and `PORTAL_TEAM_READ_TOKEN`.
 3. Deploy the Pages project from `main` after the PR merges.
 4. Give Helm the expense token as its write credential (its read token can stay for reads) and update
    its connector to this repo's `tools/car-connector-mcp` (new tools `panam_propose_expense_batch`,
    `panam_get_expense_batch`, `panam_commit_expense_batch`). Helm's card must list `summary` verbatim
-   and link `/admin/expense-approvals/`; Helm commits only after the batch shows `approved`.
+   and link `/admin/expense-approvals/`; Helm commits only after the batch shows `approved` (every line
+   decided, at least one approved), and it reports the written and declined lines from the response.
 
 ## Admin docs page
 
