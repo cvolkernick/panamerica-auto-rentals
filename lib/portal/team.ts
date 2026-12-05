@@ -20,11 +20,14 @@
  * X-Agent-Name is self-asserted by the caller. It is a label for the write log only;
  * nothing is authorized on it. The token is the only credential.
  *
- * Two tokens:
+ * Three tokens:
  * - PORTAL_TEAM_TOKEN (full): everything above. Required; unset or short disables the API (404).
  * - PORTAL_TEAM_READ_TOKEN (read, optional): GET routes only. Any other method answers
  *   403 {"error":"read_only_token"} before touching D1 or the write log. Unset, empty or
  *   short never matches, so a blank Bearer can never pass as the read token.
+ * - PORTAL_TEAM_EXPENSE_TOKEN (expense, optional, its own secret): GET, plus POST to propose an
+ *   expense batch and commit an admin-approved one (team-expense-batches.ts). No direct expense
+ *   write, no edit, no delete, no income, no car edits: all 403 before D1.
  */
 import { carJson, getCarById, listAllCars, uniqueField, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
@@ -35,6 +38,9 @@ import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
 import { ledgerStartGuard } from "./ledger-start";
 import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-store";
 import { secretsEqual } from "./secrets";
+import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
+import { expenseGuard, noteLooksLikePii } from "./team-guard";
+export { noteLooksLikePii };
 import { carStatement } from "./statement-store";
 import {
   connectorCreated,
@@ -110,15 +116,6 @@ export function parseAgentName(raw: string | null): string | null {
   return text;
 }
 
-const EMAIL_LIKE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
-const PHONE_LIKE = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/;
-
-/** Notes are for receipts and vendors. Refuse anything that looks like a person's email or phone. */
-export function noteLooksLikePii(note: string | null | undefined): boolean {
-  if (!note) return false;
-  return EMAIL_LIKE.test(note) || PHONE_LIKE.test(note);
-}
-
 /** Car JSON for the connector: no owner name or email (ownerId only). Used for reads and the write log. */
 export function teamCarJson(row: CarRow) {
   const car = carJson(row);
@@ -151,11 +148,13 @@ export function resetTeamRateLimit(): void {
   rateWindows.clear();
 }
 
-export type TeamScope = "full" | "read";
+export type TeamScope = "full" | "read" | "expense";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
   full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read",
   read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read",
+  expense:
+    "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved",
 };
 
 /** Read-only token callers may use GET only. */
@@ -163,11 +162,31 @@ export function readTokenAllows(method: string): boolean {
   return method.toUpperCase() === "GET";
 }
 
-async function authorize(request: Request, env: PortalEnv): Promise<{ agent: string; scope: TeamScope } | Response> {
+/**
+ * The create-only expense token may GET anything the read token can, and POST only to propose a
+ * batch or commit an approved one. Every other write (PATCH, DELETE, income, car edits) is refused
+ * here, before any D1 read. A direct POST /cars/:id/expenses is refused with approval_required.
+ */
+export function expenseTokenDecision(method: string, rest: string): "allow" | "approval_required" | "scope" {
+  if (method.toUpperCase() === "GET") return "allow";
+  if (method.toUpperCase() === "POST" && expenseTokenMayPost(rest)) return "allow";
+  if (method.toUpperCase() === "POST" && /^\/cars\/[1-9]\d*\/expenses$/.test(rest)) return "approval_required";
+  return "scope";
+}
+
+async function authorize(
+  request: Request,
+  env: PortalEnv,
+  rest: string
+): Promise<{ agent: string; scope: TeamScope } | Response> {
   const expected = env.PORTAL_TEAM_TOKEN?.trim() ?? "";
   if (expected.length < MIN_TEAM_TOKEN_LENGTH) return notFound();
   const readExpected = env.PORTAL_TEAM_READ_TOKEN?.trim() ?? "";
   const readEnabled = readExpected.length >= MIN_TEAM_TOKEN_LENGTH;
+  // The expense token must be its own secret: if it equals the full or read token it never matches.
+  const expenseExpected = env.PORTAL_TEAM_EXPENSE_TOKEN?.trim() ?? "";
+  const expenseEnabled =
+    expenseExpected.length >= MIN_TEAM_TOKEN_LENGTH && expenseExpected !== expected && expenseExpected !== readExpected;
   const window = rateWindow(clientIp(request), Date.now());
   if (window.failures >= TEAM_RATE_LIMIT.maxAuthFailures) return rateLimited();
   window.requests += 1;
@@ -177,11 +196,13 @@ async function authorize(request: Request, env: PortalEnv): Promise<{ agent: str
   let scope: TeamScope | null = null;
   if (match) {
     // Always run both compares so timing does not reveal which token (if any) matched.
-    const [isFull, isRead] = await Promise.all([
+    const [isFull, isRead, isExpense] = await Promise.all([
       secretsEqual(match[1], expected),
       secretsEqual(match[1], readEnabled ? readExpected : expected),
+      secretsEqual(match[1], expenseEnabled ? expenseExpected : expected),
     ]);
     if (isFull) scope = "full";
+    else if (expenseEnabled && isExpense) scope = "expense";
     else if (readEnabled && isRead) scope = "read";
   }
   if (!scope) {
@@ -190,6 +211,30 @@ async function authorize(request: Request, env: PortalEnv): Promise<{ agent: str
   }
   if (scope === "read" && !readTokenAllows(request.method)) {
     return json({ error: "read_only_token", reason: "This token is read-only. Only GET is allowed." }, 403);
+  }
+  if (scope === "expense") {
+    const decision = expenseTokenDecision(request.method, rest);
+    if (decision === "approval_required") {
+      return json(
+        {
+          error: "forbidden",
+          reason: "approval_required",
+          detail:
+            "The expense token cannot write an expense directly. Propose a batch (POST /expense-batches); an admin approves it in the portal; then commit it.",
+        },
+        403
+      );
+    }
+    if (decision === "scope") {
+      return json(
+        {
+          error: "forbidden",
+          reason: "expense_token_scope",
+          detail: "The expense token can read, propose expense batches, and commit approved ones. Nothing else.",
+        },
+        403
+      );
+    }
   }
   const agent = parseAgentName(request.headers.get(AGENT_HEADER));
   if (!agent) {
@@ -310,22 +355,6 @@ function incomeWriteFromRow(row: IncomeRow): IncomeWrite {
   };
 }
 
-function expenseGuard(value: Partial<ExpenseWrite>): FieldErrors | null {
-  if (value.amountCents !== undefined && value.amountCents > MAX_ENTRY_CENTS) {
-    return { amountCents: `At most ${MAX_ENTRY_CENTS} cents per entry.` };
-  }
-  if (value.category === "commission") {
-    return {
-      category:
-        "The management fee is figured by the statement from trip income. The connector does not book commission expenses.",
-    };
-  }
-  if (noteLooksLikePii(value.note)) {
-    return { note: "Leave out emails and phone numbers. Notes are for the vendor and what the expense was." };
-  }
-  return null;
-}
-
 function commissionLocked(): Response {
   return json(
     {
@@ -360,11 +389,13 @@ function constraintResponse(error: unknown): Response | null {
 }
 
 export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1, path: string): Promise<Response> {
-  const auth = await authorize(request, env);
+  const rest = path.slice(TEAM_PREFIX.length) || "/";
+  const auth = await authorize(request, env, rest);
   if (auth instanceof Response) return auth;
   const agent = auth.agent;
   const method = request.method.toUpperCase();
-  const rest = path.slice(TEAM_PREFIX.length) || "/";
+
+  if (isBatchPath(rest)) return handleTeamBatches(request, db, rest, auth.scope, agent);
 
   if (rest === "/whoami") {
     if (method !== "GET") return methodNotAllowed("GET");

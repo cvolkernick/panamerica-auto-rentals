@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-11-25",
-  version: "FE-4 + manager lookup + read-only token",
+  updated: "2026-12-05",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -60,6 +60,22 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     name: "panam_delete_expense",
     access: "write",
     summary: "Delete an expense the connector itself created. Admin-entered rows are refused.",
+  },
+  {
+    name: "panam_propose_expense_batch",
+    access: "write",
+    summary:
+      "Propose 1 to 20 expenses for approval (car, date, category, amount, note). Saves a pending batch only; no expense is written.",
+  },
+  {
+    name: "panam_get_expense_batch",
+    access: "read",
+    summary: "Read a proposed batch: pending, approved, rejected, committed or expired, with its exact entries and hash.",
+  },
+  {
+    name: "panam_commit_expense_batch",
+    access: "write",
+    summary: "Write an expense batch an admin approved in the portal, once. Refused without that approval.",
   },
   {
     name: "panam_list_income",
@@ -128,6 +144,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Each car is self-contained. Nothing moves between cars.",
   "Access needs the team service token. Requests are rate limited.",
   "A read-only team token can use the read tools only. Write tools answer with a read-only error and nothing is saved or logged.",
+  "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
 ];
 
 /** JSON body for GET /api/portal/admin/connector-capabilities (admin session only). */
