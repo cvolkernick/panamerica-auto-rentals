@@ -242,6 +242,32 @@ def test_get_expense_batch_is_a_get():
     assert seen[0].method == "GET" and seen[0].url.path == "/api/portal/team/expense-batches/3"
 
 
+def test_get_expense_batch_shows_each_line_status():
+    batch = {"id": 3, "status": "pending", "entries": [
+        {"position": 1, "line": "1. Corolla | 2026-11-30 | insurance | $174.82 | Roamly", "decision": "approved"},
+        {"position": 2, "line": "2. Soul | 2026-11-30 | insurance | $74.74 | Roamly", "decision": "declined"},
+        {"position": 3, "line": "3. Model 3 | 2026-11-30 | insurance | $165.72 | Roamly", "decision": "pending"},
+    ]}
+    result = pm.get_expense_batch(3, transport=_transport(200, {"batch": batch}))
+    assert result["batch"]["statusLines"] == [
+        "1. Corolla | 2026-11-30 | insurance | $174.82 | Roamly -> approved",
+        "2. Soul | 2026-11-30 | insurance | $74.74 | Roamly -> declined",
+        "3. Model 3 | 2026-11-30 | insurance | $165.72 | Roamly -> pending",
+    ]
+    # An old-style answer without decisions still reads as pending, and a body without entries is left alone.
+    old = pm.get_expense_batch(3, transport=_transport(200, {"batch": {"entries": [{"line": "1. x"}]}}))
+    assert old["batch"]["statusLines"] == ["1. x -> pending"]
+    empty = pm.get_expense_batch(3, transport=_transport(200, {"batch": {"id": 3}}))
+    assert empty["batch"]["statusLines"] == []
+
+
+def test_commit_with_lines_still_pending_is_refused_cleanly():
+    body = {"error": "forbidden", "reason": "approval_required", "pendingLines": 2}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.commit_expense_batch(3, HASH, transport=_transport(403, body))
+    assert "Nothing was saved" in str(ei.value)
+
+
 def test_commit_without_approval_is_a_clean_error():
     body = {"error": "forbidden", "reason": "approval_required"}
     with pytest.raises(pm.CarConnectorError) as ei:
