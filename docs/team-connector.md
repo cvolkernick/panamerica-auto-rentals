@@ -12,6 +12,9 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
   constant time on every request. The full token is unchanged, and the API still needs
   `PORTAL_TEAM_TOKEN` set to be enabled at all. `/whoami` reports `tokenScope`
   (`full` or `read`) and the matching `scope` list.
+- Expense token (optional, **create-only**): `Authorization: Bearer <PORTAL_TEAM_EXPENSE_TOKEN>`
+  (its own Pages secret, 32+ chars, never equal to another team token). See "Expense token and
+  approval" below. `/whoami` reports `tokenScope: "expense"`.
 - `X-Agent-Name` is self-asserted: a label for the write log, never an authorization input.
 - **`X-Agent-Name` is required on every request, GETs included.** Missing, empty, over 80
   chars or containing control characters → `400 {"error":"agent_name_required"}`. This check runs after
@@ -42,6 +45,9 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET, POST | `/cars/:id/income` | POST adds manual income (platform `manual`): startDate, endDate, payoutCents (platform net payout), optional grossCents, platformFeesCents, taxCents |
 | GET, PATCH, DELETE | `/cars/:id/income/:tid` | manual rows only; DELETE only for connector-created rows |
 | GET | `/cars/:id/statement` | read-only; the fee, carry-forward and payout due come from `statement.ts` |
+| GET, POST | `/expense-batches` | expense token only for POST: propose 1 to 20 expenses. Writes nothing. GET lists batches (any team token) |
+| GET | `/expense-batches/:id` | batch status, exact entries and `summaryHash` (any team token) |
+| POST | `/expense-batches/:id/commit` | expense token only: writes the stored entries of an admin-approved batch, once. Body `{summaryHash}` |
 | GET | `/write-log` | `?carId=&limit=` (max 200), newest first |
 | GET | `/cars/:id/manager` | read-only; today's manager (America/New_York) or `null`, plus `owner_type`; 404 for an unknown car |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
@@ -49,6 +55,90 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
 
 There are no payout, period-close, owner, import, or car create/delete routes.
+
+## Expense token and approval
+
+Helm (fleet ops) needs to book expenses it has already shown Chris, without being able to edit or
+delete anything and without being able to decide for itself that Chris approved. That is the
+create-only expense token plus a server-enforced approval step.
+
+**Requirement (Chris, 2026-12-05): before Helm writes anything through the MCP or the API, Helm's chat
+with Chris shows an approval card that lists the exact entries (car, date, category, amount, note).
+The write happens only after Chris approves. No card and no approval means no write.** This is
+enforced by the portal API, not by prompt instructions.
+
+### What the expense token can do
+
+- Every `GET` the read token can do.
+- `POST /expense-batches` (propose) and `POST /expense-batches/:id/commit` (commit an approved batch).
+- Nothing else. `PATCH`, `DELETE`, income writes and car edits answer
+  `403 {"error":"forbidden","reason":"expense_token_scope"}` before any D1 read or log row. A direct
+  `POST /cars/:id/expenses` answers `403 ... "reason":"approval_required"` and writes nothing.
+- The full token cannot propose or commit (`expense_token_only`); it keeps its direct write route.
+- The read token is unchanged: every non-GET is still `403 read_only_token`.
+
+### The flow
+
+1. **Propose.** `POST /expense-batches` with `{"entries":[{carId, entryDate, category, amountCents, note}]}`
+   (1 to 20 entries, unknown keys refused). Each entry goes through the same validation as an admin
+   expense: category from the list (no `commission`), amount a positive whole number of cents up to the
+   per-entry cap, note 200 characters or fewer with no email or phone number, the car exists, and the
+   date is on or after the car's ledger start. The batch is stored `pending` (migration 0016,
+   `expense_requests` and `expense_request_entries`, `source = 'agent'`, `billing = 'owner'`) and **nothing is written to `expenses`**.
+   The response has the batch `id`, `summary` (one line per entry: car, date, category, amount, note),
+   `summaryHash` (SHA-256 of the canonical entry list), `expiresAt` (24 hours) and `approvalPage`.
+2. **Card.** Helm shows Chris an approval card in its chat with exactly the `summary` lines and the link
+   to `/admin/expense-approvals/`. The card is the human-readable request. It is not what the server
+   trusts (see limits).
+3. **Approve.** Chris signs in to the portal as an admin, opens `/admin/expense-approvals/`, checks the
+   listed entries and taps **Approve these entries**. That calls
+   `POST /api/portal/admin/team-expense-batches/:id/approve` with the `summaryHash` shown, through the
+   admin cookie session and CSRF check. The team tokens never reach admin routes (401), and a non-admin
+   gets 403. Approval is refused if the hash does not match (`hash_mismatch`), if the batch expired
+   (`410`), or if it is not pending. **Reject** (`.../reject`) closes it.
+4. **Commit.** `POST /expense-batches/:id/commit` with `{summaryHash}`. The server writes the entries
+   stored with the batch, never anything from the request body, in one D1 batch with one
+   `team_write_log` row per entry. Not approved: `403 approval_required`. Rejected: `409`. Expired:
+   `410`. Already committed, or a parallel commit that lost the race: `409 already_committed` and no
+   rows. Entries are checked again at commit time (car still exists, ledger start), and the stored
+   entries must still hash to the approved hash.
+
+The tables are generalized so a later manager-submit flow (FE-25) can share them (`source = 'manager'`, optional `file_key`, `billing`, `decline_reason`, `resubmit_of`). This PR does not add manager routes, a payables table, or object storage. Admin and team list queries only return `source = 'agent'` rows.
+
+Audit: each expense carries `created_by` = the admin owner (like every connector write), and its
+`team_write_log` row has `action: expense.create`, the calling `X-Agent-Name`, and `after_json` with the
+entry plus `source: "helm-team-token"`, `batchId` and `batchPosition`. The batch row records the
+proposer, the approving admin (`decided_by`, `decided_at`) and `committed_at`.
+
+### What proves Chris approved, and the honest limits
+
+- **Strongest, and what this does:** the approval is an action in a portal admin session (password
+  login, cookie, CSRF). The expense token cannot reach it, and the server will not write without it.
+  So Helm cannot approve its own batch, skip the card, or change the entries after approval (the hash
+  binds approval and commit to the exact list).
+- A tap on a card inside Helm's chat **cannot** be verified by the portal: it is a message in a chat the
+  portal never sees, and anything Helm can read, Helm can claim. So the card alone is not an approval.
+  **Chris's tap has to happen on the portal approval page (one link in the card).** If the UX must be
+  chat-only, the only options are weaker: a connector-side gate (the MCP refuses to commit without an
+  id from a separate tool step), which a modified or different client simply skips.
+- The expense token is a bearer secret. Whoever holds it can propose batches (never write one). A
+  stolen token can spam proposals; expiry, the 20-entry cap and the pending list limit that. It cannot
+  write without an admin approving a batch.
+- A compromised admin session can approve anything. That is the admin boundary the rest of the portal
+  already relies on.
+- Proposals with an identical existing expense are flagged (`existingExpenseId`) on the approval page so
+  a retry is not booked twice by mistake; the server does not block an intentional duplicate.
+
+### Go-live (not done by the PR)
+
+1. Apply `migrations/0016_expense_requests.sql` to D1 `panamerica-portal` (a new table pair only; this PR only uses the agent source).
+2. `wrangler pages secret put PORTAL_TEAM_EXPENSE_TOKEN --project-name panamerica-site` with a new random
+   value of 32+ characters, different from `PORTAL_TEAM_TOKEN` and `PORTAL_TEAM_READ_TOKEN`.
+3. Deploy the Pages project from `main` after the PR merges.
+4. Give Helm the expense token as its write credential (its read token can stay for reads) and update
+   its connector to this repo's `tools/car-connector-mcp` (new tools `panam_propose_expense_batch`,
+   `panam_get_expense_batch`, `panam_commit_expense_batch`). Helm's card must list `summary` verbatim
+   and link `/admin/expense-approvals/`; Helm commits only after the batch shows `approved`.
 
 ## Admin docs page
 

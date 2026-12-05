@@ -42,6 +42,7 @@ import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-p
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { handleTeam, isTeamPath } from "./team";
+import { routeAdminBatches } from "./team-expense-batches";
 import { routeAdminW9, routeSelfW9, W9_SELF_PATH } from "./w9-routes";
 import { carDeleteConflict } from "./money-store";
 import {
@@ -352,6 +353,9 @@ async function routeAdmin(
 
   const w9 = await routeAdminW9(env, db, path, method);
   if (w9) return w9;
+
+  const batches = await routeAdminBatches(request, db, path, method, actorId);
+  if (batches) return batches;
 
   const money = await routeAdminMoney(request, db, path, method, actorId);
   if (money) return money;

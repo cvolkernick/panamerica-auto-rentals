@@ -19,6 +19,13 @@ export type PortalEnv = {
    */
   PORTAL_TEAM_READ_TOKEN?: string;
   /**
+   * Optional create-only expense token (Bearer), a separate secret from the other two. It can read
+   * (GET), propose expense batches, and commit a batch an admin approved in the portal. It cannot
+   * write an expense directly and cannot edit or delete anything. Unset, short, or equal to another
+   * team token never matches. The team API stays disabled unless PORTAL_TEAM_TOKEN is set.
+   */
+  PORTAL_TEAM_EXPENSE_TOKEN?: string;
+  /**
    * W-9 encryption key (docs/w9.md): 32 random bytes, base64 or base64url, set as an encrypted
    * Pages secret. Separate from PORTAL_PEPPER. Unset or malformed means W-9s cannot be saved or
    * read; nothing falls back to plaintext.

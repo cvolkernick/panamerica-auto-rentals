@@ -741,6 +741,10 @@ export function AdminPortal() {
         <Link href="/admin/connector/" className="hover:text-white/70 hover:underline">
           Team connector (MCP): what it can and can&apos;t do
         </Link>
+        {" · "}
+        <Link href="/admin/expense-approvals/" className="hover:text-white/70 hover:underline">
+          Expense approvals
+        </Link>
       </p>
     </PortalShell>
   );
