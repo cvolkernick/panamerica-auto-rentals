@@ -1,7 +1,8 @@
 /**
  * Receipt and invoice files for expenses (FE-25). Reference only: the bytes are never read for
  * content, only sniffed for their type. Stored in a private R2 bucket (binding RECEIPTS) under a
- * random key. Metadata lives in D1 (expense_files, migration 0018).
+ * random key, through a storage adapter that can later be Google Drive (FE-46). Metadata lives in
+ * D1 (expense_files, migration 0018).
  *
  * Fail closed: with no RECEIPTS binding, or before 0018 is applied, uploads and downloads answer
  * 503 receipts_unavailable. Everything else on the expense routes keeps working.
@@ -10,12 +11,21 @@ import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
 import { json, validationError } from "./http";
 
-/** The small slice of Cloudflare's R2Bucket the portal uses. Tests pass an in-memory fake. */
+/**
+ * The storage adapter every receipt read and write goes through. It is the small slice of
+ * Cloudflare's R2Bucket the portal uses, so the R2 binding is the R2 adapter as is, and tests pass an
+ * in-memory fake. Other backends (Google Drive, or both at once while moving) implement the same
+ * three methods. See "Storage backends" below and docs/receipts-storage-migration.md.
+ *
+ * Keys are backend-neutral: `receipts/<uuid>`. They are never a bucket path, a Drive file ID or a
+ * file name, so the same key finds the same file on any backend.
+ */
 export interface ReceiptBucket {
   put(key: string, value: ArrayBuffer | Uint8Array, options?: unknown): Promise<unknown>;
   get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null>;
   delete(key: string): Promise<void>;
 }
+export type ReceiptStorage = ReceiptBucket;
 
 export const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;
 /** Multipart framing and the JSON part add a little to the file itself. */
@@ -65,9 +75,127 @@ export function cleanReceiptName(raw: string | undefined, type: ReceiptType): st
   return name;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Storage backends (FE-46). RECEIPTS_BACKEND picks one; unset means r2, exactly as before.
+//   r2    the RECEIPTS binding only (default; the object returned is the binding itself)
+//   drive Google Drive only (STUB: not implemented yet, so it fails closed with 503)
+//   dual  writes go to R2 and Drive; reads come from RECEIPTS_READ_FROM (r2 by default)
+// An unknown value, or a backend that is not ready, answers 503 receipts_unavailable. It never
+// quietly falls back to another backend. Moving backends is a config change plus the copy script
+// (scripts/receipts-copy-to-drive.ts); no schema change. See docs/receipts-storage-migration.md.
+// ---------------------------------------------------------------------------------------------
+
+export const RECEIPT_BACKENDS = ["r2", "drive", "dual"] as const;
+export type ReceiptBackend = (typeof RECEIPT_BACKENDS)[number];
+export type ReceiptReadFrom = "r2" | "drive";
+
+/** null means the setting is not a known value. Unset or blank is "r2". */
+export function receiptBackendSetting(env: PortalEnv): ReceiptBackend | null {
+  const raw = (env.RECEIPTS_BACKEND ?? "").trim().toLowerCase();
+  if (raw === "") return "r2";
+  return (RECEIPT_BACKENDS as readonly string[]).includes(raw) ? (raw as ReceiptBackend) : null;
+}
+
+export function receiptReadFromSetting(env: PortalEnv): ReceiptReadFrom | null {
+  const raw = (env.RECEIPTS_READ_FROM ?? "").trim().toLowerCase();
+  if (raw === "") return "r2";
+  return raw === "r2" || raw === "drive" ? raw : null;
+}
+
+export class ReceiptBackendNotImplementedError extends Error {
+  constructor(backend: string) {
+    super(`The ${backend} receipts backend is not implemented yet`);
+    this.name = "ReceiptBackendNotImplementedError";
+  }
+}
+
+/**
+ * Google Drive adapter (Panamerica account). STUB: every method throws. The real one maps the
+ * neutral key to a Drive file by name inside one folder (the Drive file is named exactly the key),
+ * so expense_files needs no new column. Config it will read: GOOGLE_DRIVE_CLIENT_ID,
+ * GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN, GOOGLE_DRIVE_RECEIPTS_FOLDER_ID.
+ */
+export class DriveReceiptStorage implements ReceiptBucket {
+  async put(): Promise<unknown> {
+    throw new ReceiptBackendNotImplementedError("drive");
+  }
+  async get(): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null> {
+    throw new ReceiptBackendNotImplementedError("drive");
+  }
+  async delete(): Promise<void> {
+    throw new ReceiptBackendNotImplementedError("drive");
+  }
+}
+
+/** The Drive adapter for this env, or null while it is only a stub. Flip this when it is real. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars -- the real adapter will read its config from env
+export function createDriveStorage(env: PortalEnv): ReceiptBucket | null {
+  return null;
+}
+
+/**
+ * Both backends in step while moving. Writes need both to succeed (if Drive fails, the R2 write is
+ * undone and the upload fails), so a successful upload is always on both. Reads try `readFrom`
+ * first and fall back to the other, so a gap in either copy never shows as a missing receipt.
+ */
+export class DualReceiptStorage implements ReceiptBucket {
+  constructor(
+    private readonly r2: ReceiptBucket,
+    private readonly drive: ReceiptBucket,
+    private readonly readFrom: ReceiptReadFrom = "r2"
+  ) {}
+
+  async put(key: string, value: ArrayBuffer | Uint8Array, options?: unknown): Promise<unknown> {
+    await this.r2.put(key, value, options);
+    try {
+      await this.drive.put(key, value, options);
+    } catch (error) {
+      await this.r2.delete(key).catch(() => undefined);
+      throw error;
+    }
+    return undefined;
+  }
+
+  async get(key: string): Promise<{ arrayBuffer(): Promise<ArrayBuffer> } | null> {
+    const [first, second] = this.readFrom === "drive" ? [this.drive, this.r2] : [this.r2, this.drive];
+    let firstError: unknown = null;
+    try {
+      const found = await first.get(key);
+      if (found) return found;
+    } catch (error) {
+      firstError = error;
+    }
+    try {
+      return await second.get(key);
+    } catch (error) {
+      throw firstError ?? error;
+    }
+  }
+
+  async delete(key: string): Promise<void> {
+    const results = await Promise.allSettled([this.r2.delete(key), this.drive.delete(key)]);
+    const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (failed) throw failed.reason;
+  }
+}
+
+/** Picks the adapter for RECEIPTS_BACKEND. `overrides.drive` lets tests supply a fake Drive. */
+export function selectReceiptStorage(env: PortalEnv, overrides: { drive?: ReceiptBucket | null } = {}): ReceiptBucket | null {
+  const backend = receiptBackendSetting(env);
+  if (!backend) return null;
+  const bound = env.RECEIPTS;
+  const r2 = bound && typeof bound.put === "function" ? bound : null;
+  if (backend === "r2") return r2;
+  const drive = overrides.drive !== undefined ? overrides.drive : createDriveStorage(env);
+  if (backend === "drive") return drive;
+  const readFrom = receiptReadFromSetting(env);
+  if (!readFrom || !r2 || !drive) return null;
+  return new DualReceiptStorage(r2, drive, readFrom);
+}
+
+/** The adapter every receipt route uses. Same name and meaning as before; now backend-aware. */
 export function receiptBucket(env: PortalEnv): ReceiptBucket | null {
-  const bucket = env.RECEIPTS;
-  return bucket && typeof bucket.put === "function" ? bucket : null;
+  return selectReceiptStorage(env);
 }
 
 export function receiptsUnavailable(reason: "not_configured" | "migration_pending"): Response {
@@ -122,28 +250,29 @@ export async function readReceiptPart(value: FormDataEntryValue | null): Promise
   return { bytes, type, name: cleanReceiptName(value.name, type), sha256: await sha256Hex(bytes) };
 }
 
-export type StoredReceipt = { fileId: number; r2Key: string };
+/** `objectKey` is backend-neutral (see ReceiptBucket). It lives in the legacy-named column expense_files.r2_key. */
+export type StoredReceipt = { fileId: number; objectKey: string };
 
-/** R2 first, then the metadata row. If the row fails, the object is removed again. */
+/** The storage first, then the metadata row. If the row fails, the object is removed again. */
 export async function storeReceipt(
   db: PortalD1,
   bucket: ReceiptBucket,
   upload: ReceiptUpload,
   actorId: number
 ): Promise<StoredReceipt> {
-  const r2Key = `receipts/${crypto.randomUUID()}`;
-  await bucket.put(r2Key, upload.bytes, { httpMetadata: { contentType: upload.type } });
+  const objectKey = `receipts/${crypto.randomUUID()}`;
+  await bucket.put(objectKey, upload.bytes, { httpMetadata: { contentType: upload.type } });
   try {
     const result = await db
       .prepare(
         `INSERT INTO expense_files (r2_key, name, content_type, size_bytes, sha256, uploaded_by)
          VALUES (?, ?, ?, ?, ?, ?)`
       )
-      .bind(r2Key, upload.name, upload.type, upload.bytes.byteLength, upload.sha256, actorId)
+      .bind(objectKey, upload.name, upload.type, upload.bytes.byteLength, upload.sha256, actorId)
       .run();
-    return { fileId: Number(result.meta.last_row_id), r2Key };
+    return { fileId: Number(result.meta.last_row_id), objectKey };
   } catch (error) {
-    await bucket.delete(r2Key).catch(() => undefined);
+    await bucket.delete(objectKey).catch(() => undefined);
     throw error;
   }
 }
@@ -151,7 +280,7 @@ export async function storeReceipt(
 /** Undo a stored receipt after a later D1 step failed. Best effort, never throws. */
 export async function discardReceipt(db: PortalD1, bucket: ReceiptBucket, stored: StoredReceipt): Promise<void> {
   await db.prepare(`DELETE FROM expense_files WHERE id = ?`).bind(stored.fileId).run().catch(() => undefined);
-  await bucket.delete(stored.r2Key).catch(() => undefined);
+  await bucket.delete(stored.objectKey).catch(() => undefined);
 }
 
 export async function getReceiptFile(db: PortalD1, fileId: number): Promise<ReceiptFileRow | null> {

@@ -37,4 +37,11 @@ export type PortalEnv = {
    * means uploads and downloads answer 503 receipts_unavailable; expenses without a file still work.
    */
   RECEIPTS?: ReceiptBucket;
+  /**
+   * Which storage holds receipt bytes (FE-46): r2 (default when unset), drive, or dual. Anything
+   * else answers 503 receipts_unavailable. See docs/receipts-storage-migration.md.
+   */
+  RECEIPTS_BACKEND?: string;
+  /** With RECEIPTS_BACKEND=dual: which copy is read first, r2 (default) or drive. */
+  RECEIPTS_READ_FROM?: string;
 };

@@ -42,6 +42,7 @@ import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-p
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { receiptDownload } from "./receipts";
+import { readUsageRecord, storageStatusJson } from "./receipts-usage";
 import { handleTeam, isTeamPath } from "./team";
 import { routeAdminBatches } from "./team-expense-batches";
 import { routeAdminW9, routeSelfW9, W9_SELF_PATH } from "./w9-routes";
@@ -356,6 +357,15 @@ async function routeAdmin(
   if (path === "/api/portal/admin/connector-capabilities") {
     if (method !== "GET") return methodNotAllowed("GET");
     return json(connectorCapabilitiesJson());
+  }
+
+  // Receipt storage level for the admin-only banner (FE-46). Written daily by the usage Worker.
+  // null when the bucket is not bound or the check has not run yet; the page then shows nothing.
+  if (path === "/api/portal/admin/receipts-storage") {
+    if (method !== "GET") return methodNotAllowed("GET");
+    const bound = env.RECEIPTS;
+    const record = bound && typeof bound.get === "function" ? await readUsageRecord(bound) : null;
+    return json({ storage: storageStatusJson(record) });
   }
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);

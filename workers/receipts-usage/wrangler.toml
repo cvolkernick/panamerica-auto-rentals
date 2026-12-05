@@ -1,0 +1,16 @@
+# Daily receipt storage usage check (FE-46). Deploy by hand, once, from the repo root:
+#   npx wrangler deploy --config workers/receipts-usage/wrangler.toml
+# Then (optional, to notify Grok) set the secrets; see docs/receipts-storage-migration.md:
+#   npx wrangler secret put GROK_ALERT_WEBHOOK --config workers/receipts-usage/wrangler.toml
+name = "panamerica-receipts-usage"
+main = "index.ts"
+compatibility_date = "2024-12-01"
+workers_dev = false
+
+[triggers]
+# 09:17 UTC every day (4:17 AM Eastern Standard, 5:17 AM daylight time).
+crons = ["17 9 * * *"]
+
+[[r2_buckets]]
+binding = "RECEIPTS"
+bucket_name = "panamerica-receipts"

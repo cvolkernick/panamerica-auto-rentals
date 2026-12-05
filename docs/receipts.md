@@ -47,6 +47,14 @@ any of these routes, and connector expense output carries no receipt data.
   "no receipts", so deploying before the migration is safe.
 - The app never deletes objects (audit trail). Unlinking or replacing leaves the old object in the bucket.
 
+## Moving to Google Drive later (FE-46)
+
+Reads and writes go through a storage adapter chosen by `RECEIPTS_BACKEND` (unset = `r2`, exactly the
+behavior above). The plan to move to Google Drive before R2's 10 GB-month free tier is passed, the 7 GB
+and 8 GB triggers, the cutover and rollback, the copy script and the daily usage check are in
+[receipts-storage-migration.md](./receipts-storage-migration.md). `expense_files.r2_key` holds the
+backend-neutral key (`receipts/<uuid>`), so the move needs no schema change.
+
 ## One-time setup (operator, not part of this change)
 
 See the PR description. In short: create a private R2 bucket (no public access, no r2.dev domain),
