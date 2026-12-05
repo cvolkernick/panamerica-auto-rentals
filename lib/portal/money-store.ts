@@ -3,6 +3,7 @@ import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart } from "./ledger-start";
+import { isMissingSchema, receiptJson } from "./receipts";
 
 export type ImportStatus = "preview" | "committed" | "discarded";
 export type MatchStatus = "matched" | "unmatched" | "ambiguous" | "invalid";
@@ -64,6 +65,11 @@ export type ExpenseRow = {
   created_at: string;
   updated_at: string;
   created_by: number;
+  /** Receipt link, from expenses.file_id joined to expense_files. Null or absent: no receipt. */
+  file_id?: number | null;
+  file_name?: string | null;
+  file_type?: string | null;
+  file_size?: number | null;
 };
 
 export type ReportTripRow = {
@@ -555,16 +561,42 @@ export async function insertExpense(
   db: PortalD1,
   carId: number,
   expense: ExpenseWrite,
-  actorId: number
+  actorId: number,
+  fileId?: number
 ): Promise<number> {
-  const result = await db
-    .prepare(
-      `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by)
-       VALUES (?, ?, ?, ?, ?, ?)`
-    )
-    .bind(carId, expense.entryDate, expense.category, expense.amountCents, expense.note, actorId)
-    .run();
+  const result =
+    fileId === undefined
+      ? await db
+          .prepare(
+            `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by)
+             VALUES (?, ?, ?, ?, ?, ?)`
+          )
+          .bind(carId, expense.entryDate, expense.category, expense.amountCents, expense.note, actorId)
+          .run()
+      : await db
+          .prepare(
+            `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by, file_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(carId, expense.entryDate, expense.category, expense.amountCents, expense.note, actorId, fileId)
+          .run();
   return Number(result.meta.last_row_id);
+}
+
+/** Point an expense at a stored file, or clear it (null). The file row and object stay on record. */
+export async function setExpenseFile(
+  db: PortalD1,
+  carId: number,
+  expenseId: number,
+  fileId: number | null
+): Promise<void> {
+  await db
+    .prepare(
+      `UPDATE expenses SET file_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+       WHERE id = ? AND car_id = ?`
+    )
+    .bind(fileId, expenseId, carId)
+    .run();
 }
 
 export async function updateExpense(
@@ -588,18 +620,42 @@ export async function deleteExpense(db: PortalD1, carId: number, expenseId: numb
   await db.prepare(`DELETE FROM expenses WHERE id = ? AND car_id = ?`).bind(expenseId, carId).run();
 }
 
+const EXPENSE_COLUMNS = "id, car_id, entry_date, category, amount_cents, note, created_at, updated_at, created_by";
+const EXPENSE_FILE_COLUMNS = `e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note, e.created_at, e.updated_at, e.created_by,
+       e.file_id, f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size`;
+
+/**
+ * Runs the expense SELECT with the receipt join. Before migration 0018 is applied the join cannot
+ * run, so it falls back to the plain columns and every expense reads as having no receipt.
+ */
+async function selectExpenses(
+  db: PortalD1,
+  tail: string,
+  binds: unknown[]
+): Promise<ExpenseRow[]> {
+  try {
+    const result = await db
+      .prepare(`SELECT ${EXPENSE_FILE_COLUMNS} FROM expenses e LEFT JOIN expense_files f ON f.id = e.file_id ${tail}`)
+      .bind(...binds)
+      .all<ExpenseRow>();
+    return result.results;
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+    const result = await db
+      .prepare(`SELECT ${EXPENSE_COLUMNS} FROM expenses e ${tail}`)
+      .bind(...binds)
+      .all<ExpenseRow>();
+    return result.results;
+  }
+}
+
 export async function getExpense(
   db: PortalD1,
   carId: number,
   expenseId: number
 ): Promise<ExpenseRow | null> {
-  return db
-    .prepare(
-      `SELECT id, car_id, entry_date, category, amount_cents, note, created_at, updated_at, created_by
-       FROM expenses WHERE id = ? AND car_id = ?`
-    )
-    .bind(expenseId, carId)
-    .first<ExpenseRow>();
+  const rows = await selectExpenses(db, `WHERE e.id = ? AND e.car_id = ?`, [expenseId, carId]);
+  return rows[0] ?? null;
 }
 
 /** Expenses that count: dated on or after the car's ledger start (see ledger-start.ts). */
@@ -610,23 +666,18 @@ export async function listExpenses(
   knownLedgerStart?: string
 ): Promise<ExpenseRow[]> {
   const ledgerStart = knownLedgerStart ?? (await carLedgerStart(db, carId));
-  const columns = "id, car_id, entry_date, category, amount_cents, note, created_at, updated_at, created_by";
   if (bounds) {
     const counted = clampToLedgerStart(bounds, ledgerStart);
-    const result = await db
-      .prepare(
-        `SELECT ${columns}
-         FROM expenses WHERE car_id = ? AND entry_date >= ? AND entry_date < ? ORDER BY entry_date, id`
-      )
-      .bind(carId, counted.start, counted.end)
-      .all<ExpenseRow>();
-    return result.results;
+    return selectExpenses(
+      db,
+      `WHERE e.car_id = ? AND e.entry_date >= ? AND e.entry_date < ? ORDER BY e.entry_date, e.id`,
+      [carId, counted.start, counted.end]
+    );
   }
-  const result = await db
-    .prepare(`SELECT ${columns} FROM expenses WHERE car_id = ? AND entry_date >= ? ORDER BY entry_date, id`)
-    .bind(carId, ledgerStart)
-    .all<ExpenseRow>();
-  return result.results;
+  return selectExpenses(db, `WHERE e.car_id = ? AND e.entry_date >= ? ORDER BY e.entry_date, e.id`, [
+    carId,
+    ledgerStart,
+  ]);
 }
 
 export function expenseJson(row: ExpenseRow) {
@@ -640,6 +691,22 @@ export function expenseJson(row: ExpenseRow) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     createdBy: Number(row.created_by),
+  };
+}
+
+/**
+ * Portal (admin and owner) view of an expense: expenseJson plus its receipt link. The team
+ * connector keeps using plain expenseJson, so connector output never carries file metadata.
+ */
+export function expenseWithReceiptJson(row: ExpenseRow) {
+  return {
+    ...expenseJson(row),
+    receipt: receiptJson({
+      file_id: row.file_id ?? null,
+      file_name: row.file_name ?? null,
+      file_type: row.file_type ?? null,
+      file_size: row.file_size ?? null,
+    }),
   };
 }
 
@@ -806,7 +873,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       pendingPayoutCents: num(row.pending_payout_cents),
       hasPending: Number(row.has_pending) === 1,
     })),
-    expenses: expenses.map(expenseJson),
+    expenses: expenses.map(expenseWithReceiptJson),
   };
 }
 
