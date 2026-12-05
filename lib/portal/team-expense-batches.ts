@@ -10,7 +10,8 @@
  *   1. POST /expense-batches            propose a batch (stored pending, nothing is written)
  *   2. POST /expense-batches/:id/commit write exactly the stored entries, once, after approval
  * Approval is a portal admin session action (cookie + CSRF), so the token holder cannot mint it:
- *   GET  /api/portal/admin/team-expense-batches[?status=pending|all]
+ *   GET  /api/portal/admin/team-expense-batches[?status=pending|all]  also returns pendingLineCount
+ *   GET  /api/portal/admin/team-expense-batches?countOnly=1            { pendingLineCount } only
  *   GET  /api/portal/admin/team-expense-batches/:id
  *   POST /api/portal/admin/team-expense-batches/:id/decisions  { summaryHash, version, decisions: [{ position, decision }] }
  *   POST /api/portal/admin/team-expense-batches/:id/approve    { summaryHash[, version] }  shortcut: approve every pending line
@@ -195,6 +196,23 @@ async function validateEntries(db: PortalD1, entries: BatchEntry[]): Promise<Res
 function effectiveStatus(row: BatchRow, now: string): EffectiveStatus {
   if ((row.status === "pending" || row.status === "approved") && row.expires_at !== null && row.expires_at <= now) return "expired";
   return row.status;
+}
+
+/** Pending lines in non-expired pending agent batches. Used by the admin nav badge and dashboard callout. */
+export async function countPendingApprovalLines(db: PortalD1, now = new Date()): Promise<number> {
+  const row = await db
+    .prepare(
+      `SELECT COUNT(*) AS n
+       FROM expense_request_entries e
+       INNER JOIN expense_requests r ON r.id = e.request_id
+       WHERE r.source = 'agent'
+         AND r.status = 'pending'
+         AND (r.expires_at IS NULL OR r.expires_at > ?)
+         AND e.decision = 'pending'`
+    )
+    .bind(nowIso(now))
+    .first<{ n: number }>();
+  return Number(row?.n ?? 0);
 }
 
 async function loadBatch(db: PortalD1, id: number): Promise<{ row: BatchRow; entries: EntryRow[] } | null> {
@@ -550,7 +568,11 @@ export async function routeAdminBatches(
   try {
     if (path === ADMIN_BATCH_PATH) {
       if (method !== "GET") return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
-      const status = new URL(request.url).searchParams.get("status") ?? "pending";
+      const url = new URL(request.url);
+      const pendingLineCount = await countPendingApprovalLines(db, now);
+      // Light path for the nav badge and dashboard callout: no batch payloads.
+      if (url.searchParams.get("countOnly") === "1") return json({ pendingLineCount });
+      const status = url.searchParams.get("status") ?? "pending";
       const statement =
         status === "all"
           ? db.prepare(`SELECT ${BATCH_COLUMNS} FROM expense_requests WHERE source = 'agent' ORDER BY id DESC LIMIT 50`)
@@ -563,7 +585,10 @@ export async function routeAdminBatches(
         if (loaded) batches.push(await batchJson(db, loaded, iso));
       }
       // A pending batch past its expiry is shown as expired, not as something to approve.
-      return json({ batches: status === "pending" ? batches.filter((batch) => batch.status === "pending") : batches });
+      return json({
+        batches: status === "pending" ? batches.filter((batch) => batch.status === "pending") : batches,
+        pendingLineCount,
+      });
     }
     const match = /^\/api\/portal\/admin\/team-expense-batches\/([1-9]\d{0,15})(?:\/(approve|reject|decisions))?$/.exec(path);
     const id = match ? parsePositiveId(match[1]) : null;

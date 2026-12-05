@@ -13,6 +13,7 @@ import {
   PortalShell,
   portalInputClass,
 } from "@/components/portal/ui";
+import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { isApexHost } from "@/lib/portal/hosts";
@@ -401,14 +402,7 @@ export function ImportsAdmin() {
           names are not stored.
         </>
       }
-      actions={
-        <div className="flex flex-wrap items-center gap-4">
-          <Link href="/admin/" className="font-heading text-sm tracking-[0.16em] text-gold uppercase">
-            Back
-          </Link>
-          <PortalLogout onDone={() => setReloadToken((value) => value + 1)} />
-        </div>
-      }
+      actions={<AdminNav current="imports" onLogout={() => setReloadToken((value) => value + 1)} />}
     >
       {notice ? <PortalNotice>{notice}</PortalNotice> : null}
       <form className="mt-8 grid gap-5 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" onSubmit={upload}>

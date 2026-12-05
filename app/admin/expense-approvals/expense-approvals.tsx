@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
-import { PortalForbidden, PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
+import { PortalForbidden, PortalLogin, PortalNotice, PortalShell } from "@/components/portal/ui";
+import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import type { SessionJson } from "@/lib/portal/types";
 
@@ -172,7 +173,7 @@ export function ExpenseApprovals() {
           .
         </>
       }
-      actions={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
+      actions={<AdminNav current="approvals" onLogout={() => setReloadToken((value) => value + 1)} />}
     >
       {gate.migrationPending ? <PortalNotice>Expense approvals are not set up yet (migrations 0016 and 0017 pending).</PortalNotice> : null}
       {message ? <PortalNotice>{message}</PortalNotice> : null}

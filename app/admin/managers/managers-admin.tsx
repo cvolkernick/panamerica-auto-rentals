@@ -14,6 +14,7 @@ import {
   PortalShell,
   portalInputClass,
 } from "@/components/portal/ui";
+import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { carAdminHref } from "@/lib/portal/car-path";
@@ -468,14 +469,7 @@ export function ManagersAdmin() {
           reimbursements and subtract payouts recorded so far.
         </>
       }
-      actions={
-        <div className="flex flex-wrap items-center gap-4">
-          <Link href="/admin/" className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white">
-            Back
-          </Link>
-          <PortalLogout onDone={() => setReloadToken((v) => v + 1)} />
-        </div>
-      }
+      actions={<AdminNav current="managers" onLogout={() => setReloadToken((v) => v + 1)} />}
     >
       {message ? <PortalNotice>{message}</PortalNotice> : null}
 

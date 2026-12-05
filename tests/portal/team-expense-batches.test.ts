@@ -5,7 +5,7 @@ import { beforeEach, describe, test } from "node:test";
 import type { PortalD1 } from "../../lib/portal/d1";
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
-import { parseProposal, summaryHash } from "../../lib/portal/team-expense-batches";
+import { countPendingApprovalLines, parseProposal, summaryHash } from "../../lib/portal/team-expense-batches";
 import { resetTeamRateLimit, TEAM_SCOPES } from "../../lib/portal/team";
 import { createMemoryD1, loadMigrationSql } from "./memory-d1";
 import { call, devEnv, PANAMERICA, requireDb } from "./support";
@@ -1188,5 +1188,106 @@ describe("migration 0017", () => {
     assert.match(page, /Decline all/);
     assert.match(page, /Approve line/);
     assert.match(page, /Decline line/);
+  });
+});
+
+describe("pending approval line count (admin nav badge)", () => {
+  const entry = (carId: number, cents: number, note = "Roamly") => ({
+    carId,
+    entryDate: "2026-11-30",
+    category: "insurance",
+    amountCents: cents,
+    note,
+  });
+
+  test("counts pending lines in non-expired pending batches, and hides expired and decided lines", async () => {
+    const env = teamEnv();
+    const carA = await seedCar(env, "NAV-A1");
+    const carB = await seedCar(env, "NAV-B1", "Model 3");
+    const first = await propose(env, [entry(carA, 17482), entry(carB, 16572), entry(carA, 16664), entry(carB, 7474)]);
+    assert.equal(first.status, 201, first.text);
+    assert.equal(await countPendingApprovalLines(requireDb(env)), 4);
+
+    const listed = await call(env, "GET", adminPath);
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data?.pendingLineCount, 4);
+    const light = await call(env, "GET", `${adminPath}?countOnly=1`);
+    assert.equal(light.status, 200);
+    assert.equal(light.data?.pendingLineCount, 4);
+    assert.equal(light.data?.batches, undefined);
+
+    // A second batch adds to the total.
+    const second = await propose(env, [entry(carA, 1000, "second")]);
+    assert.equal(second.status, 201, second.text);
+    assert.equal(await countPendingApprovalLines(requireDb(env)), 5);
+    assert.equal((await call(env, "GET", `${adminPath}?countOnly=1`)).data?.pendingLineCount, 5);
+
+    // Deciding two lines of the first batch leaves those out of the count; the batch is still pending.
+    const decided = await call(env, "POST", `${adminPath}/${first.batch.id}/decisions`, {
+      summaryHash: first.batch.summaryHash,
+      version: first.batch.version,
+      decisions: [
+        { position: 1, decision: "approved" },
+        { position: 2, decision: "declined" },
+      ],
+    });
+    assert.equal(decided.status, 200, decided.text);
+    assert.equal(await countPendingApprovalLines(requireDb(env)), 3);
+
+    // Expiring the second batch drops its remaining pending line.
+    await requireDb(env)
+      .prepare("UPDATE expense_requests SET expires_at = ? WHERE id = ?")
+      .bind("2020-01-01T00:00:00.000Z", second.batch.id)
+      .run();
+    assert.equal(await countPendingApprovalLines(requireDb(env)), 2);
+
+    // Once every remaining line is decided, the count is 0 (badge hidden).
+    const rest = (decided.data?.batch as { version: number }).version;
+    const done = await call(env, "POST", `${adminPath}/${first.batch.id}/decisions`, {
+      summaryHash: first.batch.summaryHash,
+      version: rest,
+      decisions: [
+        { position: 3, decision: "approved" },
+        { position: 4, decision: "approved" },
+      ],
+    });
+    assert.equal(done.status, 200, done.text);
+    assert.equal(await countPendingApprovalLines(requireDb(env)), 0);
+    assert.equal((await call(env, "GET", `${adminPath}?countOnly=1`)).data?.pendingLineCount, 0);
+    assert.equal((await call(env, "GET", adminPath)).data?.pendingLineCount, 0);
+  });
+
+  test("the count endpoint is admin-only: team tokens get 401, non-admins get 403", async () => {
+    const env = teamEnv();
+    const carId = await seedCar(env, "NAV-AUTH");
+    const proposed = await propose(env, [entry(carId, 1000)]);
+    assert.equal(proposed.status, 201, proposed.text);
+
+    const signedOut: PortalEnv = { DB: env.DB, PORTAL_TEAM_TOKEN: FULL, PORTAL_TEAM_EXPENSE_TOKEN: EXPENSE };
+    assert.equal((await call(signedOut, "GET", `${adminPath}?countOnly=1`)).status, 401);
+    assert.equal((await call(signedOut, "GET", adminPath)).status, 401);
+
+    for (const token of [EXPENSE, FULL, READ]) {
+      const viaToken = await handlePortal(
+        new Request(`http://127.0.0.1${adminPath}?countOnly=1`, {
+          headers: { authorization: `Bearer ${token}`, "x-agent-name": AGENT },
+        }),
+        signedOut
+      );
+      assert.equal(viaToken.status, 401, token.slice(0, 1));
+    }
+
+    const owner = await call(env, "POST", "/api/portal/admin/owners", { name: "Dealer Partner", email: "dealer.partner@example.com" });
+    assert.equal(owner.status, 201, owner.text);
+    const nonAdmin = await call({ ...env, PORTAL_DEV_EMAIL: "dealer.partner@example.com" }, "GET", `${adminPath}?countOnly=1`);
+    assert.equal(nonAdmin.status, 403);
+    assert.equal(nonAdmin.data?.error, "forbidden");
+    assert.equal(nonAdmin.data?.reason, "not_admin");
+    const nonAdminList = await call({ ...env, PORTAL_DEV_EMAIL: "dealer.partner@example.com" }, "GET", adminPath);
+    assert.equal(nonAdminList.status, 403);
+
+    const admin = await call(env, "GET", `${adminPath}?countOnly=1`);
+    assert.equal(admin.status, 200);
+    assert.equal(admin.data?.pendingLineCount, 1);
   });
 });

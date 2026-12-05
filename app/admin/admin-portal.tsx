@@ -6,6 +6,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { InviteLinkPanel, useInviteLinks } from "@/components/portal/invite-link";
+import { AdminNav, PendingApprovalsCallout } from "@/components/portal/admin-nav";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -341,31 +342,10 @@ export function AdminPortal() {
         </>
       }
       switcher={<PortalRoleSwitcher roles={roles} current="admin" />}
-      actions={
-        <div className="flex flex-wrap items-center gap-4">
-          <Link
-            href="/admin/imports/"
-            className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white"
-          >
-            Trip import
-          </Link>
-          <Link
-            href="/admin/managers/"
-            className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white"
-          >
-            Managers
-          </Link>
-          <Link
-            href="/admin/w9/"
-            className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white"
-          >
-            W-9s
-          </Link>
-          <PortalLogout onDone={() => setReloadToken((value) => value + 1)} />
-        </div>
-      }
+      actions={<AdminNav current="home" onLogout={() => setReloadToken((value) => value + 1)} />}
     >
       {message ? <PortalNotice>{message}</PortalNotice> : null}
+      <PendingApprovalsCallout />
 
       <section className="mt-14">
         <h2 className="text-2xl font-bold text-white">Owners</h2>
