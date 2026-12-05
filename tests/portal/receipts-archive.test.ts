@@ -24,11 +24,14 @@ class FakeR2 implements ArchiveR2 {
   objects = new Map<string, Uint8Array>();
   failGet = false;
   failDelete = false;
+  /** Runs right after the bytes are read: lets a test delete the expense mid-archive. */
+  afterGet: ((key: string) => Promise<void>) | null = null;
   constructor(private readonly trace: string[]) {}
   async get(key: string) {
     this.trace.push("r2:get");
     if (this.failGet) throw new Error("r2 get down");
     const bytes = this.objects.get(key);
+    if (bytes && this.afterGet) await this.afterGet(key);
     return bytes ? { arrayBuffer: async () => bytes.slice().buffer as ArrayBuffer } : null;
   }
   async delete(key: string) {
@@ -68,6 +71,9 @@ async function setup(options: { skip?: string[]; failRecord?: () => boolean } = 
   const trace: string[] = [];
   const db = traced(raw, trace, { failRecord: options.failRecord });
   await raw.prepare(`INSERT INTO owners (name, email, is_admin) VALUES ('Admin Test', 'admin.test@example.com', 1)`).run();
+  await raw
+    .prepare(`INSERT INTO cars (owner_id, year, make, model, color, license_plate, vin) VALUES (1, 2024, 'Testmake', 'Testmodel', 'White', 'TST-4001', '1TSTCAR0000004001')`)
+    .run();
   const r2 = new FakeR2(trace);
   const fake = new FakeDrive();
   const tracingFetch = async (input: string, init?: RequestInit) => {
@@ -78,14 +84,24 @@ async function setup(options: { skip?: string[]; failRecord?: () => boolean } = 
   };
   const drive = new DriveClient({ clientId: DRIVE_TEST_ENV.GOOGLE_DRIVE_CLIENT_ID, clientSecret: "secret-test", refreshToken: "refresh-test" }, tracingFetch);
   let n = 0;
-  const addFile = async (createdAt: string, bytes = PDF(++n)) => {
-    const key = `receipts/${String(n).padStart(8, "0")}-0000-4000-8000-000000000000`;
+  // Every file gets a parent expense (a file with none is an orphan: swept, never archived) unless orphan: true.
+  let keySeq = 0;
+  const addFile = async (createdAt: string, bytes = PDF(++n), options: { orphan?: boolean } = {}) => {
+    keySeq += 1;
+    const key = `receipts/${String(keySeq).padStart(8, "0")}-0000-4000-8000-000000000000`;
     r2.objects.set(key, bytes);
     const res = await raw
       .prepare(`INSERT INTO expense_files (created_at, r2_key, name, content_type, size_bytes, sha256, uploaded_by) VALUES (?, ?, ?, 'application/pdf', ?, ?, 1)`)
       .bind(createdAt, key, `receipt-${n}.pdf`, bytes.byteLength, sha(bytes))
       .run();
-    return { id: Number(res.meta.last_row_id), key, bytes };
+    const id = Number(res.meta.last_row_id);
+    if (!options.orphan) {
+      await raw
+        .prepare(`INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by, file_id) VALUES (1, '2026-01-02', 'maintenance', 1000, 'test', 1, ?)`)
+        .bind(id)
+        .run();
+    }
+    return { id, key, bytes };
   };
   const row = (id: number) =>
     raw
@@ -447,5 +463,188 @@ describe("schema and worker wiring", () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+
+// ---------------------------------------------------------------------------------------------
+// FE-49: files whose expense was deleted. Never archived, swept after a day, and an expense deleted
+// while its file is being archived is handled without a crash and without leaving a copy behind.
+// ---------------------------------------------------------------------------------------------
+describe("files with no parent expense (FE-49)", () => {
+  /** What the portal's delete does: the parent goes, then the file row (the object is the caller's business). */
+  const deleteParentAndRow = (s: Awaited<ReturnType<typeof setup>>, fileId: number) => async () => {
+    await s.raw.prepare(`DELETE FROM expenses WHERE file_id = ?`).bind(fileId).run();
+    await s.raw.prepare(`DELETE FROM expense_files WHERE id = ?`).bind(fileId).run();
+  };
+  const exists = (s: Awaited<ReturnType<typeof setup>>, id: number) => s.raw.prepare(`SELECT id FROM expense_files WHERE id = ?`).bind(id).first();
+
+  test("an old orphan is never copied to Drive: it is swept (object and row), and the parented file is archived", async () => {
+    const s = await setup();
+    const orphan = await s.addFile(ago(200), PDF(1), { orphan: true });
+    const kept = await s.addFile(ago(120));
+    const result = await s.run();
+    assert.equal(result.status, "ok");
+    assert.equal(result.orphansRemoved, 1);
+    assert.equal(result.archived, 1);
+    assert.equal(result.candidates, 1, "the orphan is not a candidate");
+    assert.equal(await exists(s, orphan.id), null);
+    assert.ok(!s.r2.objects.has(orphan.key), "its R2 object is gone");
+    assert.deepEqual(result.files.find((f) => f.fileId === orphan.id)?.outcome, "orphan_removed");
+    assert.equal(s.fake.files.size, 2, "one Drive folder and one file: only the parented receipt went to Drive");
+    assert.equal((await s.row(kept.id))?.storage_backend, "drive");
+  });
+
+  test("a fresh upload with no expense yet (under a day old) is left alone", async () => {
+    const s = await setup();
+    const fresh = await s.addFile(ago(0, 60 * 60 * 1000), PDF(2), { orphan: true });
+    const result = await s.run();
+    assert.equal(result.orphansRemoved, 0);
+    assert.ok(await exists(s, fresh.id));
+    assert.ok(s.r2.objects.has(fresh.key));
+    const old = await s.addFile(ago(0, 25 * 60 * 60 * 1000), PDF(3), { orphan: true });
+    const next = await s.run();
+    assert.equal(next.orphansRemoved, 1, "only the 25-hour-old one");
+    assert.equal(await exists(s, old.id), null);
+    assert.ok(await exists(s, fresh.id), "the one-hour-old one is still waiting for its expense");
+  });
+
+  test("an archived (Drive) orphan is swept from Drive; an interrupted run's stray Drive copy of an r2 orphan too", async () => {
+    const s = await setup();
+    const archived = await s.addFile(ago(200), PDF(4));
+    await s.run();
+    const driveId = String((await s.row(archived.id))?.drive_file_id);
+    assert.ok(s.fake.files.has(driveId));
+    await s.raw.prepare(`DELETE FROM expenses WHERE file_id = ?`).bind(archived.id).run();
+
+    const stray = await s.addFile(ago(200), PDF(5), { orphan: true });
+    const copy = await s.drive.upload(stray.key, stray.bytes, "application/pdf");
+    const result = await s.run();
+    assert.equal(result.orphansRemoved, 2);
+    assert.ok(!s.fake.files.has(driveId), "archived orphan removed from Drive");
+    assert.ok(!s.fake.files.has(copy.id), "stray Drive copy removed by its key");
+    assert.equal(await exists(s, archived.id), null);
+    assert.equal(await exists(s, stray.id), null);
+  });
+
+  test("a storage failure keeps the row and counts a failure; the next healthy run retries and removes it", async () => {
+    const s = await setup();
+    const orphan = await s.addFile(ago(200), PDF(6), { orphan: true });
+    s.r2.failDelete = true;
+    const realError = console.error;
+    const realLog = console.log;
+    const seen: string[] = [];
+    console.error = (...a: unknown[]) => void seen.push(a.map(String).join(" "));
+    console.log = () => undefined;
+    let first;
+    try {
+      first = await s.run();
+    } finally {
+      console.error = realError;
+      console.log = realLog;
+    }
+    assert.equal(first.failed, 1);
+    assert.equal(first.status, "partial");
+    assert.ok(seen.some((l) => l.includes("STORAGE DELETE FAILED") && l.includes(orphan.key)));
+    assert.ok(await exists(s, orphan.id), "row kept");
+    assert.ok(s.r2.objects.has(orphan.key));
+    s.r2.failDelete = false;
+    const second = await s.run();
+    assert.equal(second.orphansRemoved, 1);
+    assert.equal(second.failed, 0);
+    assert.equal(await exists(s, orphan.id), null);
+    assert.ok(!s.r2.objects.has(orphan.key));
+  });
+
+  test("dry run reports orphans and changes nothing", async () => {
+    const s = await setup();
+    const orphan = await s.addFile(ago(200), PDF(7), { orphan: true });
+    const result = await s.run({ dryRun: true });
+    assert.deepEqual(result.files.map((f) => [f.fileId, f.outcome]), [[orphan.id, "would_remove_orphan"]]);
+    assert.equal(result.orphansRemoved, 0);
+    assert.ok(await exists(s, orphan.id));
+    assert.ok(s.r2.objects.has(orphan.key));
+    assert.deepEqual(s.fake.writes(), []);
+    assert.ok(!s.trace.includes("r2:delete"));
+  });
+
+  test("expense deleted while its file is mid-archive: no crash, no failure, no Drive copy left, nothing re-uploaded", async () => {
+    const s = await setup();
+    const file = await s.addFile(ago(120));
+    // The portal deletes the expense and the file row (and then its object) right after the bytes are read.
+    s.r2.afterGet = async (key) => {
+      s.r2.afterGet = null;
+      await deleteParentAndRow(s, file.id)();
+      s.r2.objects.delete(key);
+    };
+    const result = await s.run();
+    assert.equal(result.status, "ok");
+    assert.equal(result.failed, 0);
+    assert.equal(result.archived, 0);
+    assert.deepEqual(result.files.map((f) => [f.fileId, f.outcome]), [[file.id, "skipped_deleted"]]);
+    assert.equal([...s.fake.files.values()].filter((f) => f.bytes).length, 0, "the Drive copy this run uploaded was removed again");
+    assert.equal(await exists(s, file.id), null);
+    assert.ok(s.logs.some((l) => l.event === "file_deleted_mid_archive"));
+    // The next night has nothing to do and uploads nothing.
+    const again = await s.run();
+    assert.equal(again.candidates, 0);
+    assert.equal([...s.fake.files.values()].filter((f) => f.bytes).length, 0);
+  });
+
+  test("expense deleted before the bytes are read (object already gone): skipped, not a failure", async () => {
+    const s = await setup();
+    const file = await s.addFile(ago(120));
+    // Candidate list is read, then the portal deletes everything before r2:get.
+    let armed = true;
+    const db: PortalD1 = {
+      ...s.db,
+      prepare(query: string) {
+        const p = s.db.prepare(query);
+        if (armed && /storage_backend = 'r2' AND created_at/.test(query)) {
+          return {
+            ...p,
+            bind: (...v: unknown[]) => {
+              const b = p.bind(...v);
+              return {
+                ...b,
+                all: async <T,>() => {
+                  const out = await b.all<T>();
+                  armed = false;
+                  await deleteParentAndRow(s, file.id)();
+                  s.r2.objects.delete(file.key);
+                  return out;
+                },
+              };
+            },
+          } as unknown as ReturnType<PortalD1["prepare"]>;
+        }
+        return p;
+      },
+    };
+    const result = await runArchive({ db, r2: s.r2, drive: s.drive, now: NOW, log: () => undefined });
+    assert.equal(result.failed, 0);
+    assert.equal(result.status, "ok");
+    assert.deepEqual(result.files.map((f) => [f.fileId, f.outcome]), [[file.id, "skipped_deleted"]]);
+    assert.deepEqual(s.fake.writes(), []);
+  });
+
+  test("a stale Drive copy from an interrupted run is removed too when the expense is deleted before the retry records it", async () => {
+    let failOnce = true;
+    const s2 = await setup({ failRecord: () => failOnce });
+    const file = await s2.addFile(ago(120));
+    const first = await s2.run();
+    assert.equal(first.failed, 1, "interrupted after the upload (record failed)");
+    failOnce = false;
+    const copies = () => [...s2.fake.files.values()].filter((f) => f.bytes).length;
+    assert.equal(copies(), 1);
+    s2.r2.afterGet = async (key) => {
+      s2.r2.afterGet = null;
+      await deleteParentAndRow(s2, file.id)();
+      s2.r2.objects.delete(key);
+    };
+    const second = await s2.run();
+    assert.equal(second.failed, 0);
+    assert.deepEqual(second.files.map((f) => f.outcome), ["skipped_deleted"]);
+    assert.equal(copies(), 0, "the reused Drive copy was removed");
   });
 });
