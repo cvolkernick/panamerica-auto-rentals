@@ -1,5 +1,9 @@
 /**
- * Approved expense batches (migration 0016, docs/team-connector.md).
+ * Approved expense batches (migration 0016 expense_requests, docs/team-connector.md).
+ *
+ * Stored in expense_requests / expense_request_entries. This module only reads and writes
+ * source = 'agent' rows (billing = 'owner'). Manager rows are reserved and never listed or
+ * approved here.
  *
  * The create-only expense token (PORTAL_TEAM_EXPENSE_TOKEN) cannot write an expense directly.
  * It can only:
@@ -40,33 +44,44 @@ export type BatchEntry = ExpenseWrite & { carId: number };
 type BatchRow = {
   id: number;
   created_at: string;
-  agent_name: string;
-  source: string;
+  updated_at: string;
+  version: number;
+  source: "agent" | "manager";
+  submitted_by_label: string | null;
+  agent_name: string | null;
+  submitted_by_account_id: number | null;
   status: BatchStatus;
   entry_count: number;
   total_cents: number;
   summary_hash: string;
-  expires_at: string;
+  expires_at: string | null;
   decided_by: number | null;
   decided_at: string | null;
+  decline_reason: string | null;
+  resubmit_of: number | null;
   committed_at: string | null;
   commit_nonce: string | null;
 };
 
 type EntryRow = {
-  batch_id: number;
+  id: number;
+  request_id: number;
   position: number;
   car_id: number;
   entry_date: string;
   category: string;
   amount_cents: number;
   note: string | null;
+  file_key: string | null;
+  billing: "owner" | "internal";
   expense_id: number | null;
 };
 
-const BATCH_COLUMNS =
-  "id, created_at, agent_name, source, status, entry_count, total_cents, summary_hash, expires_at, decided_by, decided_at, committed_at, commit_nonce";
-const ENTRY_COLUMNS = "batch_id, position, car_id, entry_date, category, amount_cents, note, expense_id";
+const BATCH_COLUMNS = `id, created_at, updated_at, version, source, submitted_by_label, agent_name,
+  submitted_by_account_id, status, entry_count, total_cents, summary_hash, expires_at, decided_by,
+  decided_at, decline_reason, resubmit_of, committed_at, commit_nonce`;
+const ENTRY_COLUMNS = `id, request_id, position, car_id, entry_date, category, amount_cents, note,
+  file_key, billing, expense_id`;
 
 const ENTRY_KEYS = ["carId", "entryDate", "category", "amountCents", "note"];
 
@@ -76,7 +91,7 @@ function migrationPending(): Response {
 
 export function isMissingBatchTable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /no such table:?\s*(\w+\.)?team_expense_batch/i.test(message);
+  return /no such table:?\s*(\w+\.)?expense_request/i.test(message);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -168,18 +183,18 @@ async function validateEntries(db: PortalD1, entries: BatchEntry[]): Promise<Res
 }
 
 function effectiveStatus(row: BatchRow, now: string): EffectiveStatus {
-  if ((row.status === "pending" || row.status === "approved") && row.expires_at <= now) return "expired";
+  if ((row.status === "pending" || row.status === "approved") && row.expires_at !== null && row.expires_at <= now) return "expired";
   return row.status;
 }
 
 async function loadBatch(db: PortalD1, id: number): Promise<{ row: BatchRow; entries: EntryRow[] } | null> {
   const row = await db
-    .prepare(`SELECT ${BATCH_COLUMNS} FROM team_expense_batches WHERE id = ?`)
+    .prepare(`SELECT ${BATCH_COLUMNS} FROM expense_requests WHERE id = ? AND source = 'agent'`)
     .bind(id)
     .first<BatchRow>();
   if (!row) return null;
   const result = await db
-    .prepare(`SELECT ${ENTRY_COLUMNS} FROM team_expense_batch_entries WHERE batch_id = ? ORDER BY position`)
+    .prepare(`SELECT ${ENTRY_COLUMNS} FROM expense_request_entries WHERE request_id = ? ORDER BY position`)
     .bind(id)
     .all<EntryRow>();
   return { row, entries: result.results };
@@ -238,8 +253,8 @@ async function batchJson(db: PortalD1, loaded: { row: BatchRow; entries: EntryRo
   return {
     id: Number(row.id),
     status: effectiveStatus(row, now),
-    source: row.source,
-    agentName: row.agent_name,
+    source: row.submitted_by_label ?? EXPENSE_SOURCE,
+    agentName: row.agent_name ?? "",
     createdAt: row.created_at,
     expiresAt: row.expires_at,
     decidedAt: row.decided_at,
@@ -321,9 +336,11 @@ function expenseTokenOnly(): Response {
 
 async function listForTeam(request: Request, db: PortalD1, now: Date): Promise<Response> {
   const status = new URL(request.url).searchParams.get("status");
-  const where = status && ["pending", "approved", "rejected", "committed"].includes(status) ? "WHERE status = ?" : "";
-  const statement = db.prepare(`SELECT ${BATCH_COLUMNS} FROM team_expense_batches ${where} ORDER BY id DESC LIMIT 50`);
-  const rows = await (where ? statement.bind(status) : statement.bind()).all<BatchRow>();
+  const filtered = status && ["pending", "approved", "rejected", "committed"].includes(status);
+  const statement = filtered
+    ? db.prepare(`SELECT ${BATCH_COLUMNS} FROM expense_requests WHERE source = 'agent' AND status = ? ORDER BY id DESC LIMIT 50`)
+    : db.prepare(`SELECT ${BATCH_COLUMNS} FROM expense_requests WHERE source = 'agent' ORDER BY id DESC LIMIT 50`);
+  const rows = await (filtered ? statement.bind(status) : statement.bind()).all<BatchRow>();
   const iso = nowIso(now);
   return json({
     batches: rows.results.map((row) => ({
@@ -352,15 +369,15 @@ async function propose(request: Request, db: PortalD1, agent: string, now: Date)
   const statements: D1Prepared[] = [
     db
       .prepare(
-        `INSERT INTO team_expense_batches (agent_name, source, status, entry_count, total_cents, summary_hash, expires_at)
-         VALUES (?, ?, 'pending', ?, ?, ?, ?)`
+        `INSERT INTO expense_requests (source, submitted_by_label, agent_name, status, entry_count, total_cents, summary_hash, expires_at)
+         VALUES ('agent', ?, ?, 'pending', ?, ?, ?, ?)`
       )
-      .bind(agent, EXPENSE_SOURCE, parsed.entries.length, total, hash, expiresAt),
+      .bind(EXPENSE_SOURCE, agent, parsed.entries.length, total, hash, expiresAt),
     ...parsed.entries.map((entry, index) =>
       db
         .prepare(
-          `INSERT INTO team_expense_batch_entries (batch_id, position, car_id, entry_date, category, amount_cents, note)
-           VALUES ((SELECT MAX(id) FROM team_expense_batches), ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing)
+           VALUES ((SELECT MAX(id) FROM expense_requests), ?, ?, ?, ?, ?, ?, 'owner')`
         )
         .bind(index + 1, entry.carId, entry.entryDate, entry.category, entry.amountCents, entry.note)
     ),
@@ -385,7 +402,7 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
   if (row.status === "committed") return json({ error: "conflict", reason: "already_committed" }, 409);
   if (row.status === "rejected") return json({ error: "conflict", reason: "batch_rejected" }, 409);
   const iso = nowIso(now);
-  if (row.expires_at <= iso) return json({ error: "gone", reason: "batch_expired" }, 410);
+  if (row.expires_at !== null && row.expires_at <= iso) return json({ error: "gone", reason: "batch_expired" }, 410);
   if (row.status !== "approved") {
     return json(
       {
@@ -413,10 +430,11 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
     // so a replay or a parallel commit inserts nothing.
     db
       .prepare(
-        `UPDATE team_expense_batches SET status = 'committed', committed_at = ?, commit_nonce = ?
-         WHERE id = ? AND status = 'approved' AND expires_at > ?`
+        `UPDATE expense_requests
+         SET status = 'committed', committed_at = ?, commit_nonce = ?, updated_at = ?, version = version + 1
+         WHERE id = ? AND source = 'agent' AND status = 'approved' AND expires_at > ?`
       )
-      .bind(iso, nonce, id, iso),
+      .bind(iso, nonce, iso, id, iso),
   ];
   entries.forEach((entry, index) => {
     const position = index + 1;
@@ -425,27 +443,27 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
         .prepare(
           `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by)
            SELECT car_id, entry_date, category, amount_cents, note, ?
-           FROM team_expense_batch_entries
-           WHERE batch_id = ? AND position = ?
-             AND EXISTS (SELECT 1 FROM team_expense_batches WHERE id = ? AND commit_nonce = ?)`
+           FROM expense_request_entries
+           WHERE request_id = ? AND position = ?
+             AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
         )
         .bind(actorId, id, position, id, nonce),
       // Same nonce guard as the insert above, so when this runs the previous statement was this commit's
       // insert and last_insert_rowid() is that expense. For a losing commit the guard is false and nothing runs.
       db
         .prepare(
-          `UPDATE team_expense_batch_entries SET expense_id = last_insert_rowid()
-           WHERE batch_id = ? AND position = ?
-             AND EXISTS (SELECT 1 FROM team_expense_batches WHERE id = ? AND commit_nonce = ?)`
+          `UPDATE expense_request_entries SET expense_id = last_insert_rowid()
+           WHERE request_id = ? AND position = ?
+             AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
         )
         .bind(id, position, id, nonce),
       db
         .prepare(
           `INSERT INTO team_write_log (agent_name, action, car_id, entity_id, before_json, after_json)
            SELECT ?, 'expense.create', car_id, expense_id, NULL, ?
-           FROM team_expense_batch_entries
-           WHERE batch_id = ? AND position = ? AND expense_id IS NOT NULL
-             AND EXISTS (SELECT 1 FROM team_expense_batches WHERE id = ? AND commit_nonce = ?)`
+           FROM expense_request_entries
+           WHERE request_id = ? AND position = ? AND expense_id IS NOT NULL
+             AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
         )
         .bind(
           agent,
@@ -495,9 +513,11 @@ export async function routeAdminBatches(
     if (path === ADMIN_BATCH_PATH) {
       if (method !== "GET") return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
       const status = new URL(request.url).searchParams.get("status") ?? "pending";
-      const where = status === "all" ? "" : "WHERE status = ?";
-      const statement = db.prepare(`SELECT ${BATCH_COLUMNS} FROM team_expense_batches ${where} ORDER BY id DESC LIMIT 50`);
-      const rows = await (where ? statement.bind(status) : statement.bind()).all<BatchRow>();
+      const statement =
+        status === "all"
+          ? db.prepare(`SELECT ${BATCH_COLUMNS} FROM expense_requests WHERE source = 'agent' ORDER BY id DESC LIMIT 50`)
+          : db.prepare(`SELECT ${BATCH_COLUMNS} FROM expense_requests WHERE source = 'agent' AND status = ? ORDER BY id DESC LIMIT 50`);
+      const rows = await (status === "all" ? statement.bind() : statement.bind(status)).all<BatchRow>();
       const iso = nowIso(now);
       const batches = [];
       for (const row of rows.results) {
@@ -548,10 +568,11 @@ async function decide(
   }
   const result = await db
     .prepare(
-      `UPDATE team_expense_batches SET status = ?, decided_by = ?, decided_at = ?
-       WHERE id = ? AND status = 'pending' AND expires_at > ?`
+      `UPDATE expense_requests
+       SET status = ?, decided_by = ?, decided_at = ?, updated_at = ?, version = version + 1
+       WHERE id = ? AND source = 'agent' AND status = 'pending' AND expires_at > ?`
     )
-    .bind(approve ? "approved" : "rejected", actorId, iso, Number(row.id), iso)
+    .bind(approve ? "approved" : "rejected", actorId, iso, iso, Number(row.id), iso)
     .run();
   if (Number(result.meta.changes) !== 1) {
     const current = await loadBatch(db, Number(row.id));

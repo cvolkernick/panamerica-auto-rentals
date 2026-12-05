@@ -84,7 +84,7 @@ enforced by the portal API, not by prompt instructions.
    expense: category from the list (no `commission`), amount a positive whole number of cents up to the
    per-entry cap, note 200 characters or fewer with no email or phone number, the car exists, and the
    date is on or after the car's ledger start. The batch is stored `pending` (migration 0016,
-   `team_expense_batches` and `team_expense_batch_entries`) and **nothing is written to `expenses`**.
+   `expense_requests` and `expense_request_entries`, `source = 'agent'`, `billing = 'owner'`) and **nothing is written to `expenses`**.
    The response has the batch `id`, `summary` (one line per entry: car, date, category, amount, note),
    `summaryHash` (SHA-256 of the canonical entry list), `expiresAt` (24 hours) and `approvalPage`.
 2. **Card.** Helm shows Chris an approval card in its chat with exactly the `summary` lines and the link
@@ -102,6 +102,8 @@ enforced by the portal API, not by prompt instructions.
    `410`. Already committed, or a parallel commit that lost the race: `409 already_committed` and no
    rows. Entries are checked again at commit time (car still exists, ledger start), and the stored
    entries must still hash to the approved hash.
+
+The tables are generalized so a later manager-submit flow (FE-25) can share them (`source = 'manager'`, optional `file_key`, `billing`, `decline_reason`, `resubmit_of`). This PR does not add manager routes, a payables table, or object storage. Admin and team list queries only return `source = 'agent'` rows.
 
 Audit: each expense carries `created_by` = the admin owner (like every connector write), and its
 `team_write_log` row has `action: expense.create`, the calling `X-Agent-Name`, and `after_json` with the
@@ -129,7 +131,7 @@ proposer, the approving admin (`decided_by`, `decided_at`) and `committed_at`.
 
 ### Go-live (not done by the PR)
 
-1. Apply `migrations/0016_team_expense_batches.sql` to D1 `panamerica-portal` (a new table pair only).
+1. Apply `migrations/0016_expense_requests.sql` to D1 `panamerica-portal` (a new table pair only; this PR only uses the agent source).
 2. `wrangler pages secret put PORTAL_TEAM_EXPENSE_TOKEN --project-name panamerica-site` with a new random
    value of 32+ characters, different from `PORTAL_TEAM_TOKEN` and `PORTAL_TEAM_READ_TOKEN`.
 3. Deploy the Pages project from `main` after the PR merges.

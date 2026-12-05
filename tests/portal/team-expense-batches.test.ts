@@ -116,7 +116,7 @@ describe("expense token scope", () => {
       assert.equal(denied.data?.error, "read_only_token");
     }
     assert.equal(await count(env, "expenses"), 0);
-    assert.equal(await count(env, "team_expense_batches"), 0);
+    assert.equal(await count(env, "expense_requests"), 0);
   });
 
   test("whoami reports the expense scope; GETs work; the token never opens admin routes", async () => {
@@ -223,12 +223,19 @@ describe("propose", () => {
       ? [{ carId, entryDate: "2026-11-30", category: "insurance", amountCents: 17482, note: "Roamly" }]
       : []);
     assert.equal(result.batch.summaryHash, expected);
-    const stored = await requireDb(env).prepare(`SELECT source, agent_name, status FROM team_expense_batches`).first<{
+    const stored = await requireDb(env).prepare(
+      `SELECT source, submitted_by_label, agent_name, status FROM expense_requests`
+    ).first<{
       source: string;
+      submitted_by_label: string;
       agent_name: string;
       status: string;
     }>();
-    assert.deepEqual({ ...stored }, { source: "helm-team-token", agent_name: AGENT, status: "pending" });
+    assert.deepEqual(
+      { ...stored },
+      { source: "agent", submitted_by_label: "helm-team-token", agent_name: AGENT, status: "pending" }
+    );
+    assert.equal((result.data?.batch as { source: string }).source, "helm-team-token");
   });
 
   test("uses the admin expense validation: category list, amount > 0, note <= 200, ledger start, car exists, no PII", async () => {
@@ -258,7 +265,7 @@ describe("propose", () => {
     assert.equal((await team(env, EXPENSE, "POST", "/expense-batches", { entries: [] })).status, 400);
     assert.equal((await team(env, EXPENSE, "POST", "/expense-batches", { entries: Array(21).fill(ok) })).status, 400);
     assert.equal((await team(env, EXPENSE, "POST", "/expense-batches", { entries: [ok], approved: true })).status, 400);
-    assert.equal(await count(env, "team_expense_batches"), 0);
+    assert.equal(await count(env, "expense_requests"), 0);
     assert.equal((await propose(env, [ok])).status, 201);
   });
 });
@@ -413,7 +420,7 @@ describe("approval and commit", () => {
 
     const expired = await propose(env, [entry]);
     await requireDb(env)
-      .prepare(`UPDATE team_expense_batches SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`)
+      .prepare(`UPDATE expense_requests SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`)
       .bind(expired.batch.id)
       .run();
     assert.equal((await approve(env, expired.batch)).status, 410);
@@ -423,7 +430,7 @@ describe("approval and commit", () => {
     const lapsed = await propose(env, [entry]);
     assert.equal((await approve(env, lapsed.batch)).status, 200);
     await requireDb(env)
-      .prepare(`UPDATE team_expense_batches SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`)
+      .prepare(`UPDATE expense_requests SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`)
       .bind(lapsed.batch.id)
       .run();
     assert.equal((await team(env, EXPENSE, "POST", `/expense-batches/${lapsed.batch.id}/commit`, commitBody(lapsed.batch))).status, 410);
@@ -436,7 +443,7 @@ describe("approval and commit", () => {
     const proposed = await propose(env, [{ carId, entryDate: "2026-11-30", category: "insurance", amountCents: 1000, note: null }]);
     assert.equal((await approve(env, proposed.batch)).status, 200);
     await requireDb(env)
-      .prepare(`UPDATE team_expense_batch_entries SET amount_cents = 999999 WHERE batch_id = ?`)
+      .prepare(`UPDATE expense_request_entries SET amount_cents = 999999 WHERE request_id = ?`)
       .bind(proposed.batch.id)
       .run();
     const result = await team(env, EXPENSE, "POST", `/expense-batches/${proposed.batch.id}/commit`, commitBody(proposed.batch));
@@ -454,14 +461,14 @@ describe("approval and commit", () => {
     const result = await team(env, EXPENSE, "POST", `/expense-batches/${proposed.batch.id}/commit`, commitBody(proposed.batch));
     assert.equal(result.status, 400);
     assert.equal(await count(env, "expenses"), 0);
-    const row = await requireDb(env).prepare(`SELECT status FROM team_expense_batches WHERE id = ?`).bind(proposed.batch.id).first<{ status: string }>();
+    const row = await requireDb(env).prepare(`SELECT status FROM expense_requests WHERE id = ?`).bind(proposed.batch.id).first<{ status: string }>();
     assert.equal(row?.status, "approved");
   });
 
   test("before migration 0016 is applied the batch routes answer migration_pending", async () => {
     const env = teamEnv();
-    await requireDb(env).prepare(`DROP TABLE team_expense_batch_entries`).bind().run();
-    await requireDb(env).prepare(`DROP TABLE team_expense_batches`).bind().run();
+    await requireDb(env).prepare(`DROP TABLE expense_request_entries`).bind().run();
+    await requireDb(env).prepare(`DROP TABLE expense_requests`).bind().run();
     const carId = await seedCar(env, "BATCH-M1");
     const proposed = await team(env, EXPENSE, "POST", "/expense-batches", {
       entries: [{ carId, entryDate: "2026-11-30", category: "insurance", amountCents: 1000, note: null }],
@@ -479,7 +486,7 @@ describe("spec and approval page", () => {
     assert.match(docs, /No card and no approval means no write/);
     assert.match(docs, /Chris's tap has to happen on the portal approval page/);
     assert.match(docs, /PORTAL_TEAM_EXPENSE_TOKEN/);
-    assert.match(docs, /0016_team_expense_batches\.sql/);
+    assert.match(docs, /0016_expense_requests\.sql/);
   });
 
   test("the approval page holds no token and only talks to the admin-session API", () => {
@@ -490,15 +497,155 @@ describe("spec and approval page", () => {
   });
 
   test("migration 0016 only creates the two batch tables", () => {
-    const sql = readFileSync("migrations/0016_team_expense_batches.sql", "utf8");
+    const sql = readFileSync("migrations/0016_expense_requests.sql", "utf8");
     const statements = sql
       .split("\n")
       .filter((line) => !line.trim().startsWith("--"))
       .join("\n");
     assert.deepEqual([...statements.matchAll(/^\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\s+(\w+(?:\s+INDEX)?)\s*(\w+)?/gim)].map((m) => `${m[1]} ${m[2]} ${m[3] ?? ""}`.trim().toUpperCase()), [
-      "CREATE TABLE TEAM_EXPENSE_BATCHES",
-      "CREATE INDEX IDX_TEAM_EXPENSE_BATCHES_STATUS",
-      "CREATE TABLE TEAM_EXPENSE_BATCH_ENTRIES",
+      "CREATE TABLE EXPENSE_REQUESTS",
+      "CREATE INDEX IDX_EXPENSE_REQUESTS_SOURCE_STATUS",
+      "CREATE TABLE EXPENSE_REQUEST_ENTRIES",
+      "CREATE INDEX IDX_EXPENSE_REQUEST_ENTRIES_REQUEST",
     ]);
+  });
+});
+
+describe("generalized schema", () => {
+  const hash = "a".repeat(64);
+
+  async function insertManagerRequest(env: PortalEnv, accountId: number, carId: number): Promise<number> {
+    const db = requireDb(env);
+    const inserted = await db
+      .prepare(
+        `INSERT INTO expense_requests (source, submitted_by_account_id, status, entry_count, total_cents, summary_hash)
+         VALUES ('manager', ?, 'pending', 1, 1000, ?)`
+      )
+      .bind(accountId, hash)
+      .run();
+    const id = Number(inserted.meta.last_row_id);
+    await db
+      .prepare(
+        `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing)
+         VALUES (?, 1, ?, '2026-11-30', 'insurance', 1000, 'manager-only', 'owner')`
+      )
+      .bind(id, carId)
+      .run();
+    return id;
+  }
+
+  test("CHECK constraints reject invalid source, billing, agent shape, and manager shape", async () => {
+    const env = teamEnv();
+    const carId = await seedCar(env, "BATCH-CK");
+    const db = requireDb(env);
+    const goodAgent = {
+      source: "agent",
+      submitted_by_label: "helm-team-token",
+      agent_name: "Helm",
+      expires_at: "2026-12-06T00:00:00.000Z",
+      entry_count: 1,
+      total_cents: 1000,
+      summary_hash: hash,
+      submitted_by_account_id: null as number | null,
+    };
+    async function insertRequest(extra: Record<string, unknown>) {
+      const row = { ...goodAgent, ...extra };
+      return db
+        .prepare(
+          `INSERT INTO expense_requests (source, submitted_by_label, agent_name, submitted_by_account_id, status, entry_count, total_cents, summary_hash, expires_at)
+           VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)`
+        )
+        .bind(
+          row.source,
+          row.submitted_by_label ?? null,
+          row.agent_name ?? null,
+          row.submitted_by_account_id ?? null,
+          row.entry_count,
+          row.total_cents,
+          row.summary_hash,
+          row.expires_at ?? null
+        )
+        .run();
+    }
+    await assert.rejects(() => insertRequest({ source: "admin" }));
+    await assert.rejects(() => insertRequest({ expires_at: null }));
+    await assert.rejects(() => insertRequest({ agent_name: null }));
+    await assert.rejects(() => insertRequest({ submitted_by_label: null }));
+    await assert.rejects(() =>
+      insertRequest({ source: "manager", submitted_by_label: null, agent_name: null, expires_at: null, submitted_by_account_id: null })
+    );
+    const ok = await insertRequest({});
+    const requestId = Number(ok.meta.last_row_id);
+    await assert.rejects(() =>
+      db
+        .prepare(
+          `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, billing)
+           VALUES (?, 1, ?, '2026-11-30', 'insurance', 1000, 'owner-plus')`
+        )
+        .bind(requestId, carId)
+        .run()
+    );
+    await db
+      .prepare(
+        `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, billing)
+         VALUES (?, 1, ?, '2026-11-30', 'insurance', 1000, 'owner')`
+      )
+      .bind(requestId, carId)
+      .run();
+  });
+
+  test("a manager-source row is not listed or approvable through the agent flow", async () => {
+    const env = teamEnv();
+    const carId = await seedCar(env, "BATCH-MGR");
+    const owner = await call(env, "POST", "/api/portal/admin/owners", { name: "Example Manager", email: "example.manager@example.com" });
+    assert.equal(owner.status, 201, owner.text);
+    const accountId = (owner.data?.owner as { id: number }).id;
+    const managerId = await insertManagerRequest(env, accountId, carId);
+
+    const agent = await propose(env, [{ carId, entryDate: "2026-11-30", category: "insurance", amountCents: 17482, note: "Roamly" }]);
+    assert.equal(agent.status, 201, agent.text);
+
+    const listed = await call(env, "GET", adminPath);
+    assert.equal(listed.status, 200);
+    const batches = listed.data?.batches as { id: number; source: string }[];
+    assert.deepEqual(batches.map((batch) => batch.id), [agent.batch.id]);
+    assert.equal(batches[0].source, "helm-team-token");
+
+    const teamList = await team(env, EXPENSE, "GET", "/expense-batches");
+    assert.equal(teamList.status, 200);
+    assert.deepEqual(((teamList.data?.batches as { id: number }[]) ?? []).map((batch) => batch.id), [agent.batch.id]);
+
+    const hidden = await team(env, EXPENSE, "GET", `/expense-batches/${managerId}`);
+    assert.equal(hidden.status, 404);
+    assert.equal(hidden.data?.error, "batch_not_found");
+
+    const adminGet = await call(env, "GET", `${adminPath}/${managerId}`);
+    assert.equal(adminGet.status, 404);
+
+    const approved = await call(env, "POST", `${adminPath}/${managerId}/approve`, { summaryHash: hash });
+    assert.equal(approved.status, 404);
+
+    const committed = await team(env, EXPENSE, "POST", `/expense-batches/${managerId}/commit`, { summaryHash: hash });
+    assert.equal(committed.status, 404);
+
+    const row = await requireDb(env)
+      .prepare(`SELECT status, source FROM expense_requests WHERE id = ?`)
+      .bind(managerId)
+      .first<{ status: string; source: string }>();
+    assert.deepEqual({ ...row }, { status: "pending", source: "manager" });
+    assert.equal(await count(env, "expenses"), 0);
+  });
+
+  test("agent entries are stored with billing owner and no file key", async () => {
+    const env = teamEnv();
+    const carId = await seedCar(env, "BATCH-BL");
+    const proposed = await propose(env, [{ carId, entryDate: "2026-11-30", category: "insurance", amountCents: 1000, note: "Roamly" }]);
+    assert.equal(proposed.status, 201);
+    const entry = await requireDb(env)
+      .prepare(`SELECT billing, file_key FROM expense_request_entries WHERE request_id = ?`)
+      .bind(proposed.batch.id)
+      .first<{ billing: string; file_key: string | null }>();
+    assert.equal(entry?.billing, "owner");
+    assert.equal(entry?.file_key, null);
   });
 });
