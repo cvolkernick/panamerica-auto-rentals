@@ -12,12 +12,18 @@
  * Approval is a portal admin session action (cookie + CSRF), so the token holder cannot mint it:
  *   GET  /api/portal/admin/team-expense-batches[?status=pending|all]
  *   GET  /api/portal/admin/team-expense-batches/:id
- *   POST /api/portal/admin/team-expense-batches/:id/approve  { summaryHash }
- *   POST /api/portal/admin/team-expense-batches/:id/reject
+ *   POST /api/portal/admin/team-expense-batches/:id/decisions  { summaryHash, version, decisions: [{ position, decision }] }
+ *   POST /api/portal/admin/team-expense-batches/:id/approve    { summaryHash[, version] }  shortcut: approve every pending line
+ *   POST /api/portal/admin/team-expense-batches/:id/reject     {[version]}                 shortcut: decline every pending line
  *
- * Approval and commit both carry the SHA-256 of the canonical entry list, so what an admin
- * approved is what gets written. The commit reads the stored entries, never the request body.
- * No card and no approval means no write.
+ * Each line is decided on its own (migration 0017, expense_request_entries.decision). The batch stays
+ * pending until every line is decided, then it is approved (at least one approved line) or rejected
+ * (none). The commit writes ONLY the approved lines and is refused while any line is still pending.
+ *
+ * Decisions and commit both carry the SHA-256 of the canonical entry list, so what an admin
+ * approved is what gets written. Decisions also carry the batch version (bumped on every decision),
+ * so a page that is out of date gets a 409 instead of overwriting newer data. The commit reads the
+ * stored entries, never the request body. No card and no approval means no write.
  */
 import { randomToken } from "./codec";
 import type { D1Prepared, PortalD1 } from "./d1";
@@ -40,6 +46,7 @@ export type BatchStatus = "pending" | "approved" | "rejected" | "committed";
 export type EffectiveStatus = BatchStatus | "expired";
 
 export type BatchEntry = ExpenseWrite & { carId: number };
+export type Decision = "pending" | "approved" | "declined";
 
 type BatchRow = {
   id: number;
@@ -75,13 +82,15 @@ type EntryRow = {
   file_key: string | null;
   billing: "owner" | "internal";
   expense_id: number | null;
+  decision: Decision;
+  decided_at: string | null;
 };
 
 const BATCH_COLUMNS = `id, created_at, updated_at, version, source, submitted_by_label, agent_name,
   submitted_by_account_id, status, entry_count, total_cents, summary_hash, expires_at, decided_by,
   decided_at, decline_reason, resubmit_of, committed_at, commit_nonce`;
 const ENTRY_COLUMNS = `id, request_id, position, car_id, entry_date, category, amount_cents, note,
-  file_key, billing, expense_id`;
+  file_key, billing, expense_id, decision, decided_at`;
 
 const ENTRY_KEYS = ["carId", "entryDate", "category", "amountCents", "note"];
 
@@ -91,7 +100,8 @@ function migrationPending(): Response {
 
 export function isMissingBatchTable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /no such table:?\s*(\w+\.)?expense_request/i.test(message);
+  // A missing column means migration 0017 (per-line decisions) has not been applied yet.
+  return /no such table:?\s*(\w+\.)?expense_request|no such column:?\s*(\w+\.)?(decision|decided_at)\b/i.test(message);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -243,6 +253,8 @@ async function batchJson(db: PortalD1, loaded: { row: BatchRow; entries: EntryRo
         ...value,
         car: label,
         amount: dollars(value.amountCents),
+        decision: entry.decision,
+        decidedAt: entry.decided_at,
         expenseId: entry.expense_id === null ? null : Number(entry.expense_id),
         // An identical expense already exists (checked at read time). Shown so a retry is not booked twice by mistake.
         existingExpenseId: row.status === "committed" ? null : await existingMatch(db, value),
@@ -250,8 +262,10 @@ async function batchJson(db: PortalD1, loaded: { row: BatchRow; entries: EntryRo
       };
     })
   );
+  const approvedCents = items.filter((item) => item.decision === "approved").reduce((sum, item) => sum + item.amountCents, 0);
   return {
     id: Number(row.id),
+    version: Number(row.version),
     status: effectiveStatus(row, now),
     source: row.submitted_by_label ?? EXPENSE_SOURCE,
     agentName: row.agent_name ?? "",
@@ -263,6 +277,11 @@ async function batchJson(db: PortalD1, loaded: { row: BatchRow; entries: EntryRo
     totalCents: Number(row.total_cents),
     total: dollars(Number(row.total_cents)),
     summaryHash: row.summary_hash,
+    pendingLines: items.filter((item) => item.decision === "pending").length,
+    approvedLines: items.filter((item) => item.decision === "approved").length,
+    declinedLines: items.filter((item) => item.decision === "declined").length,
+    approvedTotalCents: approvedCents,
+    approvedTotal: dollars(approvedCents),
     entries: items,
     summary: items.map((item) => item.line),
     approvalPage: APPROVAL_PAGE,
@@ -345,6 +364,7 @@ async function listForTeam(request: Request, db: PortalD1, now: Date): Promise<R
   return json({
     batches: rows.results.map((row) => ({
       id: Number(row.id),
+      version: Number(row.version),
       status: effectiveStatus(row, iso),
       createdAt: row.created_at,
       expiresAt: row.expires_at,
@@ -404,21 +424,36 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
   const iso = nowIso(now);
   if (row.expires_at !== null && row.expires_at <= iso) return json({ error: "gone", reason: "batch_expired" }, 410);
   if (row.status !== "approved") {
+    // Still pending: nothing is committable until every line has a decision.
+    const pendingLines = loaded.entries.filter((entry) => entry.decision === "pending").length;
     return json(
       {
         error: "forbidden",
         reason: "approval_required",
-        detail: "An admin has not approved this batch. Nothing was written.",
+        detail:
+          pendingLines > 0 && pendingLines < loaded.entries.length
+            ? `${pendingLines} of ${loaded.entries.length} lines still need a decision. Nothing was written.`
+            : "An admin has not approved this batch. Nothing was written.",
+        pendingLines,
         approvalPage: APPROVAL_PAGE,
       },
       403
     );
   }
   if (sent !== row.summary_hash) return json({ error: "conflict", reason: "hash_mismatch" }, 409);
-  const entries = loaded.entries.map(rowEntry);
   // The stored entries must still hash to what was approved (a row edited in D1 would not).
-  if ((await summaryHash(entries)) !== row.summary_hash) return json({ error: "conflict", reason: "hash_mismatch" }, 409);
-  const invalid = await validateEntries(db, entries);
+  if ((await summaryHash(loaded.entries.map(rowEntry))) !== row.summary_hash) {
+    return json({ error: "conflict", reason: "hash_mismatch" }, 409);
+  }
+  // A batch is only 'approved' once every line is decided. A pending line here means the batch was approved
+  // by the pre-0017 code after the migration; refuse and write nothing (re-run the 0017 backfill).
+  if (loaded.entries.some((entry) => entry.decision === "pending")) {
+    return json({ error: "conflict", reason: "lines_undecided" }, 409);
+  }
+  // Only the approved lines are written. Declined lines never are.
+  const approvedRows = loaded.entries.filter((entry) => entry.decision === "approved");
+  if (approvedRows.length === 0) return json({ error: "conflict", reason: "nothing_approved" }, 409);
+  const invalid = await validateEntries(db, approvedRows.map(rowEntry));
   if (invalid) return invalid;
   const actorId = await teamActorId(db);
   if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);
@@ -432,19 +467,21 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
       .prepare(
         `UPDATE expense_requests
          SET status = 'committed', committed_at = ?, commit_nonce = ?, updated_at = ?, version = version + 1
-         WHERE id = ? AND source = 'agent' AND status = 'approved' AND expires_at > ?`
+         WHERE id = ? AND source = 'agent' AND status = 'approved' AND expires_at > ?
+           AND NOT EXISTS (SELECT 1 FROM expense_request_entries WHERE request_id = ? AND decision = 'pending')`
       )
-      .bind(iso, nonce, iso, id, iso),
+      .bind(iso, nonce, iso, id, iso, id),
   ];
-  entries.forEach((entry, index) => {
-    const position = index + 1;
+  approvedRows.forEach((row) => {
+    const position = Number(row.position);
+    const entry = rowEntry(row);
     statements.push(
       db
         .prepare(
           `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by)
            SELECT car_id, entry_date, category, amount_cents, note, ?
            FROM expense_request_entries
-           WHERE request_id = ? AND position = ?
+           WHERE request_id = ? AND position = ? AND decision = 'approved'
              AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
         )
         .bind(actorId, id, position, id, nonce),
@@ -453,7 +490,7 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
       db
         .prepare(
           `UPDATE expense_request_entries SET expense_id = last_insert_rowid()
-           WHERE request_id = ? AND position = ?
+           WHERE request_id = ? AND position = ? AND decision = 'approved'
              AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
         )
         .bind(id, position, id, nonce),
@@ -462,7 +499,7 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
           `INSERT INTO team_write_log (agent_name, action, car_id, entity_id, before_json, after_json)
            SELECT ?, 'expense.create', car_id, expense_id, NULL, ?
            FROM expense_request_entries
-           WHERE request_id = ? AND position = ? AND expense_id IS NOT NULL
+           WHERE request_id = ? AND position = ? AND decision = 'approved' AND expense_id IS NOT NULL
              AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
         )
         .bind(
@@ -491,6 +528,7 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
   if (!done) return json({ error: "server_error" }, 500);
   const expenses: ReturnType<typeof expenseJson>[] = [];
   for (const entry of done.entries) {
+    if (entry.decision !== "approved") continue;
     const expense: ExpenseRow | null =
       entry.expense_id === null ? null : await getExpense(db, Number(entry.car_id), Number(entry.expense_id));
     if (expense) expenses.push(expenseJson(expense));
@@ -527,7 +565,7 @@ export async function routeAdminBatches(
       // A pending batch past its expiry is shown as expired, not as something to approve.
       return json({ batches: status === "pending" ? batches.filter((batch) => batch.status === "pending") : batches });
     }
-    const match = /^\/api\/portal\/admin\/team-expense-batches\/([1-9]\d{0,15})(?:\/(approve|reject))?$/.exec(path);
+    const match = /^\/api\/portal\/admin\/team-expense-batches\/([1-9]\d{0,15})(?:\/(approve|reject|decisions))?$/.exec(path);
     const id = match ? parsePositiveId(match[1]) : null;
     if (!match || id === null) return json({ error: "not_found" }, 404);
     const loaded = await loadBatch(db, id);
@@ -538,50 +576,170 @@ export async function routeAdminBatches(
       return json({ batch: await batchJson(db, loaded, nowIso(now)) });
     }
     if (method !== "POST") return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
-    return await decide(request, db, loaded, action === "approve", actorId, now);
+    return await decide(request, db, loaded, action as "approve" | "reject" | "decisions", actorId, now);
   } catch (error) {
     if (isMissingBatchTable(error)) return migrationPending();
     throw error;
   }
 }
 
+const HASH_PATTERN = /^[0-9a-f]{64}$/;
+
+/** Strict: unknown keys are refused, one decision per position, only approved or declined. */
+export function parseDecisions(
+  body: Record<string, unknown>,
+  entryCount: number
+): { ok: true; decisions: Map<number, "approved" | "declined"> } | { ok: false; fields: FieldErrors } {
+  const fields: FieldErrors = {};
+  for (const key of Object.keys(body)) {
+    if (!["summaryHash", "version", "decisions"].includes(key)) fields[key] = "Not a field a decision can set.";
+  }
+  const raw = body.decisions;
+  const decisions = new Map<number, "approved" | "declined">();
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_BATCH_ENTRIES) {
+    fields.decisions = `Send 1 to ${MAX_BATCH_ENTRIES} decisions.`;
+    return { ok: false, fields };
+  }
+  raw.forEach((item, index) => {
+    const at = `decisions[${index}]`;
+    if (!isRecord(item)) {
+      fields[at] = "Expected an object.";
+      return;
+    }
+    for (const key of Object.keys(item)) if (key !== "position" && key !== "decision") fields[`${at}.${key}`] = "Not a field a decision can set.";
+    const position = item.position;
+    if (typeof position !== "number" || !Number.isSafeInteger(position) || position < 1 || position > entryCount) {
+      fields[`${at}.position`] = "Use a line number from this batch.";
+    } else if (decisions.has(position)) {
+      fields[`${at}.position`] = "Each line can be decided once per request.";
+    }
+    if (item.decision !== "approved" && item.decision !== "declined") {
+      fields[`${at}.decision`] = "Use approved or declined.";
+    }
+    if (Object.keys(fields).every((key) => !key.startsWith(at))) {
+      decisions.set(position as number, item.decision as "approved" | "declined");
+    }
+  });
+  return Object.keys(fields).length > 0 ? { ok: false, fields } : { ok: true, decisions };
+}
+
 async function decide(
   request: Request,
   db: PortalD1,
   loaded: { row: BatchRow; entries: EntryRow[] },
-  approve: boolean,
+  action: "approve" | "reject" | "decisions",
   actorId: number,
   now: Date
 ): Promise<Response> {
   const body = await readJson(request);
   if (!body.ok) return body.response;
-  const sent = isRecord(body.value) ? body.value.summaryHash : undefined;
-  // Approving needs the hash of what the admin was looking at. Rejecting does not.
-  if (approve && (typeof sent !== "string" || !/^[0-9a-f]{64}$/.test(sent))) {
-    return validationError({ summaryHash: "Send the summaryHash shown for this batch." });
-  }
+  const input = isRecord(body.value) ? body.value : {};
   const { row } = loaded;
   const iso = nowIso(now);
-  if (approve && sent !== row.summary_hash) return json({ error: "conflict", reason: "hash_mismatch" }, 409);
-  if (approve && (await summaryHash(loaded.entries.map(rowEntry))) !== row.summary_hash) {
+
+  // What was decided, per line position. approve / reject are shortcuts over every still-pending line.
+  let decisions: Map<number, "approved" | "declined">;
+  if (action === "decisions") {
+    if (!isRecord(body.value)) return validationError({ body: "Expected an object." });
+    const fields: FieldErrors = {};
+    if (typeof input.summaryHash !== "string" || !HASH_PATTERN.test(input.summaryHash)) {
+      fields.summaryHash = "Send the summaryHash shown for this batch.";
+    }
+    if (typeof input.version !== "number" || !Number.isSafeInteger(input.version) || input.version < 1) {
+      fields.version = "Send the version shown for this batch.";
+    }
+    const parsed = parseDecisions(input, loaded.entries.length);
+    if (!parsed.ok) Object.assign(fields, parsed.fields);
+    if (Object.keys(fields).length > 0 || !parsed.ok) return validationError(fields);
+    decisions = parsed.decisions;
+  } else {
+    const fields: FieldErrors = {};
+    for (const key of Object.keys(input)) {
+      if (key !== "summaryHash" && key !== "version") fields[key] = "Not a field a decision can set.";
+    }
+    // Approving needs the hash of what the admin was looking at. Declining does not.
+    if (action === "approve" && (typeof input.summaryHash !== "string" || !HASH_PATTERN.test(input.summaryHash))) {
+      fields.summaryHash = "Send the summaryHash shown for this batch.";
+    }
+    if (input.version !== undefined && (typeof input.version !== "number" || !Number.isSafeInteger(input.version) || input.version < 1)) {
+      fields.version = "Send the version shown for this batch.";
+    }
+    if (Object.keys(fields).length > 0) return validationError(fields);
+    decisions = new Map();
+    for (const entry of loaded.entries) {
+      if (entry.decision === "pending") decisions.set(Number(entry.position), action === "approve" ? "approved" : "declined");
+    }
+  }
+
+  // Terminal or expired batches answer the same way they always did.
+  const before = effectiveStatus(row, iso);
+  if (before === "expired") return json({ error: "gone", reason: "batch_expired" }, 410);
+  if (before !== "pending") return json({ error: "conflict", reason: `batch_${before}` }, 409);
+
+  const sentHash = input.summaryHash;
+  const needsHash = action !== "reject";
+  if (needsHash && sentHash !== row.summary_hash) return json({ error: "conflict", reason: "hash_mismatch" }, 409);
+  // The stored entries must still hash to what the admin was shown (a row edited in D1 would not).
+  if (needsHash && (await summaryHash(loaded.entries.map(rowEntry))) !== row.summary_hash) {
     return json({ error: "conflict", reason: "hash_mismatch" }, 409);
   }
-  const result = await db
-    .prepare(
-      `UPDATE expense_requests
-       SET status = ?, decided_by = ?, decided_at = ?, updated_at = ?, version = version + 1
-       WHERE id = ? AND source = 'agent' AND status = 'pending' AND expires_at > ?`
-    )
-    .bind(approve ? "approved" : "rejected", actorId, iso, iso, Number(row.id), iso)
-    .run();
-  if (Number(result.meta.changes) !== 1) {
-    const current = await loadBatch(db, Number(row.id));
+  const sentVersion = typeof input.version === "number" ? input.version : null;
+  if (sentVersion !== null && sentVersion !== Number(row.version)) {
+    return json({ error: "conflict", reason: "stale_version", version: Number(row.version) }, 409);
+  }
+  const byPosition = new Map(loaded.entries.map((entry) => [Number(entry.position), entry]));
+  for (const position of decisions.keys()) {
+    if (byPosition.get(position)?.decision !== "pending") {
+      return json({ error: "conflict", reason: "line_already_decided", position }, 409);
+    }
+  }
+  if (decisions.size === 0) return json({ error: "conflict", reason: "nothing_to_decide" }, 409);
+  if (typeof db.batch !== "function") throw new Error("d1_batch_unavailable");
+
+  const version = Number(row.version);
+  const id = Number(row.id);
+  // Every statement below is guarded by the batch still being pending at the version the admin saw. D1 runs a
+  // batch as one transaction, one at a time: a second request with the same version finds the version bumped
+  // and changes nothing.
+  const statements: D1Prepared[] = [...decisions].map(([position, decision]) =>
+    db
+      .prepare(
+        `UPDATE expense_request_entries SET decision = ?, decided_at = ?
+         WHERE request_id = ? AND position = ? AND decision = 'pending'
+           AND EXISTS (SELECT 1 FROM expense_requests
+                       WHERE id = ? AND source = 'agent' AND status = 'pending' AND version = ? AND expires_at > ?)`
+      )
+      .bind(decision, iso, id, position, id, version, iso)
+  );
+  // Once no line is pending the batch is decided: approved if any line was approved, otherwise rejected.
+  statements.push(
+    db
+      .prepare(
+        `UPDATE expense_requests
+         SET status = CASE
+               WHEN EXISTS (SELECT 1 FROM expense_request_entries WHERE request_id = ?1 AND decision = 'pending') THEN 'pending'
+               WHEN EXISTS (SELECT 1 FROM expense_request_entries WHERE request_id = ?1 AND decision = 'approved') THEN 'approved'
+               ELSE 'rejected' END,
+             decided_by = ?2,
+             decided_at = CASE
+               WHEN EXISTS (SELECT 1 FROM expense_request_entries WHERE request_id = ?1 AND decision = 'pending') THEN NULL
+               ELSE ?3 END,
+             updated_at = ?3,
+             version = version + 1
+         WHERE id = ?1 AND source = 'agent' AND status = 'pending' AND version = ?4 AND expires_at > ?3`
+      )
+      .bind(id, actorId, iso, version)
+  );
+  const results = (await db.batch(statements)) as { meta?: { changes?: number } }[];
+  const last = results[results.length - 1];
+  if (Number(last?.meta?.changes ?? 0) !== 1) {
+    const current = await loadBatch(db, id);
     const status = current ? effectiveStatus(current.row, iso) : "missing";
     if (status === "expired") return json({ error: "gone", reason: "batch_expired" }, 410);
-    return json({ error: "conflict", reason: `batch_${status}` }, 409);
+    if (status !== "pending") return json({ error: "conflict", reason: `batch_${status}` }, 409);
+    return json({ error: "conflict", reason: "stale_version", version: Number(current?.row.version ?? 0) }, 409);
   }
-  const done = await loadBatch(db, Number(row.id));
+  const done = await loadBatch(db, id);
   if (!done) return json({ error: "server_error" }, 500);
   return json({ batch: await batchJson(db, done, iso) });
 }
-

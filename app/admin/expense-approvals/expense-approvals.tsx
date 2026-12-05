@@ -9,11 +9,14 @@ import { Button } from "@/components/ui/button";
 import type { SessionJson } from "@/lib/portal/types";
 
 // Approval step for expense batches proposed by a team agent (docs/team-connector.md). Nothing is
-// written until an admin approves here, and the approval carries the hash of exactly what is shown.
+// written until an admin approves here. Each line is approved or declined on its own; the commit
+// writes only the approved lines. Every decision carries the hash and version of exactly what is shown.
 // The page only reads and decides through the admin-session API; it holds no token.
 
 const secondaryButton =
   "h-10 border-white/25 bg-transparent px-4 font-heading text-xs tracking-[0.16em] text-white uppercase hover:bg-white/10 hover:text-white";
+const lineDecline =
+  "border-white/25 bg-transparent text-white hover:bg-white/10 hover:text-white";
 const card = "rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8";
 const th = "py-2 pr-4 text-left font-heading text-xs tracking-[0.14em] text-white/55 uppercase";
 const td = "py-3 pr-4 align-top text-white/90";
@@ -27,11 +30,13 @@ type BatchEntry = {
   category: string;
   amount: string;
   note: string | null;
+  decision: "pending" | "approved" | "declined";
   existingExpenseId: number | null;
 };
 
 type Batch = {
   id: number;
+  version: number;
   status: string;
   agentName: string;
   createdAt: string;
@@ -39,6 +44,10 @@ type Batch = {
   total: string;
   entryCount: number;
   summaryHash: string;
+  pendingLines: number;
+  approvedLines: number;
+  declinedLines: number;
+  approvedTotal: string;
   entries: BatchEntry[];
 };
 
@@ -49,6 +58,10 @@ type Gate =
   | { kind: "not-admin" }
   | { kind: "error" }
   | { kind: "ready"; batches: Batch[]; migrationPending: boolean };
+
+function pendingPositions(batch: Batch): number[] {
+  return batch.entries.filter((entry) => entry.decision === "pending").map((entry) => entry.position);
+}
 
 function when(iso: string): string {
   const date = new Date(iso);
@@ -91,23 +104,41 @@ export function ExpenseApprovals() {
     };
   }, [reloadToken]);
 
-  async function decide(batch: Batch, approve: boolean) {
+  // positions: the lines to decide in this request. Approve all / Decline all send every still-pending line.
+  async function decide(batch: Batch, positions: number[], decision: "approved" | "declined") {
     setMessage("");
     setBusy(batch.id);
-    const result = await portalRequest<{ batch: Batch }>(`${LIST_PATH}/${batch.id}/${approve ? "approve" : "reject"}`, {
+    const result = await portalRequest<{ batch: Batch }>(`${LIST_PATH}/${batch.id}/decisions`, {
       method: "POST",
-      body: approve ? { summaryHash: batch.summaryHash } : {},
+      body: {
+        summaryHash: batch.summaryHash,
+        version: batch.version,
+        decisions: positions.map((position) => ({ position, decision })),
+      },
     });
     setBusy(null);
+    const verb = decision === "approved" ? "approved" : "declined";
     if (!result.ok) {
       const reason = result.error?.reason;
       setMessage(
         reason === "batch_expired"
           ? `Batch ${batch.id} expired. Ask for a new proposal.`
-          : `Batch ${batch.id} could not be ${approve ? "approved" : "rejected"} (${reason ?? "error"}). Reload and check.`
+          : reason === "stale_version" || reason === "line_already_decided"
+            ? `Batch ${batch.id} changed since this page loaded, so nothing was saved. The page was reloaded; check it and decide again.`
+            : `Batch ${batch.id} could not be ${verb} (${reason ?? "error"}). Reload and check.`
+      );
+    } else if (result.data?.batch.pendingLines === 0) {
+      const done = result.data.batch;
+      setMessage(
+        done.approvedLines > 0
+          ? `Batch ${batch.id} decided: ${done.approvedLines} approved (${done.approvedTotal}), ${done.declinedLines} declined. The agent can now write the approved lines, once.`
+          : `Batch ${batch.id} decided: all ${done.declinedLines} lines declined. Nothing will be written.`
       );
     } else {
-      setMessage(approve ? `Batch ${batch.id} approved. The agent can now write exactly these entries, once.` : `Batch ${batch.id} rejected.`);
+      const left = result.data?.batch.pendingLines ?? 0;
+      setMessage(
+        `Saved. ${left} ${left === 1 ? "line is" : "lines are"} still waiting. The agent can write only after every line has a decision.`
+      );
     }
     setReloadToken((value) => value + 1);
   }
@@ -134,7 +165,7 @@ export function ExpenseApprovals() {
       title="Expense approvals"
       lede={
         <>
-          Expenses an agent proposes wait here. Nothing is saved until you approve the exact list below.{" "}
+          Expenses an agent proposes wait here. Nothing is saved until you approve, and only the lines you approve are saved.{" "}
           <Link href="/admin/" className="text-gold hover:underline">
             Back to owners and cars
           </Link>
@@ -143,7 +174,7 @@ export function ExpenseApprovals() {
       }
       actions={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
     >
-      {gate.migrationPending ? <PortalNotice>Expense approvals are not set up yet (migration 0016 pending).</PortalNotice> : null}
+      {gate.migrationPending ? <PortalNotice>Expense approvals are not set up yet (migrations 0016 and 0017 pending).</PortalNotice> : null}
       {message ? <PortalNotice>{message}</PortalNotice> : null}
       {!gate.migrationPending && gate.batches.length === 0 ? (
         <PortalNotice>Nothing is waiting for approval.</PortalNotice>
@@ -165,37 +196,81 @@ export function ExpenseApprovals() {
                 <th className={th}>Category</th>
                 <th className={th}>Amount</th>
                 <th className={th}>Note</th>
+                <th className={th}>Decision</th>
               </tr>
             </thead>
             <tbody>
               {batch.entries.map((entry) => (
-                <tr key={entry.position} className="border-t border-white/10">
+                <tr
+                  key={entry.position}
+                  className={`border-t border-white/10 ${entry.decision === "declined" ? "opacity-60" : ""}`}
+                  aria-label={`Line ${entry.position}, ${entry.decision}`}
+                >
                   <td className={td}>{entry.car}</td>
                   <td className={`${td} tabular-nums`}>{entry.entryDate}</td>
                   <td className={td}>{entry.category}</td>
-                  <td className={`${td} tabular-nums`}>{entry.amount}</td>
+                  <td className={`${td} tabular-nums ${entry.decision === "declined" ? "line-through" : ""}`}>{entry.amount}</td>
                   <td className={td}>
                     {entry.note ?? <span className="text-white/55">No note</span>}
                     {entry.existingExpenseId !== null ? (
                       <span className="mt-1 block text-xs text-gold">Same entry already exists (expense {entry.existingExpenseId}).</span>
                     ) : null}
                   </td>
+                  <td className={`${td} whitespace-nowrap`}>
+                    {entry.decision === "pending" ? (
+                      <span className="flex gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={busy === batch.id}
+                          aria-label={`Approve line ${entry.position}`}
+                          onClick={() => void decide(batch, [entry.position], "approved")}
+                        >
+                          Approve
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          className={lineDecline}
+                          disabled={busy === batch.id}
+                          aria-label={`Decline line ${entry.position}`}
+                          onClick={() => void decide(batch, [entry.position], "declined")}
+                        >
+                          Decline
+                        </Button>
+                      </span>
+                    ) : entry.decision === "approved" ? (
+                      <span className="font-heading text-xs tracking-[0.14em] text-gold uppercase">Approved</span>
+                    ) : (
+                      <span className="font-heading text-xs tracking-[0.14em] text-white/60 uppercase">Declined</span>
+                    )}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
-          <div className="mt-6 flex flex-wrap gap-3">
-            <Button type="button" disabled={busy === batch.id} onClick={() => void decide(batch, true)}>
-              {busy === batch.id ? "Working" : "Approve these entries"}
+          <p className="mt-4 text-sm text-white/60">
+            {batch.entryCount - batch.pendingLines} of {batch.entryCount} lines decided
+            {batch.approvedLines > 0 ? `, ${batch.approvedTotal} approved so far` : ""}. Each decision is final. Nothing is saved until
+            every line has one.
+          </p>
+          <div className="mt-4 flex flex-wrap gap-3">
+            <Button
+              type="button"
+              disabled={busy === batch.id || batch.pendingLines === 0}
+              onClick={() => void decide(batch, pendingPositions(batch), "approved")}
+            >
+              {busy === batch.id ? "Working" : "Approve all"}
             </Button>
             <Button
               type="button"
               variant="outline"
               className={secondaryButton}
-              disabled={busy === batch.id}
-              onClick={() => void decide(batch, false)}
+              disabled={busy === batch.id || batch.pendingLines === 0}
+              onClick={() => void decide(batch, pendingPositions(batch), "declined")}
             >
-              Reject
+              Decline all
             </Button>
           </div>
         </section>

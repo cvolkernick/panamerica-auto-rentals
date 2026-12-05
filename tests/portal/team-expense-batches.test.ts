@@ -7,6 +7,7 @@ import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
 import { parseProposal, summaryHash } from "../../lib/portal/team-expense-batches";
 import { resetTeamRateLimit, TEAM_SCOPES } from "../../lib/portal/team";
+import { createMemoryD1, loadMigrationSql } from "./memory-d1";
 import { call, devEnv, PANAMERICA, requireDb } from "./support";
 
 const FULL = "f".repeat(24) + "-full-team-token-0123456789";
@@ -78,6 +79,7 @@ async function seedCar(env: PortalEnv, plate: string, model = "Corolla"): Promis
 
 type Batch = {
   id: number;
+  version: number;
   status: string;
   summaryHash: string;
   summary: string[];
@@ -647,5 +649,544 @@ describe("generalized schema", () => {
       .first<{ billing: string; file_key: string | null }>();
     assert.equal(entry?.billing, "owner");
     assert.equal(entry?.file_key, null);
+  });
+});
+
+// ---- per-line decisions (migration 0017) ------------------------------------------------------------
+
+type LineBatch = Omit<Batch, "entries"> & {
+  pendingLines: number;
+  approvedLines: number;
+  declinedLines: number;
+  approvedTotalCents: number;
+  entries: (Batch["entries"][number] & { position: number; decision: string; expenseId: number | null })[];
+};
+
+const ROAMLY = [
+  { plate: "24EWUH", model: "Corolla", amountCents: 17482 },
+  { plate: "26EWUH", model: "Model 3", amountCents: 16572 },
+  { plate: "25EWUH", model: "Corolla", amountCents: 16664 },
+  { plate: "SQRL59", model: "Soul", amountCents: 7474 },
+];
+
+async function proposeRoamly(env: PortalEnv): Promise<{ batch: LineBatch; carIds: number[] }> {
+  const carIds: number[] = [];
+  for (const car of ROAMLY) carIds.push(await seedCar(env, car.plate, car.model));
+  const proposed = await propose(
+    env,
+    ROAMLY.map((car, index) => ({
+      carId: carIds[index],
+      entryDate: "2026-11-30",
+      category: "insurance",
+      amountCents: car.amountCents,
+      note: "Roamly",
+    }))
+  );
+  assert.equal(proposed.status, 201, proposed.text);
+  return { batch: proposed.batch as LineBatch, carIds };
+}
+
+function decisionsBody(batch: { summaryHash: string; version: number }, decisions: [number, string][]) {
+  return {
+    summaryHash: batch.summaryHash,
+    version: batch.version,
+    decisions: decisions.map(([position, decision]) => ({ position, decision })),
+  };
+}
+
+async function decideLines(env: PortalEnv, batch: { id: number; summaryHash: string; version: number }, decisions: [number, string][]) {
+  return call(env, "POST", `${adminPath}/${batch.id}/decisions`, decisionsBody(batch, decisions));
+}
+
+async function currentBatch(env: PortalEnv, id: number): Promise<LineBatch> {
+  const result = await call(env, "GET", `${adminPath}/${id}`);
+  assert.equal(result.status, 200, result.text);
+  return result.data?.batch as LineBatch;
+}
+
+describe("per-line decisions", () => {
+  test("a proposed batch starts with every line pending and reports per-line status and a version", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    assert.equal(batch.status, "pending");
+    assert.equal(batch.version, 1);
+    assert.equal(batch.pendingLines, 4);
+    assert.equal(batch.approvedLines, 0);
+    assert.equal(batch.declinedLines, 0);
+    assert.deepEqual(batch.entries.map((entry) => entry.decision), ["pending", "pending", "pending", "pending"]);
+    const viaTeam = await team(env, EXPENSE, "GET", `/expense-batches/${batch.id}`);
+    assert.deepEqual(
+      ((viaTeam.data?.batch as LineBatch).entries).map((entry) => [entry.position, entry.decision]),
+      [[1, "pending"], [2, "pending"], [3, "pending"], [4, "pending"]]
+    );
+  });
+
+  test("one line at a time: the batch stays pending, bumps the version, and cannot be committed until every line is decided", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const first = await decideLines(env, batch, [[1, "approved"]]);
+    assert.equal(first.status, 200, first.text);
+    const afterFirst = first.data?.batch as LineBatch;
+    assert.equal(afterFirst.status, "pending");
+    assert.equal(afterFirst.version, 2);
+    assert.equal(afterFirst.pendingLines, 3);
+    assert.equal(afterFirst.approvedLines, 1);
+    assert.equal(afterFirst.entries[0].decision, "approved");
+
+    const second = await decideLines(env, afterFirst, [[2, "declined"]]);
+    assert.equal(second.status, 200, second.text);
+    const afterSecond = second.data?.batch as LineBatch;
+    assert.equal(afterSecond.status, "pending");
+    assert.equal(afterSecond.version, 3);
+    assert.deepEqual(afterSecond.entries.map((entry) => entry.decision), ["approved", "declined", "pending", "pending"]);
+
+    // Commit is refused while any line is pending, and writes nothing.
+    const refused = await team(env, EXPENSE, "POST", `/expense-batches/${batch.id}/commit`, commitBody(batch));
+    assert.equal(refused.status, 403);
+    assert.equal(refused.data?.reason, "approval_required");
+    assert.equal(refused.data?.pendingLines, 2);
+    assert.equal(await count(env, "expenses"), 0);
+    assert.equal(await count(env, "team_write_log"), 0);
+    // The summary hash never changes with decisions.
+    assert.equal(afterSecond.summaryHash, batch.summaryHash);
+  });
+
+  test("mixed decisions: approve 3, decline 1 -> batch approved, commit writes only the 3 approved lines", async () => {
+    const env = teamEnv();
+    const { batch, carIds } = await proposeRoamly(env);
+    const decided = await decideLines(env, batch, [[1, "approved"], [2, "approved"], [3, "approved"], [4, "declined"]]);
+    assert.equal(decided.status, 200, decided.text);
+    const approved = decided.data?.batch as LineBatch;
+    assert.equal(approved.status, "approved");
+    assert.equal(approved.pendingLines, 0);
+    assert.equal(approved.approvedLines, 3);
+    assert.equal(approved.declinedLines, 1);
+    assert.equal(approved.approvedTotalCents, 17482 + 16572 + 16664);
+    assert.equal(await count(env, "expenses"), 0, "deciding writes nothing");
+
+    const committed = await team(env, EXPENSE, "POST", `/expense-batches/${batch.id}/commit`, commitBody(batch));
+    assert.equal(committed.status, 201, committed.text);
+    const done = committed.data?.batch as LineBatch;
+    assert.equal(done.status, "committed");
+    assert.deepEqual(done.entries.map((entry) => [entry.decision, entry.expenseId !== null]), [
+      ["approved", true],
+      ["approved", true],
+      ["approved", true],
+      ["declined", false],
+    ]);
+    const expenses = committed.data?.expenses as { id: number; amountCents: number }[];
+    assert.deepEqual(expenses.map((expense) => expense.amountCents), [17482, 16572, 16664]);
+
+    const rows = await requireDb(env)
+      .prepare(`SELECT car_id, amount_cents FROM expenses ORDER BY id`)
+      .bind()
+      .all<{ car_id: number; amount_cents: number }>();
+    assert.deepEqual(rows.results.map((row) => [row.car_id, row.amount_cents]), [
+      [carIds[0], 17482],
+      [carIds[1], 16572],
+      [carIds[2], 16664],
+    ]);
+    const logs = await requireDb(env)
+      .prepare(`SELECT car_id, entity_id, after_json FROM team_write_log ORDER BY id`)
+      .bind()
+      .all<{ car_id: number; entity_id: number; after_json: string }>();
+    assert.equal(logs.results.length, 3, "one write_log row per written line, none for the declined line");
+    assert.deepEqual(logs.results.map((log) => (JSON.parse(log.after_json) as { batchPosition: number }).batchPosition), [1, 2, 3]);
+    assert.deepEqual(logs.results.map((log) => log.entity_id), expenses.map((expense) => expense.id));
+    assert.ok(!logs.results.some((log) => log.car_id === carIds[3]), "no row for the declined Soul line");
+
+    // Replay (sequential and parallel) is a 409 and writes nothing more.
+    const again = await team(env, EXPENSE, "POST", `/expense-batches/${batch.id}/commit`, commitBody(batch));
+    assert.equal(again.status, 409);
+    assert.equal(again.data?.reason, "already_committed");
+    assert.equal(await count(env, "expenses"), 3);
+    assert.equal(await count(env, "team_write_log"), 3);
+  });
+
+  test("a non-contiguous approval writes the right lines with the right batchPosition, and parallel commits write once", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const decided = await decideLines(env, batch, [[1, "declined"], [2, "approved"], [3, "declined"], [4, "approved"]]);
+    assert.equal(decided.status, 200, decided.text);
+    const path = `/expense-batches/${batch.id}/commit`;
+    const results = await Promise.all([
+      team(env, EXPENSE, "POST", path, commitBody(batch)),
+      team(env, EXPENSE, "POST", path, commitBody(batch)),
+    ]);
+    assert.deepEqual(results.map((result) => result.status).sort(), [201, 409]);
+    assert.equal(await count(env, "expenses"), 2);
+    const logs = await requireDb(env).prepare(`SELECT after_json FROM team_write_log ORDER BY id`).bind().all<{ after_json: string }>();
+    assert.deepEqual(
+      logs.results.map((log) => {
+        const after = JSON.parse(log.after_json) as { batchPosition: number; amountCents: number };
+        return [after.batchPosition, after.amountCents];
+      }),
+      [[2, 16572], [4, 7474]]
+    );
+    const wrongHash = await team(env, EXPENSE, "POST", path, { summaryHash: "0".repeat(64) });
+    assert.equal(wrongHash.status, 409);
+  });
+
+  test("all lines declined -> batch rejected, nothing written, commit refused", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const decided = await decideLines(env, batch, [[1, "declined"], [2, "declined"], [3, "declined"], [4, "declined"]]);
+    assert.equal(decided.status, 200, decided.text);
+    const rejected = decided.data?.batch as LineBatch;
+    assert.equal(rejected.status, "rejected");
+    assert.equal(rejected.declinedLines, 4);
+    const commit = await team(env, EXPENSE, "POST", `/expense-batches/${batch.id}/commit`, commitBody(batch));
+    assert.equal(commit.status, 409);
+    assert.equal(commit.data?.reason, "batch_rejected");
+    assert.equal(await count(env, "expenses"), 0);
+    assert.equal(await count(env, "team_write_log"), 0);
+  });
+
+  test("declining the last pending line of a partly approved batch approves the batch; declining the last of a declined one rejects it", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const a = await decideLines(env, batch, [[1, "approved"], [2, "declined"], [3, "declined"]]);
+    assert.equal((a.data?.batch as LineBatch).status, "pending");
+    const b = await decideLines(env, a.data?.batch as LineBatch, [[4, "declined"]]);
+    assert.equal((b.data?.batch as LineBatch).status, "approved");
+    assert.equal((b.data?.batch as LineBatch).approvedLines, 1);
+  });
+
+  test("Approve all and Decline all are shortcuts over the lines still pending", async () => {
+    const env = teamEnv();
+    const first = await proposeRoamly(env);
+    const some = await decideLines(env, first.batch, [[2, "declined"]]);
+    const afterSome = some.data?.batch as LineBatch;
+    const all = await call(env, "POST", `${adminPath}/${first.batch.id}/approve`, {
+      summaryHash: afterSome.summaryHash,
+      version: afterSome.version,
+    });
+    assert.equal(all.status, 200, all.text);
+    const approvedAll = all.data?.batch as LineBatch;
+    assert.equal(approvedAll.status, "approved");
+    assert.deepEqual(approvedAll.entries.map((entry) => entry.decision), ["approved", "declined", "approved", "approved"]);
+    const committed = await team(env, EXPENSE, "POST", `/expense-batches/${first.batch.id}/commit`, commitBody(first.batch));
+    assert.equal(committed.status, 201, committed.text);
+    assert.equal(await count(env, "expenses"), 3);
+
+    const second = await propose(env, [
+      { carId: first.carIds[0], entryDate: "2026-11-29", category: "fuel", amountCents: 500, note: "a" },
+      { carId: first.carIds[0], entryDate: "2026-11-29", category: "fuel", amountCents: 600, note: "b" },
+    ]);
+    const declined = await call(env, "POST", `${adminPath}/${second.batch.id}/reject`, {});
+    assert.equal(declined.status, 200, declined.text);
+    assert.equal((declined.data?.batch as LineBatch).status, "rejected");
+    assert.equal((declined.data?.batch as LineBatch).declinedLines, 2);
+  });
+
+  test("stale data is a 409: an old version, an already decided line, and a wrong hash change nothing", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const ok = await decideLines(env, batch, [[1, "approved"]]);
+    assert.equal(ok.status, 200, ok.text);
+
+    // Same (now stale) version again, even for a different line.
+    const stale = await decideLines(env, batch, [[2, "declined"]]);
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data?.reason, "stale_version");
+    assert.equal(stale.data?.version, 2);
+
+    // Fresh version, but a line that is already decided.
+    const fresh = await currentBatch(env, batch.id);
+    const again = await decideLines(env, fresh, [[1, "declined"]]);
+    assert.equal(again.status, 409);
+    assert.equal(again.data?.reason, "line_already_decided");
+
+    const wrongHash = await call(env, "POST", `${adminPath}/${batch.id}/decisions`, {
+      ...decisionsBody(fresh, [[2, "approved"]]),
+      summaryHash: "0".repeat(64),
+    });
+    assert.equal(wrongHash.status, 409);
+    assert.equal(wrongHash.data?.reason, "hash_mismatch");
+
+    const after = await currentBatch(env, batch.id);
+    assert.deepEqual(after.entries.map((entry) => entry.decision), ["approved", "pending", "pending", "pending"]);
+    assert.equal(after.version, 2);
+    // The legacy shortcut checks a version too when one is sent.
+    const staleAll = await call(env, "POST", `${adminPath}/${batch.id}/approve`, { summaryHash: batch.summaryHash, version: 1 });
+    assert.equal(staleAll.status, 409);
+    assert.equal(staleAll.data?.reason, "stale_version");
+  });
+
+  test("two parallel decisions at the same version: one wins, the other is a 409 and changes nothing", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const results = await Promise.all([
+      decideLines(env, batch, [[1, "approved"], [2, "approved"]]),
+      decideLines(env, batch, [[3, "declined"], [4, "declined"]]),
+    ]);
+    assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+    const after = await currentBatch(env, batch.id);
+    assert.equal(after.version, 2);
+    assert.equal(after.pendingLines, 2);
+    assert.equal(after.entries.filter((entry) => entry.decision !== "pending").length, 2);
+  });
+
+  test("bad decision bodies are 400 and change nothing", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const path = `${adminPath}/${batch.id}/decisions`;
+    const good = decisionsBody(batch, [[1, "approved"]]);
+    const bad: [string, unknown][] = [
+      ["no body fields", {}],
+      ["no version", { summaryHash: batch.summaryHash, decisions: good.decisions }],
+      ["no hash", { version: 1, decisions: good.decisions }],
+      ["empty decisions", { ...good, decisions: [] }],
+      ["position 0", decisionsBody(batch, [[0, "approved"]])],
+      ["position past the end", decisionsBody(batch, [[5, "approved"]])],
+      ["duplicate position", decisionsBody(batch, [[1, "approved"], [1, "declined"]])],
+      ["pending is not a decision", decisionsBody(batch, [[1, "pending"]])],
+      ["unknown decision", decisionsBody(batch, [[1, "maybe"]])],
+      ["extra key", { ...good, status: "approved" }],
+      ["extra decision key", { ...good, decisions: [{ position: 1, decision: "approved", billing: "internal" }] }],
+    ];
+    for (const [label, body] of bad) {
+      const result = await call(env, "POST", path, body);
+      assert.equal(result.status, 400, label);
+    }
+    const after = await currentBatch(env, batch.id);
+    assert.equal(after.pendingLines, 4);
+    assert.equal(after.version, 1);
+  });
+
+  test("an expired batch cannot be decided (410), and an approved line of an expired batch cannot be committed", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const partly = await decideLines(env, batch, [[1, "approved"]]);
+    assert.equal(partly.status, 200);
+    await requireDb(env)
+      .prepare(`UPDATE expense_requests SET expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`)
+      .bind(batch.id)
+      .run();
+    const late = await decideLines(env, partly.data?.batch as LineBatch, [[2, "approved"]]);
+    assert.equal(late.status, 410);
+    assert.equal((await team(env, EXPENSE, "POST", `/expense-batches/${batch.id}/commit`, commitBody(batch))).status, 410);
+    assert.equal(await count(env, "expenses"), 0);
+  });
+
+  test("auth is unchanged: team tokens get 401 on the decisions route, non-admins get 403, nothing changes", async () => {
+    const env = teamEnv();
+    const { batch } = await proposeRoamly(env);
+    const path = `${adminPath}/${batch.id}/decisions`;
+    const body = decisionsBody(batch, [[1, "approved"]]);
+    const signedOut: PortalEnv = { DB: env.DB, PORTAL_TEAM_TOKEN: FULL, PORTAL_TEAM_EXPENSE_TOKEN: EXPENSE };
+    assert.equal((await call(signedOut, "POST", path, body)).status, 401);
+    for (const token of [EXPENSE, FULL, READ]) {
+      const viaToken = await handlePortal(
+        new Request(`http://127.0.0.1${path}`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "x-agent-name": AGENT, "content-type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        { ...signedOut, PORTAL_TEAM_READ_TOKEN: READ }
+      );
+      assert.equal(viaToken.status, 401);
+    }
+    const owner = await call(env, "POST", "/api/portal/admin/owners", { name: "Dealer Partner", email: "dealer.partner@example.com" });
+    assert.equal(owner.status, 201);
+    const nonAdmin = await call({ ...env, PORTAL_DEV_EMAIL: "dealer.partner@example.com" }, "POST", path, body);
+    assert.equal(nonAdmin.status, 403);
+    // The expense token cannot decide through the team API either.
+    const viaTeam = await team(env, EXPENSE, "POST", `/expense-batches/${batch.id}/decisions`, body);
+    assert.equal(viaTeam.status, 403);
+    const after = await currentBatch(env, batch.id);
+    assert.equal(after.pendingLines, 4);
+    assert.equal(await count(env, "expenses"), 0);
+  });
+
+  test("a manager-source request is still invisible to the per-line route", async () => {
+    const env = teamEnv();
+    const carId = await seedCar(env, "BATCH-PL-MGR");
+    const owner = await call(env, "POST", "/api/portal/admin/owners", { name: "Example Manager", email: "example.manager@example.com" });
+    const accountId = (owner.data?.owner as { id: number }).id;
+    const inserted = await requireDb(env)
+      .prepare(
+        `INSERT INTO expense_requests (source, submitted_by_account_id, status, entry_count, total_cents, summary_hash)
+         VALUES ('manager', ?, 'pending', 1, 1000, ?)`
+      )
+      .bind(accountId, "a".repeat(64))
+      .run();
+    const id = Number(inserted.meta.last_row_id);
+    await requireDb(env)
+      .prepare(
+        `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing)
+         VALUES (?, 1, ?, '2026-11-30', 'insurance', 1000, 'm', 'owner')`
+      )
+      .bind(id, carId)
+      .run();
+    const result = await call(env, "POST", `${adminPath}/${id}/decisions`, {
+      summaryHash: "a".repeat(64),
+      version: 1,
+      decisions: [{ position: 1, decision: "approved" }],
+    });
+    assert.equal(result.status, 404);
+    const row = await requireDb(env).prepare(`SELECT decision FROM expense_request_entries WHERE request_id = ?`).bind(id).first<{ decision: string }>();
+    assert.equal(row?.decision, "pending");
+  });
+});
+
+describe("batch proposed under the 0016 schema", () => {
+  /** Inserts a batch exactly the way the 0016 code did (no decision column), on a database at 0016. */
+  async function oldBatch(env: PortalEnv, carIds: number[], status: "pending" | "approved" | "rejected" = "pending") {
+    const entries = carIds.map((carId, index) => ({
+      carId,
+      entryDate: "2026-11-30",
+      category: "insurance" as const,
+      amountCents: ROAMLY[index].amountCents,
+      note: "Roamly",
+    }));
+    const hash = await summaryHash(entries);
+    const db = requireDb(env);
+    const expires = new Date(Date.now() + 60 * 60 * 1000).toISOString();
+    const inserted = await db
+      .prepare(
+        `INSERT INTO expense_requests (source, submitted_by_label, agent_name, status, entry_count, total_cents, summary_hash, expires_at, decided_at)
+         VALUES ('agent', 'helm-team-token', ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(AGENT, status, entries.length, entries.reduce((sum, entry) => sum + entry.amountCents, 0), hash, expires, status === "pending" ? null : "2026-12-05T20:00:00.000Z")
+      .run();
+    const id = Number(inserted.meta.last_row_id);
+    for (const [index, entry] of entries.entries()) {
+      await db
+        .prepare(
+          `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'owner')`
+        )
+        .bind(id, index + 1, entry.carId, entry.entryDate, entry.category, entry.amountCents, entry.note)
+        .run();
+    }
+    return { id, hash };
+  }
+
+  async function oldEnv() {
+    const db = createMemoryD1({ through: "0016" });
+    const env = teamEnv({ DB: db });
+    const carIds: number[] = [];
+    for (const car of ROAMLY) carIds.push(await seedCar(env, car.plate, car.model));
+    return { db, env, carIds };
+  }
+
+  test("before 0017 the new code answers migration_pending and writes nothing", async () => {
+    const { env, carIds } = await oldEnv();
+    const old = await oldBatch(env, carIds);
+    assert.equal((await call(env, "GET", adminPath)).status, 409);
+    const refused = await team(env, EXPENSE, "GET", `/expense-batches/${old.id}`);
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data?.reason, "migration_pending");
+    const commit = await team(env, EXPENSE, "POST", `/expense-batches/${old.id}/commit`, { summaryHash: old.hash });
+    assert.equal(commit.status, 409);
+    assert.equal(await count(env, "expenses"), 0);
+  });
+
+  test("after 0017 an old pending batch keeps its hash, defaults to pending lines, and is decidable per line and committable", async () => {
+    const { db, env, carIds } = await oldEnv();
+    const old = await oldBatch(env, carIds);
+    db.exec(loadMigrationSql("0017_expense_entry_decisions.sql"));
+
+    const listed = await call(env, "GET", adminPath);
+    assert.equal(listed.status, 200, listed.text);
+    const batches = listed.data?.batches as LineBatch[];
+    assert.equal(batches.length, 1);
+    const batch = batches[0];
+    assert.equal(batch.id, old.id);
+    assert.equal(batch.summaryHash, old.hash, "the summary hash does not change");
+    assert.equal(batch.version, 1);
+    assert.equal(batch.status, "pending");
+    assert.deepEqual(batch.entries.map((entry) => entry.decision), ["pending", "pending", "pending", "pending"]);
+
+    const decided = await decideLines(env, batch, [[1, "approved"], [2, "approved"], [3, "approved"], [4, "declined"]]);
+    assert.equal(decided.status, 200, decided.text);
+    const committed = await team(env, EXPENSE, "POST", `/expense-batches/${old.id}/commit`, { summaryHash: old.hash });
+    assert.equal(committed.status, 201, committed.text);
+    assert.equal(await count(env, "expenses"), 3);
+    assert.equal(await count(env, "team_write_log"), 3);
+    assert.equal((await team(env, EXPENSE, "POST", `/expense-batches/${old.id}/commit`, { summaryHash: old.hash })).status, 409);
+  });
+
+  test("a batch the old code already approved or rejected is backfilled by 0017 and still commits", async () => {
+    const { db, env, carIds } = await oldEnv();
+    const approved = await oldBatch(env, carIds, "approved");
+    const rejected = await oldBatch(env, carIds, "rejected");
+    db.exec(loadMigrationSql("0017_expense_entry_decisions.sql"));
+    assert.deepEqual((await currentBatch(env, approved.id)).entries.map((entry) => entry.decision), ["approved", "approved", "approved", "approved"]);
+    assert.deepEqual((await currentBatch(env, rejected.id)).entries.map((entry) => entry.decision), ["declined", "declined", "declined", "declined"]);
+    const committed = await team(env, EXPENSE, "POST", `/expense-batches/${approved.id}/commit`, { summaryHash: approved.hash });
+    assert.equal(committed.status, 201, committed.text);
+    assert.equal(await count(env, "expenses"), 4);
+    assert.equal((await team(env, EXPENSE, "POST", `/expense-batches/${rejected.id}/commit`, { summaryHash: rejected.hash })).status, 409);
+    // The backfill is idempotent.
+    db.exec(loadMigrationSql("0017_expense_entry_decisions.sql").split("-- Backfill")[1].replace(/^[^\n]*\n/, ""));
+    assert.equal(await count(env, "expenses"), 4);
+  });
+
+  test("a 0016-style pending batch still works if 0018 is applied before 0017 (the go-live order after PR #71)", async () => {
+    const { db, env, carIds } = await oldEnv();
+    const old = await oldBatch(env, carIds);
+    db.exec(loadMigrationSql("0018_expense_files.sql"));
+    // New code before 0017 still answers migration_pending (the decision column is missing).
+    const pending = await team(env, EXPENSE, "GET", `/expense-batches/${old.id}`);
+    assert.equal(pending.status, 409);
+    assert.equal(pending.data?.reason, "migration_pending");
+    db.exec(loadMigrationSql("0017_expense_entry_decisions.sql"));
+    const listed = await call(env, "GET", adminPath);
+    assert.equal(listed.status, 200, listed.text);
+    const batch = (listed.data?.batches as LineBatch[])[0];
+    assert.equal(batch.id, old.id);
+    assert.equal(batch.summaryHash, old.hash, "the summary hash does not change after 0018 or 0017");
+    assert.deepEqual(batch.entries.map((entry) => entry.decision), ["pending", "pending", "pending", "pending"]);
+    const decided = await decideLines(env, batch, [[1, "approved"], [2, "approved"], [3, "approved"], [4, "declined"]]);
+    assert.equal(decided.status, 200, decided.text);
+    const committed = await team(env, EXPENSE, "POST", `/expense-batches/${old.id}/commit`, { summaryHash: old.hash });
+    assert.equal(committed.status, 201, committed.text);
+    assert.equal(await count(env, "expenses"), 3);
+    assert.equal(await count(env, "team_write_log"), 3);
+  });
+
+  test("a batch the old code approved after 0017 was applied (lines still pending) is refused, not half-written", async () => {
+    const { db, env, carIds } = await oldEnv();
+    const old = await oldBatch(env, carIds);
+    db.exec(loadMigrationSql("0017_expense_entry_decisions.sql"));
+    // What the 0016 code does on approve: only the batch row changes.
+    await requireDb(env)
+      .prepare(`UPDATE expense_requests SET status = 'approved', decided_at = '2026-12-05T20:00:00.000Z', version = 2 WHERE id = ?`)
+      .bind(old.id)
+      .run();
+    const refused = await team(env, EXPENSE, "POST", `/expense-batches/${old.id}/commit`, { summaryHash: old.hash });
+    assert.equal(refused.status, 409);
+    assert.equal(refused.data?.reason, "lines_undecided");
+    assert.equal(await count(env, "expenses"), 0);
+  });
+});
+
+describe("migration 0017", () => {
+  test("only adds the two entry columns and a backfill; the summary hash column is untouched", () => {
+    const sql = readFileSync("migrations/0017_expense_entry_decisions.sql", "utf8");
+    const statements = sql
+      .split("\n")
+      .filter((line) => !line.trim().startsWith("--"))
+      .join("\n");
+    assert.deepEqual(
+      [...statements.matchAll(/^\s*(CREATE|ALTER|DROP|INSERT|UPDATE|DELETE)\s+(\w+)\s*(\w+)?/gim)].map((m) => `${m[1]} ${m[2]} ${m[3] ?? ""}`.trim().toUpperCase()),
+      ["ALTER TABLE EXPENSE_REQUEST_ENTRIES", "ALTER TABLE EXPENSE_REQUEST_ENTRIES", "UPDATE EXPENSE_REQUEST_ENTRIES SET", "UPDATE EXPENSE_REQUEST_ENTRIES SET"]
+    );
+    assert.doesNotMatch(statements, /\bDROP\b|\bDELETE\b|summary_hash/i);
+    assert.match(statements, /ADD COLUMN decision TEXT NOT NULL DEFAULT 'pending'/);
+    assert.match(statements, /ADD COLUMN decided_at TEXT/);
+  });
+
+  test("the approval page decides per line, sends the hash and version, and keeps the Approve all / Decline all shortcuts", () => {
+    const page = readFileSync("app/admin/expense-approvals/expense-approvals.tsx", "utf8");
+    assert.match(page, /\/decisions/);
+    assert.match(page, /summaryHash: batch\.summaryHash/);
+    assert.match(page, /version: batch\.version/);
+    assert.match(page, /Approve all/);
+    assert.match(page, /Decline all/);
+    assert.match(page, /Approve line/);
+    assert.match(page, /Decline line/);
   });
 });

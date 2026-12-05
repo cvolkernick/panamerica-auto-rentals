@@ -15,18 +15,28 @@ export function loadMigrationSql(name = "0001_init.sql"): string {
   return readFileSync(join(migrationsDir(), name), "utf8");
 }
 
-/** skip: migration file names to leave out, to test the code against a database that has not applied them yet. */
-export function createMemoryD1(options: { skip?: string[] } = {}): PortalD1 {
+/** A PortalD1 that can also run raw SQL, so a test can apply a later migration to an older schema. */
+export type MemoryD1 = PortalD1 & { exec(sql: string): void };
+
+/**
+ * skip: leave out named migration files (e.g. to test receipts before 0018).
+ * through: stop after the migration whose file name starts with this prefix (e.g. "0016").
+ */
+export function createMemoryD1(options: { skip?: string[]; through?: string } = {}): MemoryD1 {
   const db = new DatabaseSync(":memory:");
   db.exec("PRAGMA foreign_keys = ON;");
   const files = readdirSync(migrationsDir())
     .filter((name) => name.endsWith(".sql") && !(options.skip ?? []).includes(name))
+    .filter((name) => options.through === undefined || name.slice(0, 4) <= options.through)
     .sort();
   for (const name of files) db.exec(readFileSync(join(migrationsDir(), name), "utf8"));
   // Cloudflare D1 runs one batch at a time per database, each as one transaction. The shared
   // connection here would interleave two concurrent batches, so queue them the same way.
   let queue: Promise<unknown> = Promise.resolve();
   return {
+    exec(sql: string) {
+      db.exec(sql);
+    },
     batch(statements: D1Prepared[]) {
       const run = async () => {
         db.exec("BEGIN");
