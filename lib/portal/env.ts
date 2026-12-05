@@ -1,8 +1,14 @@
 import type { PortalD1 } from "./d1";
+import type { DriveEnv } from "./drive";
 import type { ReceiptBucket } from "./receipts";
 
 /** Pages project env. PORTAL_DEV_AUTH and PORTAL_SETUP_TOKEN stay unset in production docs. */
-export type PortalEnv = {
+/**
+ * GOOGLE_DRIVE_CLIENT_ID, GOOGLE_DRIVE_CLIENT_SECRET, GOOGLE_DRIVE_REFRESH_TOKEN (encrypted secrets)
+ * and optional GOOGLE_DRIVE_RECEIPTS_FOLDER_ID come from DriveEnv (lib/portal/drive.ts). They let
+ * the portal stream archived receipts from Drive (FE-48) and enable RECEIPTS_BACKEND=drive|dual.
+ */
+export type PortalEnv = DriveEnv & {
   DB?: PortalD1;
   ADMIN_EMAILS?: string;
   PORTAL_DEV_AUTH?: string;
