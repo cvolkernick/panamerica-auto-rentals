@@ -14,12 +14,23 @@
  * drive and the next run's cleanup pass deletes the R2 copy after re-checking the Drive copy).
  * Each step logs one JSON line; failures are counted in receipt_archive_runs.
  *
+ * Only files that still have a parent (an expense, or a request entry) are candidates. A file whose
+ * expense was deleted is never copied to Drive. If the expense is deleted while a file is mid-archive,
+ * the step that notices (r2_get missing, or record finding no row) removes any Drive copy this run
+ * made or reused, counts the file as skipped_deleted (not a failure), and moves on.
+ *
+ * Orphan sweep (FE-49): first in every run, files with no parent that are older than 24 hours (an
+ * upload and its expense land together, so that never catches a fresh upload) get their stored
+ * object(s) and row removed, up to maxFiles. This retries any delete the portal could not finish
+ * (storage down at the time), because the portal keeps the row exactly for that. Dry run only counts.
+ *
  * Safe to re-run: candidates are only rows still on r2; an existing verified Drive copy is reused,
  * not duplicated; the record step only changes a row that still says r2.
  * Dry run: reads only. No Drive folder or file, no D1 write (not even a run row), no R2 delete.
  */
 import type { PortalD1 } from "./d1";
 import type { DriveFileMeta } from "./drive";
+import { ORPHAN_GRACE_MS, releaseReceipt } from "./receipt-cleanup";
 
 export const ARCHIVE_AFTER_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -53,7 +64,15 @@ export type ArchiveStep =
 
 export type ArchiveFileResult = {
   fileId: number;
-  outcome: "archived" | "would_archive" | "r2_cleaned" | "would_clean" | "failed";
+  outcome:
+    | "archived"
+    | "would_archive"
+    | "r2_cleaned"
+    | "would_clean"
+    | "skipped_deleted"
+    | "orphan_removed"
+    | "would_remove_orphan"
+    | "failed";
   step?: ArchiveStep;
   reason?: string;
   driveFileId?: string;
@@ -68,6 +87,8 @@ export type ArchiveResult = {
   candidates: number;
   archived: number;
   r2Cleaned: number;
+  /** Parentless files removed by the sweep. */
+  orphansRemoved: number;
   failed: number;
   files: ArchiveFileResult[];
 };
@@ -150,7 +171,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
   const log = options.log ?? ((line: string) => console.log(line));
   const cutoff = archiveCutoff(now);
   const emit = (fields: Record<string, unknown>) => log(JSON.stringify({ receiptsArchive: true, dryRun, ...fields }));
-  const result: ArchiveResult = { status: "ok", dryRun, cutoff, runId: null, candidates: 0, archived: 0, r2Cleaned: 0, failed: 0, files: [] };
+  const result: ArchiveResult = { status: "ok", dryRun, cutoff, runId: null, candidates: 0, archived: 0, r2Cleaned: 0, orphansRemoved: 0, failed: 0, files: [] };
 
   if (!(await archiveSchemaReady(db))) {
     result.status = "migration_pending";
@@ -174,6 +195,43 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
   };
 
   try {
+    // Orphan sweep: files nothing points at any more (see the header). Before everything else, so a
+    // parentless row is never copied to Drive.
+    const orphans = await db
+      .prepare(
+        `SELECT id FROM expense_files
+         WHERE created_at < ?
+           AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.file_id = expense_files.id)
+           AND NOT EXISTS (SELECT 1 FROM expense_request_entries n WHERE n.file_id = expense_files.id)
+         ORDER BY id LIMIT ?`
+      )
+      .bind(new Date(now.getTime() - ORPHAN_GRACE_MS).toISOString(), maxFiles)
+      .all<{ id: number }>();
+    for (const orphan of orphans.results) {
+      if (dryRun) {
+        result.files.push({ fileId: orphan.id, outcome: "would_remove_orphan" });
+        emit({ event: "would_remove_orphan", fileId: orphan.id });
+        continue;
+      }
+      // An r2 row may also have a Drive copy from an interrupted run (uploaded, never recorded): the
+      // sweep removes that by its neutral key too, so nothing is left behind on either side.
+      const storage = {
+        delete: async (key: string) => {
+          await r2.delete(key);
+          const stray = await drive.findByKey(key);
+          if (stray) await drive.delete(stray.id);
+        },
+      };
+      const released = await releaseReceipt(db, { storage, r2, drive }, orphan.id, "archive.orphan_sweep");
+      if (released === "deleted" || released === "gone") {
+        result.orphansRemoved += 1;
+        result.files.push({ fileId: orphan.id, outcome: "orphan_removed" });
+        emit({ event: "orphan_removed", fileId: orphan.id });
+      } else if (released === "storage_failed") {
+        fail(orphan.id, new StepError("cleanup_r2_delete", "orphan_storage_delete_failed"), "cleanup_r2_delete");
+      }
+    }
+
     // Cleanup pass: rows already recorded on Drive whose R2 delete failed last time.
     const cleanup = await db
       .prepare(
@@ -209,7 +267,10 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
     const candidates = await db
       .prepare(
         `SELECT id, r2_key, content_type, size_bytes, sha256, created_at FROM expense_files
-         WHERE storage_backend = 'r2' AND created_at < ? ORDER BY created_at, id LIMIT ?`
+         WHERE storage_backend = 'r2' AND created_at < ?
+           AND (EXISTS (SELECT 1 FROM expenses e WHERE e.file_id = expense_files.id)
+             OR EXISTS (SELECT 1 FROM expense_request_entries n WHERE n.file_id = expense_files.id))
+         ORDER BY created_at, id LIMIT ?`
       )
       .bind(cutoff, maxFiles)
       .all<CandidateRow>();
@@ -218,6 +279,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
     for (const row of candidates.results) {
       const size = Number(row.size_bytes);
       let uploadedId: string | null = null;
+      let driveCopyId: string | null = null;
       try {
         const object = await step("r2_get", () => r2.get(row.r2_key));
         if (!object) throw new StepError("r2_get", "r2_object_missing");
@@ -249,10 +311,12 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
         let driveFileId: string;
         if (existing) {
           driveFileId = existing.id;
+          driveCopyId = existing.id;
         } else {
           const made = await step("drive_upload", () => drive.upload(row.r2_key, bytes, row.content_type));
           if (!made.id) throw new StepError("drive_upload", "no_file_id");
           uploadedId = made.id;
+          driveCopyId = made.id;
           driveFileId = made.id;
           emit({ event: "uploaded", fileId: row.id });
         }
@@ -275,6 +339,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
           if (Number(updated.meta.changes) !== 1) throw new StepError("record", "row_changed");
         });
         uploadedId = null; // recorded: the Drive copy is now the file of record
+        driveCopyId = null;
         result.archived += 1;
         emit({ event: "recorded", fileId: row.id });
 
@@ -290,6 +355,15 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
           emit({ event: "file_failed", fileId: row.id, step: "r2_delete", reason: reasonOf(error), leftOn: "r2+drive" });
         }
       } catch (error) {
+        // The expense (and so the file) may have been deleted while this file was being archived.
+        // If the row is gone, remove any Drive copy this run made or reused and skip: not a failure.
+        const stillThere = await db.prepare(`SELECT 1 AS ok FROM expense_files WHERE id = ?`).bind(row.id).first<{ ok: number }>().catch(() => ({ ok: 1 }));
+        if (!stillThere) {
+          if (driveCopyId) await drive.delete(driveCopyId).catch(() => undefined);
+          result.files.push({ fileId: row.id, outcome: "skipped_deleted", step: error instanceof StepError ? error.step : undefined });
+          emit({ event: "file_deleted_mid_archive", fileId: row.id, driveCopyRemoved: Boolean(driveCopyId) });
+          continue;
+        }
         if (uploadedId && (error instanceof StepError ? error.step === "verify_copy" : false)) {
           await drive.delete(uploadedId).catch(() => undefined);
         }
@@ -305,7 +379,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
   }
 
   if (result.runId !== null) await finishRun(db, result, null);
-  emit({ event: "finish", status: result.status, candidates: result.candidates, archived: result.archived, r2Cleaned: result.r2Cleaned, failed: result.failed, runId: result.runId });
+  emit({ event: "finish", status: result.status, candidates: result.candidates, archived: result.archived, r2Cleaned: result.r2Cleaned, orphansRemoved: result.orphansRemoved, failed: result.failed, runId: result.runId });
   return result;
 }
 

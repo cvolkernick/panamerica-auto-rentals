@@ -6,7 +6,8 @@
  * stays that way (no D1, no Google secrets). This job needs D1 and the Drive secrets, so it gets its
  * own Worker with exactly three things: the RECEIPTS bucket, the portal DB, and the GOOGLE_DRIVE_*
  * secrets. D1 bindings cannot be narrowed to tables, so the code is the boundary: it reads and
- * updates only expense_files' location columns and writes only receipt_archive_runs.
+ * updates only expense_files' location columns, writes only receipt_archive_runs, and (FE-49 orphan
+ * sweep) deletes expense_files rows that nothing refers to any more, after deleting their objects.
  */
 import type { PortalD1 } from "../../lib/portal/d1";
 import { DriveClient, driveConfigFromEnv, type DriveEnv } from "../../lib/portal/drive";

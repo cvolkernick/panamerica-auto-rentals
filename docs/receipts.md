@@ -18,7 +18,7 @@ queue changes. (Those are later FE-25 PRs and reuse the same file table and file
 | --- | --- | --- |
 | `POST /api/portal/admin/cars/:id/expenses` | admin | JSON as before, or `multipart/form-data` with `data` (the same JSON) and an optional `file`. |
 | `PUT /api/portal/admin/cars/:id/expenses/:eid/file` | admin | multipart `file`. Adds or replaces the receipt. |
-| `DELETE /api/portal/admin/cars/:id/expenses/:eid/file` | admin | Unlinks the receipt. The stored object and its row stay on record. |
+| `DELETE /api/portal/admin/cars/:id/expenses/:eid/file` | admin | Removes the receipt: unlinks it, then deletes the file row and the stored object (R2 or Drive), unless a request entry still points at it. |
 | `GET /api/portal/files/:id` | signed in | 404 for anyone not allowed. `inline` for PDF/JPG/PNG, `attachment` for HEIC. `Cache-Control: private, no-store`, `nosniff`. |
 
 All writes need the CSRF token like every other portal write. The team connector tokens cannot reach
@@ -26,7 +26,8 @@ any of these routes, and connector expense output carries no receipt data.
 
 ## Who can open a file
 
-- Admin: every file.
+- Admin: every file that still has a parent (an expense or a request entry). A file with no parent
+  is an orphan and answers 404 to everyone, admin included.
 - A car's owner: a file only when it is on one of that car's ledger expenses (`expenses.file_id`).
   Later FE-25 PRs set that only for expenses billed to the owner, so an internal-expense file is
   never reachable by an owner.
@@ -45,7 +46,30 @@ any of these routes, and connector expense output carries no receipt data.
   not switched on yet" instead of the file field. Existing Receipt links answer 503 until it is bound.
 - **Migration 0018 not applied:** the same 503 with `reason: "migration_pending"`. Reads fall back to
   "no receipts", so deploying before the migration is safe.
-- The app never deletes objects (audit trail). Unlinking or replacing leaves the old object in the bucket.
+- See "Deleting" below: deleting an expense, or removing or replacing its file, removes the stored
+  object too.
+
+## Deleting (FE-49)
+
+Every path that deletes an expense (admin `DELETE .../expenses/:eid`, the team connector's own
+`DELETE`) or removes or replaces its file (`DELETE`/`PUT .../file`) deletes the linked file for good:
+the stored object first, on whichever backend holds it, then the `expense_files` row.
+
+- **Where the object is:** an `r2` row is deleted through the configured adapter (R2, Drive, or both
+  when dual). A `drive` row (archived) is deleted from Drive by `drive_file_id`, and from R2 as well
+  when `r2_deleted_at` is still empty (the archive's R2 delete had failed).
+- **Shared files:** a file also pointed at by a request entry (approved owner-billed entries share it
+  with the ledger expense) stays until nothing refers to it.
+- **A storage failure never fails the delete and is never silent:** one `console.error` line
+  (`[receipts] STORAGE DELETE FAILED for file N (receipts/<uuid>) on r2|drive|storage ...`) and one
+  structured line (`{"receiptsCleanup":"storage_delete_failed","fileId","objectKey","backend","driveFileId","where","step","reason","context"}`).
+  The row is **kept** (it is the only pointer to the object). That is safe: the file route requires a
+  parent, so a parentless row is never served. The nightly archive job's orphan sweep retries it.
+- **The row delete is a compare-and-delete** on `storage_backend`, so a file the archive job moved to
+  Drive between the read and the delete is noticed, looked at again, and removed from Drive too.
+- **The file route** answers 404 when the parent expense (or request entry) no longer exists, for
+  everyone. The who-may-open check runs before any storage call.
+- No migration. No visible UI change.
 
 ## 90-day archive to Google Drive (FE-48)
 
