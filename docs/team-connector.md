@@ -92,7 +92,8 @@ enforced by the portal API, not by prompt instructions.
    trusts (see limits). Chris decides each line on the portal page, so the card should say so
    ("approve or decline each line there"); the lines are numbered the same on the card and the page.
 3. **Approve or decline each line.** Chris signs in to the portal as an admin and opens
-   `/admin/expense-approvals/`. Every line has its own **Approve** and **Decline** control, and
+   `/admin/expense-approvals/`. The admin menu (Owners and cars, Trip import, Managers, W-9s) includes an **Expense approvals** link, with a pending-count badge and a dashboard callout whenever any non-expired batch still has pending lines; owners and managers never see those.
+   Every line has its own **Approve** and **Decline** control, and
    **Approve all** / **Decline all** decide every line still waiting. Each tap calls
    `POST /api/portal/admin/team-expense-batches/:id/decisions` with
    `{summaryHash, version, decisions: [{position, decision: "approved" | "declined"}]}` through the admin

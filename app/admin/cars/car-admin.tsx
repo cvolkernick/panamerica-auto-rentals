@@ -14,6 +14,7 @@ import {
   PortalShell,
   portalInputClass,
 } from "@/components/portal/ui";
+import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { carAdminHref, plateKeyFromPath } from "@/lib/portal/car-path";
@@ -268,18 +269,7 @@ export function CarAdmin() {
           Signed in as {email}. Plate {plateLabel}.
         </>
       }
-      actions={
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <BackToAdmin />
-          <Link
-            href="/admin/imports/"
-            className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white"
-          >
-            Trip import
-          </Link>
-          <PortalLogout onDone={() => setReloadToken((value) => value + 1)} />
-        </div>
-      }
+      actions={<AdminNav current="other" onLogout={() => setReloadToken((value) => value + 1)} />}
     >
       {message ? <PortalNotice>{message}</PortalNotice> : null}
 
