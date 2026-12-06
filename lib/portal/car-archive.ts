@@ -457,6 +457,11 @@ export async function routeCarArchiveAdmin(request: Request, db: PortalD1, path:
     closedBy: h.closed_by === null ? null : Number(h.closed_by),
     closedAt: h.closed_at,
   }));
+  // getCarById selects CAR_COLUMNS only; the 0022 lifecycle columns are read here (snapshots exist, so 0022 is in).
+  const lifecycle = await db
+    .prepare(`SELECT status, retired_at FROM cars WHERE id = ?`)
+    .bind(carId)
+    .first<{ status: string; retired_at: string | null }>();
   const carJson = {
     id: Number(car.id),
     ownerId: Number(car.owner_id),
@@ -465,8 +470,8 @@ export async function routeCarArchiveAdmin(request: Request, db: PortalD1, path:
     model: car.model,
     licensePlate: car.license_plate,
     vin: car.vin,
-    status: (car as CarRow & { status?: string }).status ?? "active",
-    retiredAt: (car as CarRow & { retired_at?: string | null }).retired_at ?? null,
+    status: lifecycle?.status ?? "active",
+    retiredAt: lifecycle?.retired_at ?? null,
   };
   if (match[2] === "history") return json({ car: carJson, segments, snapshots: index });
 

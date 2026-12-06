@@ -89,6 +89,28 @@ describe("closing snapshots: reproducible and verified", () => {
     assert.deepEqual(after.data, before.data, "the frozen statement and its drift are identical after later activity");
   });
 
+  test("history reports the car's lifecycle status: retired after a retirement", async () => {
+    const fx = await seed();
+    const admin = as(fx, ADMIN);
+    const before = await call(admin, "GET", `/api/portal/admin/cars/${fx.ids.carDual}/history`);
+    assert.equal(before.status, 200, before.text);
+    assert.equal((before.data as { car: { status: string } }).car.status, "active");
+    const plan = await call(admin, "GET", `/api/portal/admin/cars/${fx.ids.carDual}/reconcile?action=retire&date=${DATE}`);
+    const owed = (plan.data as { blockers: { code: string; balanceCents?: number }[] }).blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
+    if (owed > 0) {
+      const paid = await call(admin, "POST", `/api/portal/admin/owners/${fx.ids.dual}/payouts`, { periodMonth: "2026-11", paidDate: "2026-11-30", amountCents: owed, note: "settle" });
+      assert.equal(paid.status, 201, paid.text);
+    }
+    const retired = await call(admin, "POST", `/api/portal/admin/cars/${fx.ids.carDual}/retire`, { date: DATE });
+    assert.equal(retired.status, 200, retired.text);
+    const after = await call(admin, "GET", `/api/portal/admin/cars/${fx.ids.carDual}/history`);
+    assert.deepEqual((after.data as { car: { status: string; retiredAt: string | null } }).car, {
+      ...(after.data as { car: object }).car,
+      status: "retired",
+      retiredAt: "2026-12-01",
+    });
+  });
+
   test("a changed statement no longer verifies (sha256 check), and the database refuses to change one", async () => {
     const fx = await seed();
     await transferA1(fx);
