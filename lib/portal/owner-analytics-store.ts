@@ -11,6 +11,7 @@
  */
 import type { PortalD1 } from "./d1";
 import { isMissingSchema } from "./receipts";
+import { isMissingPayoutOwnerColumn } from "./car-history";
 import { DEFAULT_LEDGER_START_DATE, isMissingLedgerStartColumn, isMissingOwnerSinceColumn, ownerStartDate } from "./ledger-start";
 import type {
   OwnerCarInput,
@@ -64,6 +65,8 @@ type PayoutRowOut = {
   period_month: string;
   paid_date: string;
   amount_cents: number;
+  /** payouts.owner_id, or the storing car's owner for legacy rows (migration 0022 path only). */
+  paid_owner_id?: number;
 };
 
 // Owner start = the later of the car's ledger start and owner_since (migration 0021); see ledger-start.ts.
@@ -186,8 +189,31 @@ async function loadExpenses(db: PortalD1, ownerId: number): Promise<ExpenseRowOu
   });
 }
 
-async function loadPayouts(db: PortalD1, ownerId: number): Promise<PayoutRowOut[]> {
-  return withLedgerStart(async (start) =>
+/**
+ * Since migration 0022 a payout belongs to payouts.owner_id (legacy NULL rows: the car's owner), so payouts
+ * stay with the owner they were paid to after a car changes owner. Rows count from the storing car's plain
+ * ledger start month (not the current owner's owner_since). Before 0022: the payouts on the owner's cars.
+ */
+async function loadPayouts(db: PortalD1, ownerId: number): Promise<{ rows: PayoutRowOut[]; byOwner: boolean }> {
+  try {
+    const rows = (
+      await db
+        .prepare(
+          `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents,
+                  COALESCE(p.owner_id, c.owner_id) AS paid_owner_id
+           FROM payouts p LEFT JOIN cars c ON c.id = p.car_id
+           WHERE (p.owner_id = ? OR (p.owner_id IS NULL AND c.owner_id = ?))
+             AND p.period_month >= substr(COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}'), 1, 7)
+           ORDER BY p.period_month, p.paid_date, p.id`
+        )
+        .bind(ownerId, ownerId)
+        .all<PayoutRowOut>()
+    ).results;
+    return { rows, byOwner: true };
+  } catch (error) {
+    if (!isMissingPayoutOwnerColumn(error)) throw error;
+  }
+  const rows = await withLedgerStart(async (start) =>
     (
       await db
         .prepare(
@@ -200,13 +226,34 @@ async function loadPayouts(db: PortalD1, ownerId: number): Promise<PayoutRowOut[
         .all<PayoutRowOut>()
     ).results
   );
+  return { rows, byOwner: false };
+}
+
+/**
+ * Fail closed on owner payouts: every row must be paid to this owner. A payout is owner-level (never shown
+ * per car), so a row stored on a car the owner no longer has is re-anchored to the owner's lowest car id.
+ */
+export function ownedPayoutRows(
+  ownerId: number,
+  carIds: ReadonlySet<number>,
+  loaded: { rows: PayoutRowOut[]; byOwner: boolean }
+): PayoutRowOut[] {
+  if (!loaded.byOwner) {
+    assertOwned(carIds, loaded.rows);
+    return loaded.rows;
+  }
+  const anchor = Math.min(...carIds);
+  return loaded.rows.map((row) => {
+    if (Number(row.paid_owner_id) !== ownerId) throw new OwnerScopeViolation();
+    return carIds.has(Number(row.car_id)) ? row : { ...row, car_id: anchor };
+  });
 }
 
 /** One owner's cars, trips, expenses and payouts. Four queries (five before migration 0018). */
 export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<OwnerDataInput> {
   const cars = await loadCars(db, ownerId);
   if (cars.length === 0) return { cars, trips: [], expenses: [], payouts: [] };
-  const [tripRows, expenseRows, payoutRows] = await Promise.all([
+  const [tripRows, expenseRows, loadedPayouts] = await Promise.all([
     loadTrips(db, ownerId),
     loadExpenses(db, ownerId),
     loadPayouts(db, ownerId),
@@ -214,7 +261,7 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
   const carIds = new Set(cars.map((car) => car.id));
   assertOwned(carIds, tripRows);
   assertOwned(carIds, expenseRows);
-  assertOwned(carIds, payoutRows);
+  const payoutRows = ownedPayoutRows(ownerId, carIds, loadedPayouts);
   const trips: OwnerTripInput[] = tripRows.map((row) => ({
     id: Number(row.id),
     carId: Number(row.car_id),
