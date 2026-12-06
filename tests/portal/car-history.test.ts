@@ -288,32 +288,8 @@ describe("migration 0023 backfill on a production-shaped fixture (7 cars)", () =
   });
 });
 
-describe("admin car PATCH records the owner change", () => {
-  test("history close + open, owner_since, legacy payouts pinned; a same-day correction stays on record", async () => {
-    const fx = await seed();
-    const car = fx.ids.carA1;
-    const today = todayEastern();
-    const moved = await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.c });
-    assert.equal(moved.status, 200, moved.text);
-    let rows = await carHistory(fx.db, car);
-    assert.deepEqual(
-      rows.map((r) => [Number(r.owner_id), r.start_date, r.end_date, r.start_kind, r.end_kind, r.closed_by === null ? null : Number(r.closed_by)]),
-      [
-        [fx.ids.a, "2026-11-01", today, "initial", "owner_transfer", fx.ids.adminId],
-        [fx.ids.c, today, null, "owner_transfer", null, null],
-      ]
-    );
-    assert.equal(Number(rows[1].created_by), fx.ids.adminId);
-    assert.equal(await count(fx.db, `SELECT COUNT(*) AS n FROM payouts WHERE car_id = ? AND owner_id = ?`, car, fx.ids.a), 1);
-    // Wrong owner picked: move it again the same day. The mistaken segment is kept, zero-length.
-    assert.equal((await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.b })).status, 200);
-    rows = await carHistory(fx.db, car);
-    assert.equal(rows.length, 3);
-    assert.deepEqual([rows[1].start_date, rows[1].end_date], [today, today]);
-    assert.equal(Number(rows[2].owner_id), fx.ids.b);
-  });
-
-  test("0022 applied but 0023 not yet: an owner change is refused (409 migration_pending)", async () => {
+describe("admin car PATCH no longer changes the owner", () => {
+  test("0022 applied but 0023 not yet: an owner change is still 409 (color edits still work)", async () => {
     const db = createMemoryD1({ through: "0021" });
     const owner = await addOwner(db, "Owner", "o@example.test");
     const other = await addOwner(db, "Other", "x@example.test");
@@ -322,7 +298,7 @@ describe("admin car PATCH records the owner change", () => {
     const env = { DB: db, PORTAL_DEV_AUTH: "1", PORTAL_DEV_EMAIL: ADMIN };
     const res = await call(env, "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: other });
     assert.equal(res.status, 409);
-    assert.equal((res.data as { reason: string }).reason, "migration_pending");
+    assert.equal((res.data as { error: string }).error, "owner_change_requires_transfer");
     assert.equal((await call(env, "PATCH", `/api/portal/admin/cars/${car}`, { color: "Blue" })).status, 200);
   });
 });
@@ -344,8 +320,8 @@ describe("payouts belong to the owner they were paid to (payouts.owner_id)", () 
     const beforePaid = (before.data?.payouts as { throughMonthCents: number }).throughMonthCents;
     assert.equal(beforePaid, 21500);
 
-    // Both payouts sit on car A1 (A's lowest id). Move A1 to owner C.
-    assert.equal((await call(admin, "PATCH", `/api/portal/admin/cars/${fx.ids.carA1}`, { ownerId: fx.ids.c })).status, 200);
+    // Both payouts sit on car A1 (A's lowest id). Move A1 to owner C (seed; PATCH no longer moves owners).
+    await moveOwner(fx.db, fx.ids.carA1, fx.ids.c, "2026-12-01", fx.ids.adminId);
 
     const a = await call(as(fx, OWNER_A), "GET", "/api/portal/fleet/statement?month=2026-11");
     assert.equal((a.data?.payouts as { throughMonthCents: number }).throughMonthCents, 21500);
@@ -371,7 +347,7 @@ describe("payouts belong to the owner they were paid to (payouts.owner_id)", () 
   test("past owner: read-only window on the owner portal v1 pages (classic routes: see classic-owner-windows tests)", async () => {
     const fx = await seed();
     const car = fx.ids.carA1;
-    assert.equal((await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.c })).status, 200);
+    await moveOwner(fx.db, car, fx.ids.c, "2026-12-01", fx.ids.adminId);
     const a = as(fx, OWNER_A);
     const detail = await call(a, "GET", `/api/portal/cars/${car}/detail?month=2026-11`);
     assert.equal(detail.status, 200);

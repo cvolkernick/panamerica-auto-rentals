@@ -261,8 +261,9 @@ export function as(fixture: Fixture, email: string): PortalEnv {
 }
 
 /**
- * Move a car to a new owner on `date` the way the admin PATCH does: since migration 0022 the history row is
- * written in the same batch (the cars trigger refuses an owner change without it); owner_since as in 0021.
+ * Seed a car's owner change for tests: history close/open plus cars.owner_id and owner_since, in one batch
+ * (the cars trigger refuses an owner_id change without the history row). Production writes go through
+ * transfer-owner only; the admin PATCH refuses owner changes.
  */
 export async function moveCarOwner(db: Db, carId: number, newOwnerId: number, date: string, actorId = 1): Promise<void> {
   const segment = await openSegment(db, carId);
