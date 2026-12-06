@@ -1,6 +1,7 @@
 import type { MemoryD1 } from "./memory-d1";
 import { createMemoryD1 } from "./memory-d1";
 import type { PortalEnv } from "../../lib/portal/env";
+import { openSegment, ownerChangeStatements, runBatch } from "../../lib/portal/car-history";
 
 // Synthetic data only: made-up names, plates, VINs, reservation ids and amounts.
 
@@ -257,4 +258,14 @@ export async function seed(options: { skip?: string[] } = {}): Promise<Fixture> 
 
 export function as(fixture: Fixture, email: string): PortalEnv {
   return { ...fixture.env, PORTAL_DEV_EMAIL: email };
+}
+
+/**
+ * Move a car to a new owner on `date` the way the admin PATCH does: since migration 0022 the history row is
+ * written in the same batch (the cars trigger refuses an owner change without it); owner_since as in 0021.
+ */
+export async function moveCarOwner(db: Db, carId: number, newOwnerId: number, date: string, actorId = 1): Promise<void> {
+  const segment = await openSegment(db, carId);
+  const history = segment && segment !== "missing_table" ? ownerChangeStatements(db, { segment, newOwnerId, date, actorId, reason: "test" }) : [];
+  await runBatch(db, [...history, db.prepare(`UPDATE cars SET owner_id = ?, owner_since = ? WHERE id = ?`).bind(newOwnerId, date, carId)]);
 }
