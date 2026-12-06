@@ -12,6 +12,7 @@ import {
 import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
 import { carLedgerStart, DEFAULT_LEDGER_START_DATE, carViewEnd } from "./ledger-start";
+import { listOwnerRepayments, repaymentInputs, repaymentLines } from "./owner-repayments";
 import { isMissingPayoutOwnerColumn } from "./car-history";
 import { lifetimeStatementNetCents } from "./roi";
 import {
@@ -372,6 +373,29 @@ export async function lifetimeStatementCarNet(
   };
 }
 
+/**
+ * Closing totals for one car through a month (car history A2 closing snapshots). Read through ownerViewDb()
+ * so the totals cover only that owner's window. Payouts are pooled per owner and are not in these totals.
+ */
+export async function carStatementTotals(db: PortalD1, car: CarRow, throughMonth: string, currentMonth: string) {
+  const { ledgerStart, statements } = await carMonths(db, car, throughMonth, currentMonth);
+  const months = statements
+    .filter((row) => row.month <= throughMonth)
+    .map((row) => ({
+      month: row.month,
+      incomeCents: row.incomeCents,
+      expenseCents: row.expenseCents,
+      managementFeeCents: row.managementFeeCents,
+      closingBalanceCents: row.closingBalanceCents,
+    }));
+  const sum = (key: "incomeCents" | "expenseCents" | "managementFeeCents") =>
+    months.reduce((total, row) => total + row[key], 0);
+  const incomeCents = sum("incomeCents");
+  const expenseCents = sum("expenseCents");
+  const feeCents = sum("managementFeeCents");
+  return { ledgerStart, months, incomeCents, expenseCents, feeCents, netCents: incomeCents - expenseCents - feeCents };
+}
+
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
   const { ledgerStart, statements, statement } = await carMonths(db, car, month, currentMonth);
@@ -506,10 +530,13 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
     ),
     listOwnerPayouts(db, cars, ownerId),
   ]);
+  // Owner repayments (0022) count in the pooled balance; null before the migration (no change).
+  const repaymentRows = ownerId === undefined ? null : await listOwnerRepayments(db, ownerId);
   const summary = summarizeFleet({
     month,
     cars: perCar,
     payouts: payouts.map(ownerPayoutJson),
+    ...(repaymentRows ? { repayments: repaymentInputs(repaymentRows) } : {}),
   });
   return {
     currentMonth,
@@ -523,6 +550,9 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
       ...summary.payouts,
       all: payouts.map(ownerPayoutJson),
     },
+    ...(repaymentRows && summary.repayments
+      ? { repayments: { ...summary.repayments, all: repaymentLines(repaymentRows) } }
+      : {}),
   };
 }
 

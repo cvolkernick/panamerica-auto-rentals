@@ -74,6 +74,7 @@ describe("ownerCarWindows", () => {
       "lib/portal/ledger-start.ts", // pure helpers (ownerStartDate, ownerSinceOnChange) + missing-column check
       "lib/portal/db.ts", // admin write on owner change
       "lib/portal/handler.ts", // admin write on owner change
+      "lib/portal/car-transfers.ts", // admin write on owner change (car history A2 transfer-owner)
     ]);
     const hits: string[] = [];
     const walk = (dir: string) => {
