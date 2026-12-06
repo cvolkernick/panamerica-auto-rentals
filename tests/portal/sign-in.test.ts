@@ -12,6 +12,7 @@ import {
   sessionRoleFlags,
   signInRoute,
 } from "../../lib/portal/destinations";
+import { safeSignInNext, signInRouteWithNext } from "../../lib/portal/sign-in-next";
 import { isPortalSurface, portalApexRedirect } from "../../lib/portal/hosts";
 
 function source(path: string): string {
@@ -46,7 +47,9 @@ test("destinations are fixed same-origin portal paths (no open redirect)", () =>
   for (const destination of PORTAL_DESTINATIONS) {
     assert.match(destination.href, /^\/(admin|owner|manager)\/$/);
   }
-  assert.doesNotMatch(source("app/sign-in/sign-in-portal.tsx"), /searchParams|URLSearchParams|location\.search|[?&]next=/);
+  const page = source("app/sign-in/sign-in-portal.tsx");
+  assert.match(page, /signInRouteWithNext/);
+  assert.match(page, /URLSearchParams/);
 });
 
 test("older sessions without roles fall back to the admin flag plus the owner view", () => {

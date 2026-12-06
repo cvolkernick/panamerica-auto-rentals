@@ -7,13 +7,13 @@ import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { OwnerAppShell } from "@/components/portal/owner-app-shell";
 import {
   PortalForbidden,
-  PortalLogin,
   PortalLogout,
   PortalNotice,
 } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { W9Section } from "@/components/portal/w9-section";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
+import { currentSignInHref } from "@/lib/portal/sign-in-next";
 import { utilizationDetail } from "@/lib/portal/utilization";
 import type { OwnerCarJson, SessionJson } from "@/lib/portal/types";
 
@@ -23,7 +23,6 @@ import { PurchasePrice } from "./purchase-price";
 
 type Gate =
   | { kind: "loading" }
-  | { kind: "signed-out" }
   | { kind: "forbidden"; email?: string }
   | { kind: "error" }
   | { kind: "ready"; session: SessionJson; cars: OwnerCarJson[] };
@@ -91,7 +90,7 @@ export function OwnerPortal() {
         return;
       }
       if (session.status === 401) {
-        setGate({ kind: "signed-out" });
+        window.location.replace(currentSignInHref());
         return;
       }
       if (session.status === 403) {
@@ -119,9 +118,6 @@ export function OwnerPortal() {
     };
   }, [reloadToken]);
 
-  if (gate.kind === "signed-out") {
-    return <PortalLogin onSuccess={() => setReloadToken((value) => value + 1)} />;
-  }
   if (gate.kind === "forbidden") return <PortalForbidden email={gate.email} />;
   if (gate.kind === "loading") {
     return (

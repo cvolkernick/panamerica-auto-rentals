@@ -120,7 +120,9 @@ test("the invite page is noindex and stays out of the sitemap", () => {
 test("login is the signed-out portal shell and access jwt config is gone", () => {
   assert.match(source("components/portal/ui.tsx"), /type="password"/);
   assert.match(source("components/portal/ui.tsx"), /Log out/);
-  assert.match(source("app/owner/owner-portal.tsx"), /PortalLogin/);
+  assert.match(source("app/owner/owner-portal.tsx"), /currentSignInHref/);
+  assert.match(source("components/portal/owner-portal-page.tsx"), /currentSignInHref/);
+  assert.doesNotMatch(source("app/owner/owner-portal.tsx"), /PortalLogin/);
   assert.match(source("app/admin/admin-portal.tsx"), /PortalLogin/);
   assert.equal(existsSync("lib/portal/access.ts"), false);
   assert.doesNotMatch(source("app/sitemap.ts"), /login/);
