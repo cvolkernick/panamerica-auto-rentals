@@ -1,21 +1,24 @@
+import Image from "next/image";
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { CalendarDays, Car, CircleDollarSign, FileText, LayoutGrid } from "lucide-react";
 
 import { formatMonthLabel } from "@/lib/portal/ledger";
+import { ownerHref } from "@/lib/portal/owner-app-paths";
 
 /**
- * Owner app shell from Chris's approved mockups (sidebar layout). Ships unlinked and noindex;
- * it replaces the current owner home only at the go-live slice. Items for pages that are not
- * built yet are shown disabled so the layout matches the mockup without dead links.
+ * Owner portal shell from Chris's approved mockups: full-screen, left sidebar on desktop, a top
+ * bar with a scrolling nav on tablet and phone. The public site header/footer are left off these
+ * pages (SiteChromeGate). Pages are noindex; /owner/ links in.
  */
 export type OwnerSection = "overview" | "utilization" | "expenses" | "earnings" | "vehicles";
 
-export const OWNER_SECTIONS: { key: OwnerSection; label: string; href: string | null }[] = [
-  { key: "overview", label: "Overview", href: "/owner/overview/" },
-  { key: "utilization", label: "Utilization", href: null },
-  { key: "expenses", label: "Expenses", href: null },
-  { key: "earnings", label: "Earnings", href: null },
-  { key: "vehicles", label: "Vehicles", href: null },
+export const OWNER_SECTIONS: { key: OwnerSection; label: string; href: string; Icon: typeof LayoutGrid }[] = [
+  { key: "overview", label: "Overview", href: "/owner/overview/", Icon: LayoutGrid },
+  { key: "utilization", label: "Utilization", href: "/owner/utilization/", Icon: CalendarDays },
+  { key: "expenses", label: "Expenses", href: "/owner/expenses/", Icon: FileText },
+  { key: "earnings", label: "Earnings", href: "/owner/earnings/", Icon: CircleDollarSign },
+  { key: "vehicles", label: "Vehicles", href: "/owner/vehicle/", Icon: Car },
 ];
 
 function initials(name: string): string {
@@ -34,6 +37,7 @@ export function OwnerMonthPicker({
   onChange: (month: string) => void;
 }) {
   const options = months.length > 0 ? [...months].reverse() : [month];
+  if (!options.includes(month)) options.unshift(month);
   return (
     <label className="flex items-center gap-2">
       <span className="sr-only">Month</span>
@@ -53,10 +57,51 @@ export function OwnerMonthPicker({
   );
 }
 
+function Brand() {
+  return (
+    <Link href="/" className="flex items-center gap-3 rounded-sm focus-visible:ring-2 focus-visible:ring-gold focus-visible:outline-none">
+      <Image src="/logo.jpg" alt="" width={36} height={54} className="h-10 w-auto rounded-sm ring-1 ring-white/15" />
+      <span className="font-heading text-base leading-none tracking-[0.18em] text-white uppercase">
+        Panamerica
+        <span className="mt-1 block text-[0.62rem] font-semibold tracking-[0.28em] text-gold">Owner portal</span>
+      </span>
+    </Link>
+  );
+}
+
+function NavItems({ active, month, layout }: { active: OwnerSection; month: string | null; layout: "side" | "top" }) {
+  return (
+    <ul className={layout === "side" ? "flex flex-col gap-1" : "flex gap-2 overflow-x-auto pb-1"}>
+      {OWNER_SECTIONS.map(({ key, label, href, Icon }) => {
+        const current = key === active;
+        const base = "flex h-10 shrink-0 items-center gap-3 rounded-md px-3 text-sm whitespace-nowrap";
+        return (
+          <li key={key}>
+            <a
+              href={ownerHref(href, month)}
+              aria-current={current ? "page" : undefined}
+              className={
+                current
+                  ? `${base} bg-gold/15 text-gold ring-1 ring-gold/60`
+                  : `${base} text-white/75 hover:bg-white/5 hover:text-white`
+              }
+            >
+              <Icon aria-hidden className="size-4" />
+              {label}
+            </a>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 export function OwnerAppShell({
   active,
   title,
   ownerName,
+  month = null,
+  crumbs = [],
   toolbar,
   footer,
   children,
@@ -64,75 +109,67 @@ export function OwnerAppShell({
   active: OwnerSection;
   title: string;
   ownerName: string;
+  /** Selected month, carried in nav links. */
+  month?: string | null;
+  crumbs?: string[];
   toolbar?: ReactNode;
   footer?: ReactNode;
   children?: ReactNode;
 }) {
   return (
-    <div data-owner-app className="mx-auto grid max-w-[1440px] min-w-0 gap-6 px-4 py-8 sm:px-6 lg:grid-cols-[14rem_minmax(0,1fr)] lg:py-10">
-      <aside className="min-w-0 lg:sticky lg:top-6 lg:self-start">
-        <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">Owner portal</p>
-        <p className="mt-6 hidden font-heading text-[0.65rem] tracking-[0.22em] text-white/45 uppercase lg:block">
-          Your fleet
-        </p>
+    <div data-owner-app className="min-h-screen bg-navy lg:grid lg:grid-cols-[15rem_minmax(0,1fr)]">
+      <aside className="hidden border-r border-white/10 bg-[#0a1020] lg:sticky lg:top-0 lg:flex lg:h-screen lg:flex-col lg:px-4 lg:py-5">
+        <Brand />
+        <p className="mt-8 font-heading text-[0.65rem] tracking-[0.22em] text-white/45 uppercase">Your fleet</p>
         <nav aria-label="Owner portal" className="mt-3">
-          <ul className="flex gap-2 overflow-x-auto pb-2 lg:flex-col lg:overflow-visible lg:pb-0">
-            {OWNER_SECTIONS.map((item) => {
-              const current = item.key === active;
-              const base = "flex h-10 shrink-0 items-center gap-2 rounded-md px-3 text-sm whitespace-nowrap";
-              if (current) {
-                return (
-                  <li key={item.key}>
-                    <span aria-current="page" className={`${base} bg-gold/15 text-gold ring-1 ring-gold/60`}>
-                      {item.label}
-                    </span>
-                  </li>
-                );
-              }
-              if (!item.href) {
-                return (
-                  <li key={item.key}>
-                    <span aria-disabled="true" className={`${base} cursor-not-allowed text-white/35`}>
-                      {item.label}
-                      <span className="rounded bg-white/5 px-1.5 py-0.5 font-heading text-[0.6rem] tracking-[0.14em] uppercase">
-                        Soon
-                      </span>
-                    </span>
-                  </li>
-                );
-              }
-              return (
-                <li key={item.key}>
-                  <Link href={item.href} className={`${base} text-white/75 hover:bg-white/5 hover:text-white`}>
-                    {item.label}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
+          <NavItems active={active} month={month} layout="side" />
         </nav>
-        <div className="mt-6 hidden items-center gap-3 border-t border-white/10 pt-5 lg:flex">
-          <span aria-hidden className="flex size-9 items-center justify-center rounded-full bg-royal text-xs font-bold text-white">
-            {initials(ownerName)}
-          </span>
-          <span className="min-w-0">
-            <span className="block truncate text-sm font-semibold text-white">{ownerName}</span>
-            <span className="block text-xs text-white/50">Owner account</span>
-          </span>
-        </div>
-        {footer ? <div className="mt-4 hidden lg:block">{footer}</div> : null}
-      </aside>
-      <main className="min-w-0">
-        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-5">
-          <div className="min-w-0">
-            <p className="text-xs text-white/50">Owner portal / {ownerName}</p>
-            <h1 className="mt-1 font-heading text-3xl font-bold tracking-[0.06em] text-white uppercase">{title}</h1>
+        <Link
+          href="/owner/"
+          className="mt-6 rounded-md px-3 py-2 text-xs text-white/55 hover:bg-white/5 hover:text-white"
+        >
+          Statements, W-9 &amp; car details
+        </Link>
+        <div className="mt-auto border-t border-white/10 pt-4">
+          <div className="flex items-center gap-3">
+            <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-royal text-xs font-bold text-white">
+              {initials(ownerName)}
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate text-sm font-semibold text-white">{ownerName}</span>
+              <span className="block text-xs text-white/50">Owner account</span>
+            </span>
           </div>
-          {toolbar ? <div className="flex items-center gap-3">{toolbar}</div> : null}
+          {footer ? <div className="mt-3">{footer}</div> : null}
         </div>
-        {children}
-        {footer ? <div className="mt-8 lg:hidden">{footer}</div> : null}
-      </main>
+      </aside>
+      <div className="min-w-0">
+        <div className="border-b border-white/10 bg-[#0a1020] px-4 pt-4 pb-3 lg:hidden">
+          <div className="flex items-center justify-between gap-3">
+            <Brand />
+            <span aria-hidden className="flex size-9 items-center justify-center rounded-full bg-royal text-xs font-bold text-white">
+              {initials(ownerName)}
+            </span>
+          </div>
+          <nav aria-label="Owner portal" className="mt-4">
+            <NavItems active={active} month={month} layout="top" />
+          </nav>
+        </div>
+        <div className="mx-auto max-w-[1240px] px-4 py-6 sm:px-6 lg:px-8">
+          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-white/10 pb-5">
+            <div className="min-w-0">
+              <p className="text-xs text-white/50">{["Owner portal", ownerName, ...crumbs].join(" / ")}</p>
+              <h1 className="mt-1 font-heading text-3xl font-bold tracking-[0.06em] text-white uppercase">{title}</h1>
+            </div>
+            {toolbar ? <div className="flex items-center gap-3">{toolbar}</div> : null}
+          </div>
+          {children}
+          <div className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5 text-xs text-white/45 lg:hidden">
+            <Link href="/owner/" className="hover:text-white">Statements, W-9 &amp; car details</Link>
+            {footer}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }

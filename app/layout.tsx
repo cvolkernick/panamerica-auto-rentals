@@ -5,6 +5,7 @@ import { Barlow_Condensed, DM_Sans } from "next/font/google";
 import { LocalBusinessJsonLd } from "@/components/local-business-jsonld";
 import { ServiceWorkerRegister } from "@/components/service-worker-register";
 import { SiteFooter } from "@/components/site-footer";
+import { SiteChromeGate } from "@/components/site-chrome-gate";
 import { SiteHeader } from "@/components/site-header";
 import { SITE_NAME, SITE_URL, socialMetadata } from "@/lib/seo";
 import { positioning } from "@/lib/site";
@@ -66,11 +67,15 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         >
           Skip to content
         </a>
-        <SiteHeader />
+        <SiteChromeGate>
+          <SiteHeader />
+        </SiteChromeGate>
         <main id="main" className="min-w-0 flex-1">
           {children}
         </main>
-        <SiteFooter />
+        <SiteChromeGate>
+          <SiteFooter />
+        </SiteChromeGate>
         <ServiceWorkerRegister />
       </body>
     </html>
