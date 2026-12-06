@@ -1,7 +1,8 @@
 /**
  * Owner portal v1 pages (Chris's mockup layout). These render full screen with their own sidebar,
- * so the public site header and footer are left off on them. /owner/ (statements, W-9, purchase
- * price) keeps the public chrome and links into the dashboard.
+ * so the public site header and footer are left off on them. /owner/ is the Overview (go-live).
+ * Classic W-9, purchase price, VIN and statement history live at /owner/account/.
+ * /owner/statement/ (printable) and /owner/invite/ keep the public chrome.
  */
 export const OWNER_APP_PATHS = [
   "/owner/overview",
@@ -9,11 +10,13 @@ export const OWNER_APP_PATHS = [
   "/owner/expenses",
   "/owner/utilization",
   "/owner/vehicle",
+  "/owner/account",
 ] as const;
 
 export function isOwnerAppPath(pathname: string | null | undefined): boolean {
   if (!pathname) return false;
-  const path = pathname.replace(/\/+$/, "");
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (path === "/owner") return true;
   return OWNER_APP_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
