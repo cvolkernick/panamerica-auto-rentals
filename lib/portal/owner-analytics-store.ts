@@ -1,0 +1,245 @@
+/**
+ * Owner-scoped batch loaders for the analytics read model (slice 1).
+ *
+ * Every statement joins `cars` and filters `c.owner_id = ?` with the session owner id as the only
+ * identity bound. No car id from the client, and no id list built from client input, reaches SQL.
+ * One query per table regardless of how many cars the owner has. After loading, assertOwned makes
+ * the whole request fail closed if any row is not on one of the owner's cars.
+ *
+ * Optional schema is read defensively, like the rest of the portal: before migration 0011 the
+ * ledger start is the code default; before 0018 no expense has a receipt.
+ */
+import type { PortalD1 } from "./d1";
+import { isMissingSchema } from "./receipts";
+import { DEFAULT_LEDGER_START_DATE, isMissingLedgerStartColumn, ledgerStartDate } from "./ledger-start";
+import type {
+  OwnerCarInput,
+  OwnerDataInput,
+  OwnerExpenseInput,
+  OwnerPayoutInput,
+  OwnerTripInput,
+} from "./owner-analytics";
+
+type CarRowOut = {
+  id: number;
+  year: number;
+  make: string;
+  model: string;
+  color: string;
+  license_plate: string;
+  ledger_start_date?: string | null;
+};
+
+type TripRowOut = {
+  id: number;
+  car_id: number;
+  platform: string;
+  external_trip_id: string;
+  start_date: string;
+  end_date: string | null;
+  status: string;
+  counts_as_income: number;
+  payout_cents: number;
+  tax_cents: number | null;
+  delivery_cents: number | null;
+};
+
+type ExpenseRowOut = {
+  id: number;
+  car_id: number;
+  entry_date: string;
+  category: string;
+  amount_cents: number;
+  note: string | null;
+  file_id?: number | null;
+  file_name?: string | null;
+  file_type?: string | null;
+  file_size?: number | null;
+};
+
+type PayoutRowOut = {
+  id: number;
+  car_id: number;
+  period_month: string;
+  paid_date: string;
+  amount_cents: number;
+};
+
+const START = `COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}')`;
+const START_FALLBACK = `'${DEFAULT_LEDGER_START_DATE}'`;
+
+/** Runs the query with the ledger-start column, or with the constant default before migration 0011. */
+async function withLedgerStart<T>(
+  run: (start: string) => Promise<T>
+): Promise<T> {
+  try {
+    return await run(START);
+  } catch (error) {
+    if (!isMissingLedgerStartColumn(error)) throw error;
+    return run(START_FALLBACK);
+  }
+}
+
+export class OwnerScopeViolation extends Error {
+  constructor() {
+    super("owner_scope_violation");
+    this.name = "OwnerScopeViolation";
+  }
+}
+
+/** Fail closed: every loaded row must belong to one of the owner's cars. */
+export function assertOwned(carIds: ReadonlySet<number>, rows: readonly { car_id: number }[]): void {
+  for (const row of rows) {
+    if (!carIds.has(Number(row.car_id))) throw new OwnerScopeViolation();
+  }
+}
+
+async function loadCars(db: PortalD1, ownerId: number): Promise<OwnerCarInput[]> {
+  let rows: CarRowOut[];
+  try {
+    rows = (
+      await db
+        .prepare(
+          `SELECT id, year, make, model, color, license_plate, ledger_start_date
+           FROM cars WHERE owner_id = ? ORDER BY year DESC, make, model, id`
+        )
+        .bind(ownerId)
+        .all<CarRowOut>()
+    ).results;
+  } catch (error) {
+    if (!isMissingLedgerStartColumn(error)) throw error;
+    rows = (
+      await db
+        .prepare(
+          `SELECT id, year, make, model, color, license_plate
+           FROM cars WHERE owner_id = ? ORDER BY year DESC, make, model, id`
+        )
+        .bind(ownerId)
+        .all<CarRowOut>()
+    ).results;
+  }
+  return rows.map((row) => ({
+    id: Number(row.id),
+    year: Number(row.year),
+    make: row.make,
+    model: row.model,
+    color: row.color,
+    licensePlate: row.license_plate,
+    ledgerStart: ledgerStartDate(row.ledger_start_date ?? null),
+  }));
+}
+
+async function loadTrips(db: PortalD1, ownerId: number): Promise<TripRowOut[]> {
+  return withLedgerStart(async (start) =>
+    (
+      await db
+        .prepare(
+          `SELECT t.id, t.car_id, t.platform, t.external_trip_id, t.start_date, t.end_date, t.status,
+                  t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents
+           FROM trips t JOIN cars c ON c.id = t.car_id
+           WHERE c.owner_id = ? AND COALESCE(t.end_date, t.start_date) >= ${start}
+           ORDER BY COALESCE(t.end_date, t.start_date), t.id`
+        )
+        .bind(ownerId)
+        .all<TripRowOut>()
+    ).results
+  );
+}
+
+async function loadExpenses(db: PortalD1, ownerId: number): Promise<ExpenseRowOut[]> {
+  return withLedgerStart(async (start) => {
+    try {
+      return (
+        await db
+          .prepare(
+            `SELECT e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note,
+                    e.file_id, f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size
+             FROM expenses e JOIN cars c ON c.id = e.car_id
+             LEFT JOIN expense_files f ON f.id = e.file_id
+             WHERE c.owner_id = ? AND e.entry_date >= ${start}
+             ORDER BY e.entry_date, e.id`
+          )
+          .bind(ownerId)
+          .all<ExpenseRowOut>()
+      ).results;
+    } catch (error) {
+      if (!isMissingSchema(error) || isMissingLedgerStartColumn(error)) throw error;
+      // Before migration 0018: no receipts exist.
+      return (
+        await db
+          .prepare(
+            `SELECT e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note
+             FROM expenses e JOIN cars c ON c.id = e.car_id
+             WHERE c.owner_id = ? AND e.entry_date >= ${start}
+             ORDER BY e.entry_date, e.id`
+          )
+          .bind(ownerId)
+          .all<ExpenseRowOut>()
+      ).results;
+    }
+  });
+}
+
+async function loadPayouts(db: PortalD1, ownerId: number): Promise<PayoutRowOut[]> {
+  return withLedgerStart(async (start) =>
+    (
+      await db
+        .prepare(
+          `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents
+           FROM payouts p JOIN cars c ON c.id = p.car_id
+           WHERE c.owner_id = ? AND p.period_month >= substr(${start}, 1, 7)
+           ORDER BY p.period_month, p.paid_date, p.id`
+        )
+        .bind(ownerId)
+        .all<PayoutRowOut>()
+    ).results
+  );
+}
+
+/** One owner's cars, trips, expenses and payouts. Four queries (five before migration 0018). */
+export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<OwnerDataInput> {
+  const cars = await loadCars(db, ownerId);
+  if (cars.length === 0) return { cars, trips: [], expenses: [], payouts: [] };
+  const [tripRows, expenseRows, payoutRows] = await Promise.all([
+    loadTrips(db, ownerId),
+    loadExpenses(db, ownerId),
+    loadPayouts(db, ownerId),
+  ]);
+  const carIds = new Set(cars.map((car) => car.id));
+  assertOwned(carIds, tripRows);
+  assertOwned(carIds, expenseRows);
+  assertOwned(carIds, payoutRows);
+  const trips: OwnerTripInput[] = tripRows.map((row) => ({
+    id: Number(row.id),
+    carId: Number(row.car_id),
+    platform: row.platform,
+    externalTripId: row.external_trip_id,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    status: row.status,
+    countsAsIncome: Number(row.counts_as_income) === 1,
+    payoutCents: Number(row.payout_cents),
+    taxCents: row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents),
+    deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
+  }));
+  const expenses: OwnerExpenseInput[] = expenseRows.map((row) => ({
+    id: Number(row.id),
+    carId: Number(row.car_id),
+    entryDate: row.entry_date,
+    category: row.category,
+    amountCents: Number(row.amount_cents),
+    note: row.note,
+    receipt:
+      row.file_id !== null && row.file_id !== undefined && row.file_name && row.file_type
+        ? { id: Number(row.file_id), name: row.file_name, type: row.file_type, sizeBytes: Number(row.file_size ?? 0) }
+        : null,
+  }));
+  const payouts: OwnerPayoutInput[] = payoutRows.map((row) => ({
+    id: Number(row.id),
+    carId: Number(row.car_id),
+    periodMonth: row.period_month,
+    paidDate: row.paid_date,
+    amountCents: Number(row.amount_cents),
+  }));
+  return { cars, trips, expenses, payouts };
+}
