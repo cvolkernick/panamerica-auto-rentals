@@ -41,6 +41,7 @@ import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
+import { routeOwnerAnalytics } from "./owner-analytics-routes";
 import { receiptDownload } from "./receipts";
 import { readUsageRecord, storageStatusJson } from "./receipts-usage";
 import { handleTeam, isTeamPath } from "./team";
@@ -223,6 +224,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   const ownerMoney = await routeOwnerMoney(request, db, path, method, auth.owner.id);
   if (ownerMoney) return ownerMoney;
+
+  const ownerAnalytics = await routeOwnerAnalytics(request, db, path, method, auth.owner.id);
+  if (ownerAnalytics) return ownerAnalytics;
 
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
   if (ownedCar) {

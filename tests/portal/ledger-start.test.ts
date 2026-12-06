@@ -236,7 +236,10 @@ describe("ledger start date", () => {
 
     const dealer = { ...env, PORTAL_DEV_EMAIL: DEALER };
     const ownerNov = await report(dealer, carId, "2026-11", true);
-    assert.deepEqual(ownerNov.allTime, nov.allTime);
+    // The owner view drops delivery (company/manager money, not owner income); every other total is identical.
+    const adminAllTime: Record<string, unknown> = { ...nov.allTime };
+    delete adminAllTime.deliveryCents;
+    assert.deepEqual(ownerNov.allTime, adminAllTime);
     assert.equal((await report(dealer, carId, "2026-10", true)).monthTotals.incomeCents, 0);
     const ownerStatement = await statement(dealer, carId, "2026-11", true);
     assert.equal(ownerStatement.statement.openingBalanceCents, 0);
