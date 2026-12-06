@@ -17,11 +17,13 @@ import {
   carUtilization,
   carUtilizationDetail,
   pooledUtilization,
+  withReservedDays,
+  type CarUtilizationCalendar,
   type IncomeTrip,
   type UtilizationBlock,
   type UtilizationTrip,
 } from "./utilization";
-import { todayEastern } from "./ledger";
+import { monthBounds, todayEastern } from "./ledger";
 
 export type PayoutRow = {
   id: number;
@@ -207,6 +209,31 @@ export async function carUtilizationFor(
  * Reads trips only. There is no block table yet, so service days are 0 unless a caller passes
  * `blocks` (tests do). No route calls this yet. `today` is Eastern, injectable for tests.
  */
+type UtilizationTripRow = {
+  start_date: string;
+  end_date: string | null;
+  status: string | null;
+  counts_as_income: number;
+  payout_cents: number;
+  tax_cents: number | null;
+  delivery_cents: number | null;
+};
+
+function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
+  return {
+    startDate: row.start_date,
+    endDate: row.end_date,
+    status: row.status,
+    countsAsIncome: Number(row.counts_as_income) === 1,
+    payoutCents: Number(row.payout_cents),
+    taxCents: row.tax_cents === null ? null : Number(row.tax_cents),
+    deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
+  };
+}
+
+const UTILIZATION_TRIP_COLUMNS =
+  "start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents";
+
 export async function carUtilizationDetailFor(
   db: PortalD1,
   carId: number,
@@ -217,31 +244,37 @@ export async function carUtilizationDetailFor(
   const ledgerStart = await carLedgerStart(db, carId);
   const result = await db
     .prepare(
-      `SELECT start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents FROM trips
+      `SELECT ${UTILIZATION_TRIP_COLUMNS} FROM trips
        WHERE car_id = ? AND start_date <= ? AND COALESCE(end_date, start_date) >= ?`
     )
     .bind(carId, today, ledgerStart)
-    .all<{
-      start_date: string;
-      end_date: string | null;
-      status: string | null;
-      counts_as_income: number;
-      payout_cents: number;
-      tax_cents: number | null;
-      delivery_cents: number | null;
-    }>();
-  const trips = result.results.map(
-    (row): IncomeTrip => ({
-      startDate: row.start_date,
-      endDate: row.end_date,
-      status: row.status,
-      countsAsIncome: Number(row.counts_as_income) === 1,
-      payoutCents: Number(row.payout_cents),
-      taxCents: row.tax_cents === null ? null : Number(row.tax_cents),
-      deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
-    })
-  );
-  return carUtilizationDetail(trips, blocks, { ledgerStart, month, today });
+    .all<UtilizationTripRow>();
+  return carUtilizationDetail(result.results.map(incomeTripFromRow), blocks, { ledgerStart, month, today });
+}
+
+/**
+ * Same figures as carUtilizationDetailFor for the month, plus upcoming reservations: trips that
+ * start after today are loaded too, and the future days they cover come back as "reserved".
+ * Read-only; the booked, idle, service and ADR numbers are identical to carUtilizationDetailFor.
+ */
+export async function carUtilizationCalendarFor(
+  db: PortalD1,
+  carId: number,
+  month: string,
+  today: string = todayEastern(),
+  blocks: readonly UtilizationBlock[] = []
+): Promise<CarUtilizationCalendar> {
+  const ledgerStart = await carLedgerStart(db, carId);
+  const { end } = monthBounds(month);
+  const result = await db
+    .prepare(
+      `SELECT ${UTILIZATION_TRIP_COLUMNS} FROM trips
+       WHERE car_id = ? AND start_date < ? AND COALESCE(end_date, start_date) >= ?`
+    )
+    .bind(carId, end, ledgerStart)
+    .all<UtilizationTripRow>();
+  const trips = result.results.map(incomeTripFromRow);
+  return withReservedDays(carUtilizationDetail(trips, blocks, { ledgerStart, month, today }), trips);
 }
 
 /** The per-car statement carries no payout lines: payouts live on the owner's fleet summary. */
