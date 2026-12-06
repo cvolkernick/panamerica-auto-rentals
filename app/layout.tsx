@@ -1,4 +1,5 @@
 import type { Metadata, Viewport } from "next";
+import type { ReactNode } from "react";
 import { Barlow_Condensed, DM_Sans } from "next/font/google";
 
 import { LocalBusinessJsonLd } from "@/components/local-business-jsonld";
@@ -49,7 +50,9 @@ export const viewport: Viewport = {
   themeColor: PWA_THEME_COLOR,
 };
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+// Explicit props instead of the global LayoutProps<"/">, which only exists after `next build`/`next typegen`
+// generates .next/types, so a plain `tsc --noEmit` on a fresh checkout failed.
+export default function RootLayout({ children }: Readonly<{ children: ReactNode }>) {
   return (
     <html
       lang="en"
