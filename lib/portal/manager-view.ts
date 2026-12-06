@@ -14,6 +14,7 @@
  *   GET /api/portal/manager/cars/:id/statement?month trips, earnings, expenses inside the windows
  *   GET /api/portal/manager/cars/:id/ledger?month    car ledger rows inside the windows (no payouts)
  */
+import { archiveResponse, listCarSnapshots, parseArchiveFormat, snapshotVerified } from "./car-archive";
 import type { PortalD1 } from "./d1";
 import { forbidden, json, validationError } from "./http";
 import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
@@ -370,7 +371,7 @@ export async function routeManager(
     return json({ cars });
   }
 
-  const carMatch = path.match(/^\/api\/portal\/manager\/cars\/([1-9]\d*)(?:\/(statement|ledger))?$/);
+  const carMatch = path.match(/^\/api\/portal\/manager\/cars\/([1-9]\d*)(?:\/(statement|ledger|archive))?$/);
   if (!carMatch) return notFound();
   const carId = parsePathId(carMatch[1]);
   if (carId === null) return notFound();
@@ -381,6 +382,8 @@ export async function routeManager(
   if (!car) return notFound();
 
   if (!carMatch[2]) return json({ car: managerCarJson(car, windows) });
+
+  if (carMatch[2] === "archive") return managerCarArchive(request, db, car, windows, managerId);
 
   const month = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
   if (!month.ok) return validationError(month.fields);
@@ -399,4 +402,42 @@ export async function routeManager(
   }
   const rates = await listRates(db, managerId);
   return json(await statementJson(db, carId, selected, windows, rates));
+}
+
+/**
+ * Car history B: this manager's archive of one car, inside their own windows only (current and past,
+ * read-only): the monthly manager statements, the car ledger lines, and this manager's closing snapshots
+ * (index only, sha256 verified). Owner payouts and owner repayments never appear.
+ */
+async function managerCarArchive(request: Request, db: PortalD1, car: ManagerCarRow, windows: Window[], managerId: number): Promise<Response> {
+  const format = parseArchiveFormat(request);
+  if (!format) return validationError({ format: "Use json or csv." });
+  const carId = Number(car.id);
+  const rates = await listRates(db, managerId);
+  const months: Awaited<ReturnType<typeof statementJson>>[] = [];
+  for (const month of windowMonths(windows, currentMonthEastern())) {
+    if (clipWindows(windows, monthBounds(month)).length === 0) continue;
+    months.push(await statementJson(db, carId, month, windows, rates));
+  }
+  const ledger = await ledgerJson(db, carId, windows, null);
+  const own = ((await listCarSnapshots(db, carId)) ?? []).filter((row) => row.role === "manager" && Number(row.party_id) === managerId);
+  const snapshots = await Promise.all(
+    own.map(async (row) => ({
+      id: Number(row.id),
+      windowStart: row.window_start,
+      windowEnd: row.window_end,
+      closedThroughMonth: row.closed_through_month,
+      shareCents: Number(row.car_net_cents),
+      sha256: row.content_sha256,
+      sha256Verified: await snapshotVerified(row),
+    }))
+  );
+  const data = { kind: "manager_car_archive", generatedAt: new Date().toISOString(), car: managerCarJson(car, windows), months, ledger: ledger.entries, snapshots };
+  return archiveResponse(format, `car-${carId}-manager-archive`, data, () => [
+    ...months.map((m) => ({ record: "month", month: m.month, ...m.totals })),
+    ...months.flatMap((m) => m.trips.map((t) => ({ record: "trip", month: m.month, ...t }))),
+    ...months.flatMap((m) => m.expenses.map((e) => ({ record: "expense", month: m.month, ...e }))),
+    ...ledger.entries.map((l) => ({ record: "ledger", ...l })),
+    ...snapshots.map((snap) => ({ record: "snapshot", ...snap })),
+  ]);
 }

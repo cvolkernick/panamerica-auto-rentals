@@ -44,6 +44,7 @@ import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
+import { routeCarArchiveAdmin } from "./car-archive";
 import { routeCarTransfers } from "./car-transfers";
 import { routeOwnerRepayments } from "./owner-repayments";
 import { accountRoles } from "./roles";
@@ -405,6 +406,10 @@ async function routeAdmin(
 
   const repayments = await routeOwnerRepayments(request, db, path, method, actorId);
   if (repayments) return repayments;
+
+  // Car history B: segments, closing snapshots (sha256 + drift) and the full car archive.
+  const archive = await routeCarArchiveAdmin(request, db, path, method);
+  if (archive) return archive;
 
   const w9 = await routeAdminW9(env, db, path, method);
   if (w9) return w9;

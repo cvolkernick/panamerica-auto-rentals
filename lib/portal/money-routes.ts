@@ -1,3 +1,4 @@
+import { ownerCarArchive } from "./car-archive";
 import { getCarById, getOwnerById, listOwnedCars } from "./db";
 import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
 import type { PortalEnv } from "./env";
@@ -272,6 +273,14 @@ export async function routeOwnerMoney(
     const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return statementResponse(request, db, car, true);
+  }
+  // Car history B: the owner's own archive of this car, inside their window, owner allowlists only.
+  const archiveMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/archive$/);
+  if (archiveMatch) {
+    if (method !== "GET") return notFound();
+    const id = parsePathId(archiveMatch[1]);
+    if (id === null) return notFound();
+    return ownerCarArchive(request, db, id, ownerId);
   }
   const expenseMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/expenses$/);
   if (expenseMatch) {
