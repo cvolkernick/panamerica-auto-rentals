@@ -41,6 +41,7 @@ import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
+import { routeAdminUtilization } from "./admin-utilization";
 import { routeOwnerAnalytics } from "./owner-analytics-routes";
 import { receiptDownload } from "./receipts";
 import { readUsageRecord, storageStatusJson } from "./receipts-usage";
@@ -371,6 +372,9 @@ async function routeAdmin(
     const record = bound && typeof bound.get === "function" ? await readUsageRecord(bound) : null;
     return json({ storage: storageStatusJson(record) });
   }
+
+  const utilization = await routeAdminUtilization(request, db, path, method);
+  if (utilization) return utilization;
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);
   if (managers) return managers;

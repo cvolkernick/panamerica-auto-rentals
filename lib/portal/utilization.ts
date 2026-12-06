@@ -192,7 +192,11 @@ export type IncomeTrip = UtilizationTrip & {
   deliveryCents?: number | null;
 };
 
-export type CalendarDayState = "booked" | "service" | "available" | "future" | "out_of_window";
+/**
+ * "reserved" is only produced by withReservedDays (an upcoming reservation on a day after today).
+ * carUtilizationDetail never emits it, so existing callers keep their outputs.
+ */
+export type CalendarDayState = "booked" | "service" | "available" | "future" | "reserved" | "out_of_window";
 export type CalendarDay = { date: string; state: CalendarDayState };
 
 function isoFromDayNumber(day: number): string {
@@ -372,4 +376,49 @@ export function carUtilizationDetail(
     adrIncomeCents: adr.incomeCents,
     days: calendarDays(input.month, { ledgerStart: input.ledgerStart, today: input.today, booked, service }),
   };
+}
+
+/**
+ * Statuses that mean a guest holds the car on a future day: Turo "Booked", the same wording some
+ * platforms use ("Reserved", "Confirmed", "Upcoming"), and any counted-booked status (an in-progress
+ * trip that runs past today). Cancellations never reserve a day.
+ */
+export function countsAsReservedStatus(status: string | null | undefined): boolean {
+  const normalized = (status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  if (!normalized || normalized.includes("cancel")) return false;
+  return (
+    normalized === "booked" ||
+    normalized === "reserved" ||
+    normalized === "confirmed" ||
+    normalized === "upcoming" ||
+    countsAsBookedStatus(status)
+  );
+}
+
+export type CarUtilizationCalendar = CarUtilizationDetail & {
+  /** Days after today in the month that an upcoming reservation holds. */
+  reservedDays: number;
+};
+
+/**
+ * Marks the future days of a month that an upcoming reservation covers as "reserved". Only days
+ * the detail already calls "future" change; utilization, idle, service and ADR figures are
+ * untouched, so reserved days are never counted as booked or available.
+ */
+export function withReservedDays(
+  detail: CarUtilizationDetail,
+  trips: readonly UtilizationTrip[]
+): CarUtilizationCalendar {
+  const ranges = trips
+    .filter((trip) => countsAsReservedStatus(trip.status))
+    .map((trip) => dayRange(trip.startDate, trip.endDate));
+  let reservedDays = 0;
+  const days = detail.days.map((day): CalendarDay => {
+    if (day.state !== "future") return day;
+    const n = dayNumber(day.date);
+    if (!ranges.some((range) => range.first <= n && n <= range.last)) return day;
+    reservedDays += 1;
+    return { date: day.date, state: "reserved" };
+  });
+  return { ...detail, days, reservedDays };
 }
