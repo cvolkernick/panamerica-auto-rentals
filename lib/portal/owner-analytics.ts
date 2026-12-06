@@ -41,8 +41,12 @@ export type OwnerCarInput = {
   model: string;
   color: string;
   licensePlate: string;
-  /** YYYY-MM-DD. Nothing before it is loaded, so every figure starts here. */
+  /** YYYY-MM-DD. Nothing before it is loaded, so every figure starts here (the owner window start). */
   ledgerStart: string;
+  /** Exclusive window end from ownerCarWindows(); null/absent = current owner. Rows after it are never loaded. */
+  windowEnd?: string | null;
+  /** Past window (read-only). Never serialized to the owner in v1. */
+  readOnly?: boolean;
 };
 
 export type OwnerTripInput = {
@@ -99,7 +103,8 @@ export type PlatformKey = "turo" | "direct" | "other";
 export function platformGroup(platform: string): { key: PlatformKey; label: string } {
   const value = platform.trim().toLowerCase();
   if (value === "turo") return { key: "turo", label: "Turo" };
-  if (value === "wheelbase") return { key: "direct", label: "Direct" };
+  // "direct" is the display/group key, so a second pass (API label then UI) stays Direct.
+  if (value === "wheelbase" || value === "direct") return { key: "direct", label: "Direct" };
   return { key: "other", label: "Other" };
 }
 
@@ -551,6 +556,8 @@ export function buildOverview(owner: OwnerContext) {
           month: previous.month,
           revenueDelta: delta(totals.revenueCents, previous.totals.revenueCents),
           expensesDelta: delta(totals.expensesInclFeeCents, previous.totals.expensesInclFeeCents),
+          loggedExpenseDelta: delta(totals.loggedExpenseCents, previous.totals.loggedExpenseCents),
+          feeDelta: delta(totals.feeCents, previous.totals.feeCents),
           ownerNetDelta: delta(totals.netCents, previous.totals.netCents),
           utilizationPointsDelta: utilDelta(totals.utilization, previous.totals.utilization),
           tripsDelta: totals.trips - previous.totals.trips,

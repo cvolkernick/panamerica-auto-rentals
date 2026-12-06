@@ -18,6 +18,8 @@
  * applied, every car gets the default, so deploy order does not matter.
  */
 import type { PortalD1 } from "./d1";
+// Circular with owner-car-windows.ts on purpose: both sides only call each other at run time.
+import { ownerCarWindow } from "./owner-car-windows";
 
 export const DEFAULT_LEDGER_START_DATE = "2026-11-01";
 
@@ -40,20 +42,21 @@ export function isMissingOwnerSinceColumn(error: unknown): boolean {
 
 /**
  * Owner-scoped ledger reset (migration 0021, Chris + Grok 2026-12-06). When a car changes owner,
- * cars.owner_since records the change date. Owner-facing reads start at the later of the car's
- * ledger start and owner_since, so a new owner never sees the previous owner's months. Admin,
- * manager and team reads never look at owner_since: balances, manager shares and admin history
- * are unchanged by a reassignment.
+ * cars.owner_since records the change date. Owner-facing reads take their window from
+ * ownerCarWindows() (owner-car-windows.ts), the single owner-scoping function, so a new owner never
+ * sees the previous owner's months. Admin, manager and team reads never look at owner windows:
+ * balances, manager shares and admin history are unchanged by a reassignment.
  *
- * The handler wraps the D1 binding with ownerViewDb() for owner routes only. Every helper that
- * calls carLedgerStart(db, ...) then gets the owner start without changing its signature.
+ * The handler wraps the D1 binding with ownerViewDb(db, ownerId) for owner routes only. Every
+ * helper that calls carLedgerStart(db, ...) then gets the owner's window start without changing
+ * its signature.
  */
-const OWNER_VIEW = new WeakSet<object>();
+const OWNER_VIEW = new WeakMap<object, number>();
 
-export function ownerViewDb(db: PortalD1): PortalD1 {
+export function ownerViewDb(db: PortalD1, ownerId: number): PortalD1 {
   const view: PortalD1 = { prepare: (query: string) => db.prepare(query) };
   if (db.batch) view.batch = (statements) => db.batch!(statements);
-  OWNER_VIEW.add(view);
+  OWNER_VIEW.set(view, ownerId);
   return view;
 }
 
@@ -87,20 +90,13 @@ async function storedLedgerStart(db: PortalD1, carId: number): Promise<string> {
 
 /**
  * The car's ledger start, or the default when unset or before migration 0011. Through an
- * ownerViewDb() binding it is the owner start (also honouring owner_since, migration 0021).
+ * ownerViewDb() binding it is the owner's window start from ownerCarWindows().
  */
 export async function carLedgerStart(db: PortalD1, carId: number): Promise<string> {
-  if (!isOwnerViewDb(db)) return storedLedgerStart(db, carId);
-  try {
-    const row = await db
-      .prepare(`SELECT ledger_start_date, owner_since FROM cars WHERE id = ?`)
-      .bind(carId)
-      .first<{ ledger_start_date: string | null; owner_since: string | null }>();
-    return ownerStartDate(row?.ledger_start_date ?? null, row?.owner_since ?? null);
-  } catch (error) {
-    if (isMissingOwnerSinceColumn(error) || isMissingLedgerStartColumn(error)) return storedLedgerStart(db, carId);
-    throw error;
-  }
+  const ownerId = OWNER_VIEW.get(db);
+  if (ownerId === undefined) return storedLedgerStart(db, carId);
+  const window = await ownerCarWindow(db, ownerId, carId);
+  return window ? window.start : storedLedgerStart(db, carId);
 }
 
 /**

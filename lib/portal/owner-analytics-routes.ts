@@ -1,5 +1,6 @@
 /**
- * Owner analytics routes (slice 1, API only; no UI calls them yet).
+ * Owner analytics routes. Every response goes through an explicit allowlist serializer
+ * (owner-analytics-json.ts).
  *
  *   GET /api/portal/fleet/overview|earnings|expenses|utilization?month=YYYY-MM
  *   GET /api/portal/cars/:id/detail?month=YYYY-MM
@@ -20,6 +21,7 @@ import {
   buildUtilization,
   buildVehicleDetail,
 } from "./owner-analytics";
+import { earningsJson, expensesJson, overviewJson, utilizationJson, vehicleDetailJson } from "./owner-analytics-json";
 import { loadOwnerData, OwnerScopeViolation } from "./owner-analytics-store";
 import { parseLedgerMonth } from "./validate";
 
@@ -64,17 +66,17 @@ export async function routeOwnerAnalytics(
     const owner = buildOwnerContext(data, month, today);
     if (detail) {
       const view = buildVehicleDetail(owner, carId as number);
-      return view ? json(view) : notFound();
+      return view ? json(vehicleDetailJson(view)) : notFound();
     }
     switch (fleet?.[1]) {
       case "overview":
-        return json(buildOverview(owner));
+        return json(overviewJson(buildOverview(owner)));
       case "earnings":
-        return json(buildEarnings(owner));
+        return json(earningsJson(buildEarnings(owner)));
       case "expenses":
-        return json(buildExpenses(owner));
+        return json(expensesJson(buildExpenses(owner)));
       default:
-        return json(buildUtilization(owner));
+        return json(utilizationJson(buildUtilization(owner)));
     }
   } catch (error) {
     if (error instanceof OwnerScopeViolation) {

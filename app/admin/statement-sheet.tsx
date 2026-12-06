@@ -1,5 +1,6 @@
 import { EXPENSE_CATEGORY_LABELS, isExpenseCategory } from "@/lib/portal/expenses";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
+import { platformGroup } from "@/lib/portal/owner-analytics";
 import type { CarStatementJson } from "@/lib/portal/types";
 
 function pct(bps: number): string {
@@ -21,10 +22,13 @@ function signed(cents: number): string {
 export function StatementSheet({
   data,
   variant,
+  audience = "admin",
 }: {
   data: CarStatementJson;
   variant: "dark" | "paper";
+  audience?: "owner" | "admin";
 }) {
+  const owner = audience === "owner";
   const s = data.statement;
   const paper = variant === "paper";
   const frame = paper
@@ -65,7 +69,7 @@ export function StatementSheet({
                 <th className="py-1 pr-2 font-normal">Trip</th>
                 <th className="py-1 pr-2 font-normal">Days</th>
                 <th className="py-1 pr-2 text-right font-normal">Income</th>
-                <th className="py-1 pr-2 text-right font-normal">Fee rate</th>
+                {owner ? null : <th className="py-1 pr-2 text-right font-normal">Fee rate</th>}
                 <th className="py-1 text-right font-normal">Fee</th>
               </tr>
             </thead>
@@ -73,7 +77,10 @@ export function StatementSheet({
               {tripRows.map((trip) => (
                 <tr key={trip.id} className={`border-t ${rule}`}>
                   <td className="py-1.5 pr-2 align-top">
-                    <span className="uppercase">{trip.platform}</span> {trip.startDate}
+                    <span className={owner ? "" : "uppercase"}>
+                      {owner ? platformGroup(trip.platform).label : trip.platform}
+                    </span>{" "}
+                    {trip.startDate}
                     {trip.endDate ? ` – ${trip.endDate}` : ""} · {trip.status}
                     {trip.countsAsIncome ? null : <span className={`block text-xs ${muted}`}>Not counted yet</span>}
                   </td>
@@ -81,7 +88,11 @@ export function StatementSheet({
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.incomeCents) : "—"}
                   </td>
-                  <td className="py-1.5 pr-2 text-right align-top">{trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}</td>
+                  {owner ? null : (
+                    <td className="py-1.5 pr-2 text-right align-top">
+                      {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
+                    </td>
+                  )}
                   <td className="py-1.5 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.feeCents) : "—"}
                   </td>
@@ -128,9 +139,11 @@ export function StatementSheet({
 
       <footer className={`mt-6 border-t pt-4 text-xs leading-relaxed ${rule} ${muted}`}>
         <p>{data.rules.fee}</p>
-        <p className="mt-1">
-          Fee tiers by trip length: {data.feeTiers.map((tier) => `${tier.label} ${pct(tier.bps)}`).join(" · ")}.
-        </p>
+        {owner ? null : (
+          <p className="mt-1">
+            Fee tiers by trip length: {data.feeTiers.map((tier) => `${tier.label} ${pct(tier.bps)}`).join(" · ")}.
+          </p>
+        )}
         <p className="mt-1">{data.rules.carry}</p>
         <p className="mt-1">{data.rules.attribution}</p>
       </footer>

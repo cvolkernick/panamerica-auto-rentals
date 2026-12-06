@@ -50,33 +50,38 @@ export type ExpenseJson = {
 export type MoneyTotalsJson = {
   payoutCents: number;
   taxCents: number | null;
-  deliveryCents: number;
+  /** Admin and manager only. Owner reports omit delivery. */
+  deliveryCents?: number;
   incomeCents: number;
   expenseCents: number;
   netCents: number;
   grossCents: number | null;
-  platformFeesCents: number | null;
-  pendingPayoutCents: number;
-  pendingTripCount: number;
+  /** Admin and manager only. Owner reports omit platform fees (income is already net). */
+  platformFeesCents?: number | null;
+  /** Admin and manager only. Owner reports hide pending deposits. */
+  pendingPayoutCents?: number;
+  pendingTripCount?: number;
 };
 
 export type MoneyTripJson = {
   id: number;
   platform: string;
   externalTripId: string;
-  startAt: string | null;
-  endAt: string | null;
+  /** Admin and manager only. Owner reports keep dates, not clock times. */
+  startAt?: string | null;
+  endAt?: string | null;
   startDate: string;
   endDate: string | null;
   status: string;
   countsAsIncome: boolean;
   grossCents: number | null;
-  platformFeesCents: number | null;
+  /** Admin and manager only. */
+  platformFeesCents?: number | null;
   payoutCents: number;
   taxCents: number | null;
-  deliveryCents: number | null;
-  pendingPayoutCents: number | null;
-  hasPending: boolean;
+  deliveryCents?: number | null;
+  pendingPayoutCents?: number | null;
+  hasPending?: boolean;
 };
 
 export type MoneyReportJson = {
