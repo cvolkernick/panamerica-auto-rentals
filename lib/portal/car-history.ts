@@ -99,11 +99,9 @@ export async function carHistory(db: PortalD1, carId: number): Promise<HistoryRo
   }
 }
 
-export const PATCH_OWNER_CHANGE_REASON = "admin car edit: owner change";
-
 /**
- * Close the open segment and open the new owner's segment on `date` (same manager). Run these BEFORE the
- * cars update in one batch: the owner trigger requires the new open row to exist first.
+ * Close the open segment and open the new owner's segment on `date` (same manager). Test-seed helper (transfer-owner writes the same shape itself, with closing snapshots). Run these BEFORE the cars update in one batch: the owner trigger requires the new
+ * open row to exist first.
  */
 export function ownerChangeStatements(
   db: PortalD1,

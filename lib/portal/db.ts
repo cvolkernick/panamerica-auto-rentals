@@ -51,9 +51,6 @@ const INSERT_CAR_SQL = `INSERT INTO cars (owner_id, year, make, model, color, li
 
 const UPDATE_CAR_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
 
-// Same as UPDATE_CAR_SQL, and also records the ownership start (migration 0021). Used only when the owner changes.
-const UPDATE_CAR_NEW_OWNER_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, owner_since = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
-
 const OWNER_COLUMNS = "id, name, email, is_admin, created_at";
 
 export function adminEmailSet(env: PortalEnv): Set<string> {
@@ -213,21 +210,16 @@ export async function insertCar(db: PortalD1, car: CarWrite): Promise<number> {
 }
 
 /**
- * Update a car. `ownerSince` is passed only when the owner changes; it is written in the same
- * statement as the new owner_id, so the owner and the ownership start change together. It never
- * touches ledger_start_date.
+ * Update a car's editable fields. This never changes the owner: admin PATCH refuses an owner_id
+ * change (409 owner_change_requires_transfer). transfer-owner updates owner_id and owner_since itself.
+ * It never touches ledger_start_date.
  */
-export async function updateCar(db: PortalD1, id: number, car: CarWrite, ownerSince?: string): Promise<void> {
-  await updateCarStatement(db, id, car, ownerSince).run();
+export async function updateCar(db: PortalD1, id: number, car: CarWrite): Promise<void> {
+  await updateCarStatement(db, id, car).run();
 }
 
-/** updateCar as a prepared statement, so an owner change can run in one batch with its history rows. */
-export function updateCarStatement(db: PortalD1, id: number, car: CarWrite, ownerSince?: string): D1Prepared {
-  if (ownerSince !== undefined) {
-    return db
-      .prepare(UPDATE_CAR_NEW_OWNER_SQL)
-      .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, ownerSince, id);
-  }
+/** updateCar as a prepared statement (team connector write log runs it in a batch). */
+export function updateCarStatement(db: PortalD1, id: number, car: CarWrite): D1Prepared {
   return db
     .prepare(UPDATE_CAR_SQL)
     .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, id);
