@@ -383,7 +383,33 @@ describe("fleet summary API", () => {
     assert.deepEqual(dealerFleet.cars.map((row) => row.carId).sort(), [theirs1, theirs2].sort());
     assert.equal(JSON.stringify(dealerFleet).includes(`FLT1`), false);
     const adminSeesDealer = await fleetOf(env, "2026-11", 2);
-    assert.deepEqual(adminSeesDealer, dealerFleet);
+    // Money matches; the owner payload is a redacted allowlist (no payout createdAt).
+    assert.deepEqual(adminSeesDealer.totals, dealerFleet.totals);
+    assert.deepEqual(
+      adminSeesDealer.cars.map((row) => ({
+        carId: row.carId,
+        grossCents: row.grossCents,
+        expenseCents: row.expenseCents,
+        panamericaShareCents: row.panamericaShareCents,
+        ownerNetCents: row.ownerNetCents,
+        netToDateCents: row.netToDateCents,
+      })),
+      dealerFleet.cars.map((row) => ({
+        carId: row.carId,
+        grossCents: row.grossCents,
+        expenseCents: row.expenseCents,
+        panamericaShareCents: row.panamericaShareCents,
+        ownerNetCents: row.ownerNetCents,
+        netToDateCents: row.netToDateCents,
+      })),
+    );
+    assert.equal(adminSeesDealer.balanceCents, dealerFleet.balanceCents);
+    assert.equal(adminSeesDealer.amountDueCents, dealerFleet.amountDueCents);
+    assert.equal(adminSeesDealer.payouts.throughMonthCents, dealerFleet.payouts.throughMonthCents);
+    const adminPayout = (adminSeesDealer.payouts.all[0] ?? {}) as { createdAt?: string };
+    const ownerPayout = (dealerFleet.payouts.all[0] ?? {}) as { createdAt?: string };
+    assert.equal(typeof adminPayout.createdAt, "string");
+    assert.equal("createdAt" in ownerPayout, false);
     const adminOwn = await fleetOf(env, "2026-11");
     assert.deepEqual(adminOwn.cars.map((row) => row.carId), [mine]);
     assert.equal(adminOwn.payouts.throughMonthCents, 0);
