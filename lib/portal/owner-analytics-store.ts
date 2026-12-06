@@ -15,6 +15,7 @@ import { isMissingSchema } from "./receipts";
 import { isMissingPayoutOwnerColumn } from "./car-history";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { inWindow, monthInWindow, ownerCarWindows, type OwnerCarWindow } from "./owner-car-windows";
+import { listOwnerRepayments, repaymentInputs } from "./owner-repayments";
 import type {
   OwnerCarInput,
   OwnerDataInput,
@@ -236,10 +237,11 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
   const cars = await loadCars(db, windows);
   const ids = [...new Set(windows.map((w) => w.carId))];
   const floor = windows.map((w) => w.start).sort()[0];
-  const [allTrips, allExpenses, allPayouts] = await Promise.all([
+  const [allTrips, allExpenses, allPayouts, repaymentRows] = await Promise.all([
     loadTrips(db, ids, floor),
     loadExpenses(db, ids, floor),
     loadPayouts(db, ownerId, ids, floor),
+    listOwnerRepayments(db, ownerId),
   ]);
   const carIds = new Set(ids);
   assertOwned(carIds, allTrips);
@@ -282,5 +284,8 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
     paidDate: row.paid_date,
     amountCents: Number(row.amount_cents),
   }));
-  return { cars, trips, expenses, payouts };
+  // Owner repayments (0022) are the owner's own entries; they count in the pooled balance.
+  return repaymentRows
+    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows) }
+    : { cars, trips, expenses, payouts };
 }

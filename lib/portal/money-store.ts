@@ -3,6 +3,7 @@ import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
+import { closedPeriodLines, type SkippedImportLine } from "./import-closed-periods";
 import { isMissingSchema, receiptJson } from "./receipts";
 
 export type ImportStatus = "preview" | "committed" | "discarded";
@@ -390,7 +391,7 @@ export async function commitTripImport(
   db: PortalD1,
   importId: number,
   actorId: number
-): Promise<"ok" | "missing" | "closed" | "unresolved" | "bad_row"> {
+): Promise<{ ok: true; skippedClosedPeriod: SkippedImportLine[] } | "missing" | "closed" | "unresolved" | "bad_row"> {
   const header = await getTripImport(db, importId);
   if (!header) return "missing";
   if (header.status !== "preview") return "closed";
@@ -410,7 +411,10 @@ export async function commitTripImport(
       return "bad_row";
     }
   }
-  for (const line of ready) {
+  // Car history (A2): leave out lines that would hit a closed window or a retired car, before any write.
+  const skippedClosedPeriod = await closedPeriodLines(db, header.platform, ready);
+  const skippedIds = new Set(skippedClosedPeriod.map((line) => line.lineId));
+  for (const line of ready.filter((row) => !skippedIds.has(Number(row.id)))) {
     await db
       .prepare(
         `INSERT INTO trips (
@@ -472,7 +476,7 @@ export async function commitTripImport(
     )
     .bind(importId)
     .run();
-  return "ok";
+  return { ok: true, skippedClosedPeriod };
 }
 
 function lineJson(row: ImportLineRow) {
