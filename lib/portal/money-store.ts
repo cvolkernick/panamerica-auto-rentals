@@ -2,7 +2,7 @@ import type { PortalD1 } from "./d1";
 import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
-import { carLedgerStart, clampToLedgerStart } from "./ledger-start";
+import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
 import { isMissingSchema, receiptJson } from "./receipts";
 
 export type ImportStatus = "preview" | "committed" | "discarded";
@@ -666,8 +666,13 @@ export async function listExpenses(
   knownLedgerStart?: string
 ): Promise<ExpenseRow[]> {
   const ledgerStart = knownLedgerStart ?? (await carLedgerStart(db, carId));
-  if (bounds) {
-    const counted = clampToLedgerStart(bounds, ledgerStart);
+  // Owner view: a past owner's window ends (A1b); admin and team reads are never capped.
+  const viewEnd = await carViewEnd(db, carId);
+  if (bounds || viewEnd !== null) {
+    const counted = clampToLedgerStart(
+      { start: bounds?.start ?? ledgerStart, end: capEnd(bounds?.end, viewEnd)! },
+      ledgerStart
+    );
     return selectExpenses(
       db,
       `WHERE e.car_id = ? AND e.entry_date >= ? AND e.entry_date < ? ORDER BY e.entry_date, e.id`,
@@ -800,17 +805,21 @@ async function tripSum(
     .first<SumRow>();
 }
 
-export async function carMoneyReport(db: PortalD1, carId: number, month: string, bounds: { start: string; end: string }) {
+export async function carMoneyReport(db: PortalD1, carId: number, month: string, monthRange: { start: string; end: string }) {
   const ledgerStart = await carLedgerStart(db, carId);
+  // Owner view: everything is capped at the end of the owner's window (a past owner, or a retired car).
+  const viewEnd = await carViewEnd(db, carId);
+  const bounds = { start: monthRange.start, end: capEnd(monthRange.end, viewEnd)! };
+  const allTime = viewEnd === null ? undefined : { end: viewEnd };
   const counted = clampToLedgerStart(bounds, ledgerStart);
   const [monthSum, toDateSum, allSum, monthExpenses, toDateExpenses, allExpenses, trips, expenses, platforms] =
     await Promise.all([
       tripSum(db, carId, ledgerStart, bounds),
       tripSum(db, carId, ledgerStart, { end: bounds.end }),
-      tripSum(db, carId, ledgerStart),
+      tripSum(db, carId, ledgerStart, allTime),
       expenseSum(db, carId, ledgerStart, bounds),
       expenseSum(db, carId, ledgerStart, { end: bounds.end }),
-      expenseSum(db, carId, ledgerStart),
+      expenseSum(db, carId, ledgerStart, allTime),
       db
         .prepare(
           `SELECT id, platform, external_trip_id, start_at, end_at, start_date, end_date, status,

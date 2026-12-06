@@ -100,6 +100,24 @@ export async function carLedgerStart(db: PortalD1, carId: number): Promise<strin
 }
 
 /**
+ * The exclusive end of what the reader may see on this car: through an ownerViewDb() binding, the end of the
+ * owner's window (a past owner's window, or a retired car, car history 0022); null when open, and always null
+ * for admin, manager and team bindings. Owner reads cap every date range at it (A1b).
+ */
+export async function carViewEnd(db: PortalD1, carId: number): Promise<string | null> {
+  const ownerId = OWNER_VIEW.get(db);
+  if (ownerId === undefined) return null;
+  return (await ownerCarWindow(db, ownerId, carId))?.end ?? null;
+}
+
+/** The earlier of two exclusive ends (null = open). */
+export function capEnd(end: string | null | undefined, viewEnd: string | null): string | undefined {
+  if (viewEnd === null) return end ?? undefined;
+  if (end === null || end === undefined) return viewEnd;
+  return end < viewEnd ? end : viewEnd;
+}
+
+/**
  * Clamp an inclusive-start / exclusive-end date range so nothing before the
  * ledger start is read. A range that ends on or before the start comes back
  * empty (start === end), which every query treats as no rows.

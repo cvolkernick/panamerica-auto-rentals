@@ -30,7 +30,7 @@ export type CarRow = {
   owner_email?: string;
 };
 
-const CAR_COLUMNS =
+export const CAR_COLUMNS =
   "id, owner_id, year, make, model, color, license_plate, vin, created_at, updated_at";
 
 /**
