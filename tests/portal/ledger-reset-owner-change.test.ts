@@ -111,20 +111,13 @@ describe("owner-scoped ledger reset on owner change (migration 0021 owner_since)
       }
     }
 
-    // Old owner (Chris 12/6 3:39 PM ET, car history 0022): read-only access to their own window, which
-    // ended today. The owner portal v1 pages show the car for November; the trip on the change date is not A's.
+    // Old owner: chosen behavior is 404 for the moved car (see PR body), and it leaves A's fleet.
     const a = as(fx, OWNER_A);
-    const aDetail = await call(a, "GET", `/api/portal/cars/${car}/detail?month=2026-11`);
-    assert.equal(aDetail.status, 200);
-    assert.ok(aDetail.text.includes("A-TRIP-2"));
-    const aNow = await call(a, "GET", `/api/portal/cars/${car}/detail?month=${today.slice(0, 7)}`);
-    assert.ok(!aNow.text.includes("AFTER-CHANGE-1"), "the trip on the change date belongs to the new owner");
-    const aOverview = await call(a, "GET", "/api/portal/fleet/overview?month=2026-11");
-    assert.ok((aOverview.data as { vehicles: { carId: number }[] }).vehicles.some((v) => v.carId === car));
-    // Classic per-car owner routes still answer 404 to a past owner until they move onto the windows (A1b).
-    for (const path of [`/api/portal/cars/${car}/report?month=2026-11`, `/api/portal/cars/${car}/expenses`, `/api/portal/cars/${car}/statement?month=2026-11`, `/api/portal/cars/${car}`]) {
+    for (const path of [`/api/portal/cars/${car}/report?month=2026-11`, `/api/portal/cars/${car}/expenses`, `/api/portal/cars/${car}/statement?month=2026-11`, `/api/portal/cars/${car}/detail?month=2026-11`, `/api/portal/cars/${car}`]) {
       assert.equal((await call(a, "GET", path)).status, 404, path);
     }
+    const aOverview = await call(a, "GET", "/api/portal/fleet/overview?month=2026-11");
+    assert.ok(!(aOverview.data as { vehicles: { carId: number }[] }).vehicles.some((v) => v.carId === car));
 
     // Stored rows are untouched.
     const trips = await fx.db.prepare(`SELECT COUNT(*) AS n FROM trips WHERE car_id = ?`).bind(car).first<{ n: number }>();
@@ -150,8 +143,7 @@ describe("owner-scoped ledger reset on owner change (migration 0021 owner_since)
   });
 
   test("before migration 0021: owner routes still work, and an owner change is refused (409) instead of silently skipping the reset", async () => {
-    // 0022/0023 (car history) come after 0021, so "before 0021" also means before them.
-    const fx = await seed({ skip: ["0021_car_owner_since.sql", "0022_car_history.sql", "0023_car_history_backfill.sql"] });
+    const fx = await seed({ skip: ["0021_car_owner_since.sql"] });
     const car = fx.ids.carA2;
     const report = await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${car}/report?month=2026-11`);
     assert.equal(report.status, 200);

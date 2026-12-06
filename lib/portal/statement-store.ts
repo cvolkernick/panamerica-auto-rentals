@@ -11,8 +11,7 @@ import {
 } from "./statement";
 import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
-import { carLedgerStart, DEFAULT_LEDGER_START_DATE } from "./ledger-start";
-import { isMissingPayoutOwnerColumn } from "./car-history";
+import { carLedgerStart } from "./ledger-start";
 import { lifetimeStatementNetCents } from "./roi";
 import {
   carUtilization,
@@ -62,31 +61,12 @@ type StatementExpenseRow = {
 
 const PAYOUT_COLUMNS = "id, car_id, period_month, paid_date, amount_cents, note, created_at, created_by";
 
-/**
- * Record a payout. `ownerId` is the owner it was paid to (migration 0022 payouts.owner_id): the row stays
- * that owner's even if the car that stores it later changes owner. Before 0022 the column is skipped.
- */
 export async function insertPayout(
   db: PortalD1,
   carId: number,
   payout: PayoutWrite,
-  actorId: number,
-  ownerId?: number
+  actorId: number
 ): Promise<number> {
-  if (ownerId !== undefined) {
-    try {
-      const result = await db
-        .prepare(
-          `INSERT INTO payouts (car_id, period_month, paid_date, amount_cents, note, created_by, owner_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`
-        )
-        .bind(carId, payout.periodMonth, payout.paidDate, payout.amountCents, payout.note, actorId, ownerId)
-        .run();
-      return Number(result.meta.last_row_id);
-    } catch (error) {
-      if (!isMissingPayoutOwnerColumn(error)) throw error;
-    }
-  }
   const result = await db
     .prepare(
       `INSERT INTO payouts (car_id, period_month, paid_date, amount_cents, note, created_by)
@@ -400,34 +380,9 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
   };
 }
 
-/**
- * One owner's payouts, oldest first. Since migration 0022 a payout belongs to payouts.owner_id (legacy NULL
- * rows: the owner of the car that stores them), so a car that changes owner leaves its stored payouts with
- * the owner they were paid to. Each row counts from its car's ledger start month (the plain ledger start,
- * not the current owner's window start: the car may now belong to someone else). Before 0022: the payouts
- * stored on the owner's current cars, as before.
- */
-export async function listOwnerPayouts(db: PortalD1, cars: CarRow[], ownerId?: number): Promise<PayoutRow[]> {
-  const owner = ownerId ?? (cars[0] ? Number(cars[0].owner_id) : undefined);
-  let rows: PayoutRow[] | null = null;
-  if (owner !== undefined) {
-    try {
-      rows = (
-        await db
-          .prepare(
-            `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
-             FROM payouts p LEFT JOIN cars c ON c.id = p.car_id
-             WHERE (p.owner_id = ? OR (p.owner_id IS NULL AND c.owner_id = ?))
-               AND p.period_month >= substr(COALESCE(c.ledger_start_date, ?), 1, 7)`
-          )
-          .bind(owner, owner, DEFAULT_LEDGER_START_DATE)
-          .all<PayoutRow>()
-      ).results;
-    } catch (error) {
-      if (!isMissingPayoutOwnerColumn(error)) throw error;
-    }
-  }
-  if (rows === null) rows = (await Promise.all(cars.map((car) => listPayouts(db, Number(car.id))))).flat();
+/** Payouts on any of the owner's cars, oldest first. Stored per car; paid once per owner. */
+export async function listOwnerPayouts(db: PortalD1, cars: CarRow[]): Promise<PayoutRow[]> {
+  const rows = (await Promise.all(cars.map((car) => listPayouts(db, Number(car.id))))).flat();
   return rows.sort((a, b) =>
     a.period_month === b.period_month
       ? a.paid_date === b.paid_date
@@ -441,20 +396,8 @@ export async function listOwnerPayouts(db: PortalD1, cars: CarRow[], ownerId?: n
   );
 }
 
-/** A payout by id, only if it belongs to this owner (payouts.owner_id; legacy rows: the car's owner). */
+/** A payout by id, only if its car belongs to this owner. */
 export async function getOwnerPayout(db: PortalD1, ownerId: number, payoutId: number): Promise<PayoutRow | null> {
-  try {
-    return await db
-      .prepare(
-        `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
-         FROM payouts p LEFT JOIN cars c ON c.id = p.car_id
-         WHERE p.id = ? AND (p.owner_id = ? OR (p.owner_id IS NULL AND c.owner_id = ?))`
-      )
-      .bind(payoutId, ownerId, ownerId)
-      .first<PayoutRow>();
-  } catch (error) {
-    if (!isMissingPayoutOwnerColumn(error)) throw error;
-  }
   return db
     .prepare(
       `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
@@ -481,7 +424,7 @@ export function ownerPayoutJson(row: PayoutRow): StatementPayoutInput & { create
  * builder behind the per-car statement), so the fleet reconciles to the per-car statements.
  * Callers pass only that owner's cars.
  */
-export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string, ownerId?: number) {
+export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string) {
   const utilizations = await Promise.all(cars.map((car) => carUtilizationFor(db, Number(car.id), month)));
   const [perCar, payouts] = await Promise.all([
     Promise.all(
@@ -499,7 +442,7 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
         };
       })
     ),
-    listOwnerPayouts(db, cars, ownerId),
+    listOwnerPayouts(db, cars),
   ]);
   const summary = summarizeFleet({
     month,

@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { openSegment, ownerChangeStatements, runBatch } from "../../lib/portal/car-history";
 import { call } from "./support";
 import { ADMIN, as, DUAL, MGR_ONLY, OWNER_A, OWNER_B, OWNER_C, seed, SENTINELS, type Fixture } from "./owner-analytics-fixture";
 
@@ -186,13 +185,7 @@ describe("owner analytics API: existing owner money routes are redacted", () => 
 
   test("a car that moves to a new owner keeps only that owner's ledger window", async () => {
     const fx = await seed();
-    // Since migration 0022 an owner change must be recorded in history first (the cars trigger enforces it).
-    const segment = await openSegment(fx.db, fx.ids.carA2);
-    assert.ok(segment && segment !== "missing_table");
-    await runBatch(fx.db, [
-      ...ownerChangeStatements(fx.db, { segment, newOwnerId: fx.ids.c, date: "2026-11-15", actorId: fx.ids.adminId, reason: "test" }),
-      fx.db.prepare(`UPDATE cars SET owner_id = ?, ledger_start_date = '2026-11-15' WHERE id = ?`).bind(fx.ids.c, fx.ids.carA2),
-    ]);
+    await fx.db.prepare(`UPDATE cars SET owner_id = ?, ledger_start_date = '2026-11-15' WHERE id = ?`).bind(fx.ids.c, fx.ids.carA2).run();
     const newOwner = (await call(as(fx, OWNER_C), "GET", FLEET("overview"))).data as { hasCars: boolean; kpis: { revenueCents: number } };
     assert.equal(newOwner.hasCars, true);
     assert.equal(newOwner.kpis.revenueCents, 0); // the 11/01-11/04 trip predates the new ledger start
