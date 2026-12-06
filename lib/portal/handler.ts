@@ -43,6 +43,7 @@ import { findManagerRole } from "./managers";
 import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
+import { getOwnerVisibleCar } from "./owner-visible-cars";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
@@ -252,7 +253,11 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
       return json({ car });
     }
     const owned = await getOwnedCar(db, id, auth.owner.id);
-    if (!owned) return notFound();
+    if (!owned) {
+      // A past owner keeps read-only access to their window (A1b); writes are refused, never 404-hidden.
+      if (await getOwnerVisibleCar(db, id, auth.owner.id)) return json({ error: "conflict", reason: "read_only" }, 409);
+      return notFound();
+    }
     const body = await readJson(request);
     if (!body.ok) return body.response;
     const parsed = parsePurchasePrice(body.value);
