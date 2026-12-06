@@ -34,10 +34,15 @@ export async function ownerSignedOutRedirect(
   const db = env?.DB;
   if (!db) return null;
 
-  const session = await getSessionByHash(db, await sha256Hex(token));
-  const nowIso = now.toISOString();
-  if (!session || session.expires_at <= nowIso) return signInRedirectResponse(request);
-  const owner = await getOwnerById(db, Number(session.owner_id));
-  if (!owner) return signInRedirectResponse(request);
-  return null;
+  // A D1 failure must not turn every /owner page into a 500: fall through to the page (client gate).
+  try {
+    const session = await getSessionByHash(db, await sha256Hex(token));
+    const nowIso = now.toISOString();
+    if (!session || session.expires_at <= nowIso) return signInRedirectResponse(request);
+    const owner = await getOwnerById(db, Number(session.owner_id));
+    if (!owner) return signInRedirectResponse(request);
+    return null;
+  } catch {
+    return null;
+  }
 }

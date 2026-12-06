@@ -500,7 +500,12 @@ function planJson(plan: TransferPlan) {
     closedThroughMonth: plan.closedThroughMonth,
     blockers: plan.blockers,
     warnings: plan.warnings,
-    snapshots: plan.snapshots.map(({ statementJson: _json, historyId: _h, ...rest }) => rest),
+    snapshots: plan.snapshots.map((snapshot) => {
+      const rest: Partial<typeof snapshot> = { ...snapshot };
+      delete rest.statementJson;
+      delete rest.historyId;
+      return rest;
+    }),
   };
 }
 
