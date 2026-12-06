@@ -185,3 +185,32 @@ test("owner portal docs do not recommend a paid worker plan", () => {
   assert.equal(existsSync("scripts/portal-setup-body.ts"), false);
   assert.doesNotMatch(docs, /password":"'"/);
 });
+
+test("privacy and terms pages stay public, unlinked, and out of the sitemap", () => {
+  assert.match(source("app/privacy/page.tsx"), /legalMarkdown\("privacy-policy"\)/);
+  assert.match(source("app/terms/page.tsx"), /legalMarkdown\("terms-of-service"\)/);
+  assert.match(source("content/legal/privacy-policy.md"), /^# Privacy Policy$/m);
+  assert.match(source("content/legal/terms-of-service.md"), /^# Terms of Service$/m);
+
+  const sitemap = source("app/sitemap.ts");
+  assert.doesNotMatch(sitemap, /\/privacy/);
+  assert.doesNotMatch(sitemap, /\/terms/);
+
+  for (const path of ["components/site-header.tsx", "components/site-footer.tsx", "lib/site.ts"]) {
+    const text = source(path);
+    assert.doesNotMatch(text, /\/privacy/);
+    assert.doesNotMatch(text, /\/terms/);
+  }
+
+  const routes = JSON.parse(source("public/_routes.json")) as FunctionRoutes;
+  for (const path of [
+    "/privacy",
+    "/privacy/",
+    "/privacy/index.html",
+    "/terms",
+    "/terms/",
+    "/terms/index.html",
+  ]) {
+    assert.equal(functionsInvokedFor(path, routes), false, path);
+  }
+});
