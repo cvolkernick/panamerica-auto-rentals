@@ -26,6 +26,8 @@ import { CarLedger } from "../car-ledger";
 import { CarMoney, useEasternToday } from "../car-money";
 import { CarUtilization } from "../car-utilization";
 
+import { CarTransfers } from "./car-transfer";
+
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
 const selectClass = `${portalInputClass} w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5`;
@@ -322,6 +324,12 @@ export function CarAdmin() {
       <CarLedger car={car} />
       <CarUtilization carId={car.id} month={month} onMonthChange={setMonthOverride} />
       <CarMoney carId={car.id} mode="admin" month={month} onMonthChange={setMonthOverride} />
+      <CarTransfers
+        car={car}
+        owners={owners}
+        today={today}
+        onCarChanged={() => setReloadToken((value) => value + 1)}
+      />
 
       <section className="mt-14" aria-labelledby="car-edit-title">
         <h2 id="car-edit-title" className="text-2xl font-bold text-white">
