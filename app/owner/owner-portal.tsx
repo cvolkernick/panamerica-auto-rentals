@@ -149,6 +149,19 @@ export function OwnerPortal() {
       switcher={<PortalRoleSwitcher roles={sessionRoleFlags(gate.session)} current="owner" />}
       actions={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
     >
+      <a
+        data-owner-dashboard-link
+        href="/owner/overview/"
+        className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-navy-mid p-5 ring-1 ring-gold/50 hover:ring-gold"
+      >
+        <span>
+          <span className="block font-heading text-xs tracking-[0.24em] text-gold uppercase">Owner dashboard</span>
+          <span className="mt-1 block text-base text-white">
+            Overview, earnings, expenses, utilization and each vehicle, month by month.
+          </span>
+        </span>
+        <span className="font-heading text-sm tracking-[0.16em] text-gold uppercase">Open dashboard →</span>
+      </a>
       {gate.cars.length === 0 ? (
         <p className="mt-10 text-base leading-relaxed text-white/70">No cars yet.</p>
       ) : (

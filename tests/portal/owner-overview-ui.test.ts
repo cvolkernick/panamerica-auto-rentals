@@ -165,8 +165,11 @@ describe("owner overview: rendered view", () => {
     const shell = renderToStaticMarkup(
       createElement(OwnerAppShell, { active: "overview", title: "Overview", ownerName: "Demo Owner" }, null),
     );
-    assert.match(shell, /aria-current="page"[^>]*>Overview</);
-    assert.equal(shell.match(/aria-disabled="true"/g)?.length, 4, "pages not built yet are disabled, not dead links");
+    assert.match(shell, /aria-current="page"[^>]*>(?:<svg[\s\S]*?<\/svg>)?Overview</);
+    assert.equal(shell.match(/aria-disabled="true"/g), null, "every sidebar page is built, so nothing is disabled");
+    for (const path of ["/owner/overview/", "/owner/utilization/", "/owner/expenses/", "/owner/earnings/", "/owner/vehicle/"]) {
+      assert.ok(shell.includes(`href="${path}"`), `sidebar links ${path}`);
+    }
     const picker = renderToStaticMarkup(
       createElement(OwnerMonthPicker, { month: "2026-11", months: ["2026-11", "2026-12"], onChange: () => undefined }),
     );
@@ -175,11 +178,12 @@ describe("owner overview: rendered view", () => {
   });
 });
 
-describe("owner overview: unlinked and noindex (AC4)", () => {
-  test("the page is noindex and nothing outside the overview itself links to it", () => {
+describe("owner overview: noindex and linked only from the owner portal (AC4, slice 8)", () => {
+  test("the page is noindex and only owner-portal files link to it", () => {
     assert.equal(metadata.robots, "noindex");
     const root = join(__dirname, "../..");
-    const allowed = new Set(["components/portal/owner-app-shell.tsx"]);
+    const allowed = (rel: string) =>
+      rel.startsWith("app/owner/") || rel === "components/portal/owner-app-shell.tsx" || rel === "lib/portal/owner-app-paths.ts";
     const hits: string[] = [];
     const walk = (dir: string) => {
       for (const name of readdirSync(join(root, dir))) {
@@ -189,7 +193,7 @@ describe("owner overview: unlinked and noindex (AC4)", () => {
       }
     };
     for (const dir of ["app", "components", "lib"]) walk(dir);
-    assert.deepEqual(hits.filter((rel) => !allowed.has(rel)), []);
+    assert.deepEqual(hits.filter((rel) => !allowed(rel)), []);
     const robots = readFileSync(join(root, "app/robots.ts"), "utf8");
     assert.ok(robots.includes('"/owner/"'), "robots.txt keeps /owner/ disallowed");
   });
