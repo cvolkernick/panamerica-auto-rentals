@@ -7,6 +7,7 @@
  * Fail closed: with no RECEIPTS binding, or before 0018 is applied, uploads and downloads answer
  * 503 receipts_unavailable. Everything else on the expense routes keeps working.
  */
+import { inWindow, ownerCarWindows } from "./owner-car-windows";
 import type { PortalD1 } from "./d1";
 import { DriveClient, DriveError, driveConfigFromEnv } from "./drive";
 import type { PortalEnv } from "./env";
@@ -346,21 +347,24 @@ export async function receiptHasParent(db: PortalD1, fileId: number): Promise<bo
 /**
  * Who may open a file. The file must still have a parent (see receiptHasParent), for everyone.
  * Admin: any file that has one. Everyone else: only through one of two links.
- *  - a ledger expense on a car they own (expenses.file_id), which is set only for owner-billed
+ *  - a ledger expense inside one of their owner car windows (ownerCarWindows: the cars they own, from
+ *    their start, and past windows read-only) via expenses.file_id, which is set only for owner-billed
  *    approvals and admin-form uploads, so internal-expense files are never reachable here;
  *  - a request entry they submitted (expense_request_entries.file_id).
  * Anything else is "not found", never "forbidden".
  */
 export async function canOpenReceipt(db: PortalD1, fileId: number, accountId: number, isAdmin: boolean): Promise<boolean> {
   if (isAdmin) return receiptHasParent(db, fileId);
-  const owned = await db
-    .prepare(
-      `SELECT 1 AS ok FROM expenses e JOIN cars c ON c.id = e.car_id
-       WHERE e.file_id = ? AND c.owner_id = ? LIMIT 1`
-    )
-    .bind(fileId, accountId)
-    .first<{ ok: number }>();
-  if (owned) return true;
+  const windows = await ownerCarWindows(db, accountId);
+  if (windows.length > 0) {
+    const linked = (
+      await db
+        .prepare(`SELECT e.car_id, e.entry_date FROM expenses e WHERE e.file_id = ?`)
+        .bind(fileId)
+        .all<{ car_id: number; entry_date: string }>()
+    ).results;
+    if (linked.some((e) => windows.some((w) => w.carId === Number(e.car_id) && inWindow(w, e.entry_date)))) return true;
+  }
   const submitted = await db
     .prepare(
       `SELECT 1 AS ok FROM expense_request_entries n JOIN expense_requests r ON r.id = n.request_id
