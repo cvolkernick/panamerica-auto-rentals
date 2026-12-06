@@ -43,7 +43,7 @@ function subscribeToNothing() {
   return () => {};
 }
 
-function useEasternToday(): string {
+export function useEasternToday(): string {
   return useSyncExternalStore(subscribeToNothing, () => todayEastern(), () => "");
 }
 
@@ -80,7 +80,18 @@ function Totals({ totals }: { totals: MoneyTotalsJson }) {
   );
 }
 
-export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admin" }) {
+export function CarMoney({
+  carId,
+  mode,
+  month: controlledMonth,
+  onMonthChange,
+}: {
+  carId: number;
+  mode: "owner" | "admin";
+  /** Optional: a parent that shares the month with other sections (admin car page). */
+  month?: string;
+  onMonthChange?: (month: string) => void;
+}) {
   const today = useEasternToday();
   const [monthOverride, setMonthOverride] = useState<string | null>(null);
   const [report, setReport] = useState<MoneyReportJson | null>(null);
@@ -93,7 +104,7 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
   const [reloadToken, setReloadToken] = useState(0);
   const [receiptFile, setReceiptFile] = useState<File | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0);
-  const month = monthOverride ?? (today ? today.slice(0, 7) : "");
+  const month = controlledMonth ?? monthOverride ?? (today ? today.slice(0, 7) : "");
   const form = formOverride ?? blankForm(today);
   const reportPath =
     mode === "admin"
@@ -237,7 +248,7 @@ export function CarMoney({ carId, mode }: { carId: number; mode: "owner" | "admi
             id={`money-month-${carId}`}
             type="month"
             value={month}
-            onChange={(event) => setMonthOverride(event.target.value)}
+            onChange={(event) => (onMonthChange ?? setMonthOverride)(event.target.value)}
             className={controlClass}
           />
         </PortalField>

@@ -23,7 +23,8 @@ import type { CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/por
 import { parseCarPatch } from "@/lib/portal/validate";
 
 import { CarLedger } from "../car-ledger";
-import { CarMoney } from "../car-money";
+import { CarMoney, useEasternToday } from "../car-money";
+import { CarUtilization } from "../car-utilization";
 
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
@@ -103,6 +104,10 @@ export function CarAdmin() {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const today = useEasternToday();
+  const [monthOverride, setMonthOverride] = useState<string | null>(null);
+  // One month for the utilization section and the net report: the current month until picked.
+  const month = monthOverride ?? (today ? today.slice(0, 7) : "");
   const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
@@ -315,7 +320,8 @@ export function CarAdmin() {
       </div>
 
       <CarLedger car={car} />
-      <CarMoney carId={car.id} mode="admin" />
+      <CarUtilization carId={car.id} month={month} onMonthChange={setMonthOverride} />
+      <CarMoney carId={car.id} mode="admin" month={month} onMonthChange={setMonthOverride} />
 
       <section className="mt-14" aria-labelledby="car-edit-title">
         <h2 id="car-edit-title" className="text-2xl font-bold text-white">
