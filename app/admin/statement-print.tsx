@@ -5,6 +5,7 @@ import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { PortalForbidden, PortalLogin, PortalNotice, PortalShell } from "@/components/portal/ui";
+import { currentSignInHref } from "@/lib/portal/sign-in-next";
 import { Button } from "@/components/ui/button";
 import type { CarStatementJson, SessionJson } from "@/lib/portal/types";
 
@@ -42,7 +43,13 @@ export function StatementPrint({ mode }: { mode: "owner" | "admin" }) {
       }
       const session = await portalRequest<SessionJson>("/api/portal/session");
       if (cancelled) return;
-      if (session.status === 401) return setState({ kind: "signed-out" });
+      if (session.status === 401) {
+        if (mode === "owner") {
+          window.location.replace(currentSignInHref());
+          return;
+        }
+        return setState({ kind: "signed-out" });
+      }
       if (session.status === 403) return setState({ kind: "forbidden", email: session.error?.email });
       if (!session.ok) return setState({ kind: "error" });
       const result = await portalRequest<CarStatementJson>(statementPath(mode, query.carId, query.month));

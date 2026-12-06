@@ -5,9 +5,10 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 import { portalRequest } from "@/components/portal/api";
 import { OwnerAppShell, OwnerMonthPicker, type OwnerSection } from "@/components/portal/owner-app-shell";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
-import { PortalForbidden, PortalLogin, PortalLogout, PortalNotice } from "@/components/portal/ui";
+import { PortalForbidden, PortalLogout, PortalNotice } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { carFromQuery, monthFromQuery } from "@/lib/portal/owner-app-paths";
+import { currentSignInHref } from "@/lib/portal/sign-in-next";
 import type { SessionJson } from "@/lib/portal/types";
 
 type MonthModel = { month: string; months: string[] };
@@ -16,7 +17,6 @@ export type OwnerQuery = { month: string | null; car: number | null };
 
 type Gate<T> =
   | { kind: "loading" }
-  | { kind: "signed-out" }
   | { kind: "forbidden"; email?: string }
   | { kind: "error" }
   | { kind: "not-found"; session: SessionJson }
@@ -39,9 +39,10 @@ function writeQuery(query: OwnerQuery) {
 }
 
 /**
- * Session gate + month-aware fetch shared by the five owner portal pages. Signed out shows the
- * login, a non-owner account the forbidden notice, and a 404 from the API (another owner's car,
- * a missing car) the page's not-found state. The month lives in ?month= so it carries across pages.
+ * Session gate + month-aware fetch shared by the five owner portal pages. Signed out navigates
+ * to /sign-in/?next=... (middleware usually gets there first). A non-owner account sees the
+ * forbidden notice, and a 404 from the API (another owner's car, a missing car) the page's
+ * not-found state. The month lives in ?month= so it carries across pages.
  */
 export function OwnerPortalPage<T extends MonthModel>({
   section,
@@ -76,14 +77,20 @@ export function OwnerPortalPage<T extends MonthModel>({
       const session = await portalRequest<SessionJson>("/api/portal/session");
       if (cancelled) return;
       if (session.network) return setGate({ kind: "error" });
-      if (session.status === 401) return setGate({ kind: "signed-out" });
+      if (session.status === 401) {
+        window.location.replace(currentSignInHref());
+        return;
+      }
       if (session.status === 403) return setGate({ kind: "forbidden", email: session.error?.email });
       if (!session.ok || !session.data) return setGate({ kind: "error" });
       const path = endpoint(query);
       if (!path) return setGate({ kind: "not-found", session: session.data });
       const result = await portalRequest<T>(path);
       if (cancelled) return;
-      if (result.status === 401) return setGate({ kind: "signed-out" });
+      if (result.status === 401) {
+        window.location.replace(currentSignInHref());
+        return;
+      }
       if (result.status === 403) return setGate({ kind: "forbidden", email: session.data.email });
       if (result.status === 404) return setGate({ kind: "not-found", session: session.data });
       if (!result.ok || !result.data) return setGate({ kind: "error" });
@@ -101,7 +108,6 @@ export function OwnerPortalPage<T extends MonthModel>({
     setMonthOverride(month);
   };
 
-  if (gate.kind === "signed-out") return <PortalLogin onSuccess={() => setReloadToken((value) => value + 1)} />;
   if (gate.kind === "forbidden") return <PortalForbidden email={gate.email} />;
 
   const session = gate.kind === "ready" || gate.kind === "not-found" ? gate.session : null;

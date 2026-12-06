@@ -7,9 +7,9 @@ import { portalRequest } from "@/components/portal/api";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import {
   sessionRoleFlags,
-  signInRoute,
   type PortalDestination,
 } from "@/lib/portal/destinations";
+import { signInRouteWithNext } from "@/lib/portal/sign-in-next";
 import type { SessionJson } from "@/lib/portal/types";
 
 type Gate =
@@ -38,7 +38,8 @@ export function SignInPortal() {
       if (session.status === 401) return setGate({ kind: "signed-out" });
       if (session.status === 403) return setGate({ kind: "none", email: session.error?.email });
       if (!session.ok || !session.data) return setGate({ kind: "error" });
-      const route = signInRoute(sessionRoleFlags(session.data));
+      const next = new URLSearchParams(window.location.search).get("next");
+      const route = signInRouteWithNext(sessionRoleFlags(session.data), next);
       if (route.kind === "redirect") {
         setGate({ kind: "redirecting", href: route.href });
         window.location.replace(route.href);
