@@ -160,3 +160,57 @@ test("no cookie still redirects when D1 is not bound", async () => {
   assert.equal(result.status, 302);
   assert.equal(result.location, "https://www.panamericafleet.com/sign-in/?next=%2Fowner%2Fearnings%2F");
 });
+
+function throwingEnv(): PortalEnv {
+  const db = {
+    prepare() {
+      throw new Error("D1 unavailable");
+    },
+  } as unknown as PortalEnv["DB"];
+  return { DB: db };
+}
+
+test("a D1 failure on a presented cookie falls through to the page instead of a 500", async () => {
+  const result = await run(
+    page("/owner/earnings/", "https://www.panamericafleet.com", `${SESSION_COOKIE}=${randomToken(32)}`),
+    throwingEnv()
+  );
+  assert.equal(result.status, 200);
+  assert.equal(result.called, true);
+  assert.equal(result.body, "ok");
+  assert.equal(result.location, null);
+});
+
+test("a D1 rejection (async failure) also falls through", async () => {
+  const db = {
+    prepare() {
+      return {
+        bind() {
+          return this;
+        },
+        async first() {
+          throw new Error("D1 timeout");
+        },
+        async all() {
+          throw new Error("D1 timeout");
+        },
+        async run() {
+          throw new Error("D1 timeout");
+        },
+      };
+    },
+  } as unknown as PortalEnv["DB"];
+  const result = await run(
+    page("/owner/", "https://www.panamericafleet.com", `${SESSION_COOKIE}=${randomToken(32)}`),
+    { DB: db }
+  );
+  assert.equal(result.status, 200);
+  assert.equal(result.called, true);
+});
+
+test("with D1 down and no cookie the visitor is still redirected (no D1 needed)", async () => {
+  const result = await run(page("/owner/earnings/"), throwingEnv());
+  assert.equal(result.status, 302);
+  assert.equal(result.called, false);
+  assert.equal(result.location, "https://www.panamericafleet.com/sign-in/?next=%2Fowner%2Fearnings%2F");
+});
