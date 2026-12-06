@@ -134,6 +134,54 @@ export function ownerChangeStatements(
   ];
 }
 
+export const MANAGER_ROUTE_REASON = "admin manager assignment";
+
+/**
+ * Keep history in step with the manager assign / reassign / end routes (A2): close the open segment on `date`
+ * and open the same owner's segment with the new manager (null = no manager), in the caller's batch. Nothing
+ * when 0022 is not applied, the manager is unchanged, or the date is before the open segment (history is
+ * never rewritten backward; car_manager_assignments stays the manager's read and pay source either way).
+ */
+export async function managerChangeStatements(
+  db: PortalD1,
+  carId: number,
+  managerId: number | null,
+  date: string,
+  actorId: number
+): Promise<D1Prepared[]> {
+  const segment = await openSegment(db, carId);
+  if (!segment || segment === "missing_table") return [];
+  const current = segment.manager_id === null ? null : Number(segment.manager_id);
+  if (current === managerId || date < segment.start_date) return [];
+  return [
+    db
+      .prepare(
+        `UPDATE car_assignment_history
+            SET end_date = ?, end_kind = 'manager_transfer', end_reason = ?, closed_by = ?,
+                closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+          WHERE id = ? AND end_date IS NULL`
+      )
+      .bind(date, MANAGER_ROUTE_REASON, actorId, segment.id),
+    db
+      .prepare(
+        `INSERT INTO car_assignment_history (car_id, owner_id, manager_id, start_date, start_kind, reason, created_by)
+         VALUES (?, ?, ?, ?, 'manager_transfer', ?, ?)`
+      )
+      .bind(carId, segment.owner_id, managerId, date, MANAGER_ROUTE_REASON, actorId),
+  ];
+}
+
+/** True when the car is retired (0022); false before the migration. */
+export async function carIsRetired(db: PortalD1, carId: number): Promise<boolean> {
+  try {
+    const row = await db.prepare(`SELECT status FROM cars WHERE id = ?`).bind(carId).first<{ status: string | null }>();
+    return row?.status === "retired";
+  } catch (error) {
+    if (/no such column:\s*status/i.test(error instanceof Error ? error.message : String(error))) return false;
+    throw error;
+  }
+}
+
 /** The mistaken-car delete: its only history row goes with it (the 0022 trigger refuses any other case). */
 export function deleteCarHistoryStatement(db: PortalD1, carId: number): D1Prepared {
   return db.prepare(`DELETE FROM car_assignment_history WHERE car_id = ?`).bind(carId);

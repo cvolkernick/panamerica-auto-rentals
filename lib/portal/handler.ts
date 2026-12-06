@@ -44,6 +44,8 @@ import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
+import { routeCarTransfers } from "./car-transfers";
+import { routeOwnerRepayments } from "./owner-repayments";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
@@ -396,6 +398,13 @@ async function routeAdmin(
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);
   if (managers) return managers;
+
+  // Car history A2: reconcile / transfer-owner / transfer-manager / retire, and owner repayments.
+  const transfers = await routeCarTransfers(request, db, path, method, actorId);
+  if (transfers) return transfers;
+
+  const repayments = await routeOwnerRepayments(request, db, path, method, actorId);
+  if (repayments) return repayments;
 
   const w9 = await routeAdminW9(env, db, path, method);
   if (w9) return w9;
