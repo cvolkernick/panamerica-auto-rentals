@@ -307,6 +307,15 @@ export function ManagerPortal() {
               </p>
               <p className="mt-2 text-sm text-white/60">Your dates: {car.windows.map(windowLabel).join(", ")}</p>
               <CarStatement car={car} />
+              <p className="mt-4 flex flex-wrap items-center gap-3 text-sm" data-manager-archive-links>
+                <span className="text-white/60">Your records for this car</span>
+                <a href={`/api/portal/manager/cars/${car.id}/archive?format=csv`} download className="text-gold hover:underline">
+                  CSV
+                </a>
+                <a href={`/api/portal/manager/cars/${car.id}/archive?format=json`} download className="text-gold hover:underline">
+                  JSON
+                </a>
+              </p>
               </div>
             </li>
           ))}

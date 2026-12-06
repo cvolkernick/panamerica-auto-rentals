@@ -145,9 +145,14 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
           subtitle="This vehicle only"
           accent="green"
           aside={
-            <a href={`/owner/statement/?car=${data.car.carId}&month=${data.month}`} className="text-xs text-gold hover:underline">
-              Printable statement
-            </a>
+            <span className="flex flex-wrap gap-3">
+              <a href={`/owner/statement/?car=${data.car.carId}&month=${data.month}`} className="text-xs text-gold hover:underline">
+                Printable statement
+              </a>
+              <a href={`/api/portal/cars/${data.car.carId}/archive?format=csv`} download data-owner-archive-link className="text-xs text-gold hover:underline">
+                Download records (CSV)
+              </a>
+            </span>
           }
         >
           <dl className="mt-4">

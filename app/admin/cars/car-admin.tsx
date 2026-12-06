@@ -328,6 +328,17 @@ export function CarAdmin() {
         owners={owners}
         today={today}
         onCarChanged={() => setReloadToken((value) => value + 1)}
+        exportsFor={() => (
+          <p className="flex flex-wrap items-center gap-3 text-sm" data-admin-archive-links>
+            <span className="text-white/60">Full car archive</span>
+            <a href={`/api/portal/admin/cars/${car.id}/archive?format=csv`} download className="text-gold hover:underline">
+              CSV
+            </a>
+            <a href={`/api/portal/admin/cars/${car.id}/archive?format=json`} download className="text-gold hover:underline">
+              JSON
+            </a>
+          </p>
+        )}
       />
 
       <section className="mt-14" aria-labelledby="car-edit-title">
