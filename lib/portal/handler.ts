@@ -20,6 +20,7 @@ import {
   ownerJson,
   uniqueField,
   updateCar,
+  carOwnerSince,
   updateLedgerEntry,
   updateOwner,
   type CarRow,
@@ -33,7 +34,7 @@ import { portalApexRedirect } from "./hosts";
 import { forbidden, json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, handleInvite } from "./invite";
 import { ledgerTotals, monthBounds, todayEastern } from "./ledger";
-import { carLedgerStart, ledgerStartOnOwnerChange } from "./ledger-start";
+import { ownerSinceOnChange, ownerViewDb } from "./ledger-start";
 import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCsrf } from "./login";
 import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
@@ -218,15 +219,20 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
   if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, auth.owner.id);
 
+  // Owner routes read through an owner-view binding: a car's money starts at the later of its
+  // ledger start and owner_since (ledger-start.ts), so a new owner never sees the previous
+  // owner's months. Admin and manager routes keep the plain binding and the ledger start.
+  const ownerDb = ownerViewDb(db);
+
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
-    return json({ cars: await listOwnerCars(db, auth.owner.id) });
+    return json({ cars: await listOwnerCars(ownerDb, auth.owner.id) });
   }
 
-  const ownerMoney = await routeOwnerMoney(request, db, path, method, auth.owner.id);
+  const ownerMoney = await routeOwnerMoney(request, ownerDb, path, method, auth.owner.id);
   if (ownerMoney) return ownerMoney;
 
-  const ownerAnalytics = await routeOwnerAnalytics(request, db, path, method, auth.owner.id);
+  const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id);
   if (ownerAnalytics) return ownerAnalytics;
 
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
@@ -235,7 +241,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     const id = parsePathId(ownedCar[1]);
     if (id === null) return notFound();
     if (method === "GET") {
-      const car = await ownerCarById(db, id, auth.owner.id);
+      const car = await ownerCarById(ownerDb, id, auth.owner.id);
       if (!car) return notFound();
       return json({ car });
     }
@@ -540,14 +546,16 @@ async function routeAdmin(
       const next = carWriteFromRow(existing, parsed.value);
       const missing = await ensureOwner(db, next.ownerId);
       if (missing) return missing;
-      // A new owner starts a new ledger on the change date (Eastern); the old owner's months stay
-      // in the database but no longer count for this car.
-      const newOwnerLedgerStart =
-        Number(existing.owner_id) !== next.ownerId
-          ? ledgerStartOnOwnerChange(await carLedgerStart(db, id), todayEastern())
-          : undefined;
+      // A new owner gets owner_since = the change date (Eastern). Owner views start there; the
+      // ledger start, balances, manager shares and admin history are not touched.
+      let ownerSince: string | undefined;
+      if (Number(existing.owner_id) !== next.ownerId) {
+        const current = await carOwnerSince(db, id);
+        if (current === "missing_column") return json({ error: "conflict", reason: "migration_pending" }, 409);
+        ownerSince = ownerSinceOnChange(current, todayEastern());
+      }
       return withUnique(async () => {
-        await updateCar(db, id, next, newOwnerLedgerStart);
+        await updateCar(db, id, next, ownerSince);
         const row = await getCarById(db, id);
         if (!row) return notFound();
         return json({ car: carJson(row) });

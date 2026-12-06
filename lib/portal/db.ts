@@ -2,7 +2,7 @@ import { carIdFromAdminKey, normalizePlateKey } from "./car-path";
 import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
 import type { LedgerType } from "./ledger";
-import { carLedgerStart, clampToLedgerStart } from "./ledger-start";
+import { carLedgerStart, clampToLedgerStart, isMissingOwnerSinceColumn } from "./ledger-start";
 import type { CarJson, LedgerEntryJson, OwnerJson } from "./types";
 import type { CarWrite, LedgerWrite, OwnerWrite } from "./validate";
 
@@ -50,8 +50,8 @@ const INSERT_CAR_SQL = `INSERT INTO cars (owner_id, year, make, model, color, li
 
 const UPDATE_CAR_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
 
-// Same as UPDATE_CAR_SQL, and also moves the car's ledger start (used only when the owner changes).
-const UPDATE_CAR_NEW_OWNER_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, ledger_start_date = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
+// Same as UPDATE_CAR_SQL, and also records the ownership start (migration 0021). Used only when the owner changes.
+const UPDATE_CAR_NEW_OWNER_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, owner_since = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
 
 const OWNER_COLUMNS = "id, name, email, is_admin, created_at";
 
@@ -212,21 +212,15 @@ export async function insertCar(db: PortalD1, car: CarWrite): Promise<number> {
 }
 
 /**
- * Update a car. When `newOwnerLedgerStart` is given (the owner is changing), the car's ledger start
- * moves to that date in the same statement, so the new owner never sees the previous owner's
- * months. Fails closed: if the ledger_start_date column is missing (before migration 0011) the
- * whole update fails and the owner does not change.
+ * Update a car. `ownerSince` is passed only when the owner changes; it is written in the same
+ * statement as the new owner_id, so the owner and the ownership start change together. It never
+ * touches ledger_start_date.
  */
-export async function updateCar(
-  db: PortalD1,
-  id: number,
-  car: CarWrite,
-  newOwnerLedgerStart?: string
-): Promise<void> {
-  if (newOwnerLedgerStart !== undefined) {
+export async function updateCar(db: PortalD1, id: number, car: CarWrite, ownerSince?: string): Promise<void> {
+  if (ownerSince !== undefined) {
     await db
       .prepare(UPDATE_CAR_NEW_OWNER_SQL)
-      .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, newOwnerLedgerStart, id)
+      .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, ownerSince, id)
       .run();
     return;
   }
@@ -243,6 +237,17 @@ export async function updateCar(
       id
     )
     .run();
+}
+
+/** The car's stored owner_since (null when never set), or "missing_column" before migration 0021. */
+export async function carOwnerSince(db: PortalD1, id: number): Promise<string | null | "missing_column"> {
+  try {
+    const row = await db.prepare(`SELECT owner_since FROM cars WHERE id = ?`).bind(id).first<{ owner_since: string | null }>();
+    return row?.owner_since ?? null;
+  } catch (error) {
+    if (isMissingOwnerSinceColumn(error)) return "missing_column";
+    throw error;
+  }
 }
 
 export async function deleteCar(db: PortalD1, id: number): Promise<void> {
