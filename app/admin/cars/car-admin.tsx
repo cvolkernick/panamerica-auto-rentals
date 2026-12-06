@@ -26,9 +26,10 @@ import { CarLedger } from "../car-ledger";
 import { CarMoney, useEasternToday } from "../car-money";
 import { CarUtilization } from "../car-utilization";
 
+import { CarTransfers } from "./car-transfer";
+
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
-const selectClass = `${portalInputClass} w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5`;
 
 type Gate =
   | { kind: "loading" }
@@ -322,6 +323,23 @@ export function CarAdmin() {
       <CarLedger car={car} />
       <CarUtilization carId={car.id} month={month} onMonthChange={setMonthOverride} />
       <CarMoney carId={car.id} mode="admin" month={month} onMonthChange={setMonthOverride} />
+      <CarTransfers
+        car={car}
+        owners={owners}
+        today={today}
+        onCarChanged={() => setReloadToken((value) => value + 1)}
+        exportsFor={() => (
+          <p className="flex flex-wrap items-center gap-3 text-sm" data-admin-archive-links>
+            <span className="text-white/60">Full car archive</span>
+            <a href={`/api/portal/admin/cars/${car.id}/archive?format=csv`} download className="text-gold hover:underline">
+              CSV
+            </a>
+            <a href={`/api/portal/admin/cars/${car.id}/archive?format=json`} download className="text-gold hover:underline">
+              JSON
+            </a>
+          </p>
+        )}
+      />
 
       <section className="mt-14" aria-labelledby="car-edit-title">
         <h2 id="car-edit-title" className="text-2xl font-bold text-white">
@@ -331,21 +349,15 @@ export function CarAdmin() {
           className="mt-8 grid gap-5 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8"
           onSubmit={saveCar}
         >
-          <PortalField id="edit-car-owner" label="Owner" error={errors.ownerId}>
-            <select
-              id="edit-car-owner"
-              value={form.ownerId}
-              onChange={(event) => setForm({ ...form, ownerId: event.target.value })}
-              className={selectClass}
-            >
-              <option value="">Choose an owner</option>
-              {owners.map((owner) => (
-                <option key={owner.id} value={owner.id}>
-                  {owner.name}
-                </option>
-              ))}
-            </select>
-          </PortalField>
+          <div className="grid gap-2">
+            <p className="font-heading tracking-[0.12em] text-white/80 uppercase">Owner</p>
+            <p className="text-base text-white" data-edit-owner-readonly>
+              {car.ownerName ?? "Owner"}
+            </p>
+            <p className="text-xs text-white/55">
+              Owner changes go through Transfer owner above (dry run, $0 balances, month start).
+            </p>
+          </div>
           <PortalField id="edit-car-year" label="Year" error={errors.year}>
             <Input
               id="edit-car-year"
