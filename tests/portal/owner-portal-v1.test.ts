@@ -13,6 +13,8 @@ import { OwnerEarningsView } from "../../app/owner/earnings/earnings-view";
 import { metadata as earningsMeta } from "../../app/owner/earnings/page";
 import { OwnerExpensesView } from "../../app/owner/expenses/expenses-view";
 import { metadata as expensesMeta } from "../../app/owner/expenses/page";
+import { metadata as homeMeta } from "../../app/owner/page";
+import { metadata as accountMeta } from "../../app/owner/account/page";
 import { metadata as overviewMeta } from "../../app/owner/overview/page";
 import { OwnerUtilizationView } from "../../app/owner/utilization/utilization-view";
 import { metadata as utilizationMeta } from "../../app/owner/utilization/page";
@@ -339,10 +341,10 @@ describe("owner portal v1: rendering", () => {
 
 describe("owner portal v1: layout, routing and indexing", () => {
   test("owner app paths hide the public header/footer; other pages keep it", () => {
-    for (const p of ["/owner/overview", "/owner/overview/", "/owner/earnings/", "/owner/expenses/", "/owner/utilization/", "/owner/vehicle/"]) {
+    for (const p of ["/owner", "/owner/", "/owner/overview", "/owner/overview/", "/owner/earnings/", "/owner/expenses/", "/owner/utilization/", "/owner/vehicle/", "/owner/account", "/owner/account/"]) {
       assert.ok(isOwnerAppPath(p), p);
     }
-    for (const p of ["/", "/owner/", "/owner", "/owner/statement/", "/owner/invite/", "/manager/", "/admin/", "/owner/overviewx/", null]) {
+    for (const p of ["/", "/owner/statement/", "/owner/invite/", "/manager/", "/admin/", "/owner/overviewx/", null]) {
       assert.ok(!isOwnerAppPath(p), String(p));
     }
     const layout = readFileSync(join(__dirname, "../../app/layout.tsx"), "utf8");
@@ -362,14 +364,27 @@ describe("owner portal v1: layout, routing and indexing", () => {
   });
 
   test("all five pages are noindex and robots keeps /owner/ disallowed", () => {
-    for (const m of [overviewMeta, earningsMeta, expensesMeta, utilizationMeta, vehicleMeta]) assert.equal(m.robots, "noindex");
+    for (const m of [homeMeta, accountMeta, overviewMeta, earningsMeta, expensesMeta, utilizationMeta, vehicleMeta]) assert.equal(m.robots, "noindex");
     const root = join(__dirname, "../..");
     assert.ok(readFileSync(join(root, "app/robots.ts"), "utf8").includes('"/owner/"'));
     assert.ok(!readFileSync(join(root, "app/sitemap.ts"), "utf8").includes("/owner"), "no owner pages in the sitemap");
   });
 
-  test("slice 8: the owner home links to the dashboard", () => {
-    const src = readFileSync(join(__dirname, "../../app/owner/owner-portal.tsx"), "utf8");
-    assert.match(src, /data-owner-dashboard-link[\s\S]*href="\/owner\/overview\/"/);
+  test("go-live: /owner/ is the Overview, and classic tools live at /owner/account/", () => {
+    const home = readFileSync(join(__dirname, "../../app/owner/page.tsx"), "utf8");
+    assert.match(home, /from "\.\/overview\/owner-overview"/);
+    assert.match(home, /robots: "noindex"/);
+    const account = readFileSync(join(__dirname, "../../app/owner/account/page.tsx"), "utf8");
+    assert.match(account, /from "\.\.\/owner-portal"/);
+    assert.match(account, /robots: "noindex"/);
+    const dest = readFileSync(join(__dirname, "../../lib/portal/destinations.ts"), "utf8");
+    assert.match(dest, /href: "\/owner\/"/);
+    const portal = readFileSync(join(__dirname, "../../app/owner/owner-portal.tsx"), "utf8");
+    assert.match(portal, /W9Section/);
+    assert.match(portal, /PurchasePrice/);
+    assert.match(portal, /CarMoney/);
+    assert.match(portal, /FleetSummary/);
+    assert.match(portal, /PortalRoleSwitcher/);
+    assert.ok(!/data-owner-dashboard-link/.test(portal));
   });
 });
