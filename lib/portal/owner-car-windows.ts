@@ -5,16 +5,21 @@
  * routes through carLedgerStart on an ownerViewDb binding) takes its car list and date bounds from
  * ownerCarWindows(). Nothing else on an owner path reads cars.owner_since.
  *
- * Today (v1) a window comes from cars.owner_id plus cars.owner_since (migration 0021): the current
+ * Since migration 0022 (car history, A1) windows come from car_assignment_history: every car the owner
+ * holds or ever held, each bounded by their assignment dates. A past window (or a retired car) has an
+ * `end` and readOnly = true, so a past owner keeps read-only access to their own period and nothing
+ * outside it; the current owner's window starts at their assignment date. One car can carry more than one
+ * window for the same owner (held, transferred away, held again).
+ *
+ * Before 0022 a window comes from cars.owner_id plus cars.owner_since (migration 0021): the current
  * owner of each car, starting at the later of the ledger start and owner_since, open-ended and
- * writable. The transfer-history work (A1/A2, car_assignment_history) will add past owners' windows
- * here: an `end` date and readOnly = true, so a past owner keeps read-only access to their own
- * period and nothing outside it. Callers must already honour `end` and `readOnly`.
+ * writable.
  *
  * Read defensively like the rest of the portal: before 0021 the start is the ledger start; before
  * 0011 it is the code default.
  */
 import type { PortalD1 } from "./d1";
+import { historyPartyWindows } from "./car-history";
 import { isMissingLedgerStartColumn, isMissingOwnerSinceColumn, ownerStartDate } from "./ledger-start";
 
 export type OwnerCarWindow = {
@@ -33,6 +38,8 @@ const COLUMN_VARIANTS = ["ledger_start_date, owner_since", "ledger_start_date", 
 
 /** Every car window for one owner, ordered by car id. The session owner id is the only bound identity. */
 export async function ownerCarWindows(db: PortalD1, ownerId: number): Promise<OwnerCarWindow[]> {
+  const fromHistory = await historyPartyWindows(db, "owner", ownerId);
+  if (fromHistory !== null) return fromHistory;
   let rows: WindowRow[] = [];
   for (let i = 0; i < COLUMN_VARIANTS.length; i += 1) {
     const extra = COLUMN_VARIANTS[i] ? `, ${COLUMN_VARIANTS[i]}` : "";
@@ -52,9 +59,13 @@ export async function ownerCarWindows(db: PortalD1, ownerId: number): Promise<Ow
   }));
 }
 
-/** One car's window for this owner, or null when the owner has no window on it (route answers 404). */
+/**
+ * One car's window for this owner, or null when the owner has no window on it (route answers 404). When the
+ * owner held the car more than once, the open (writable) window wins, else the latest past one.
+ */
 export async function ownerCarWindow(db: PortalD1, ownerId: number, carId: number): Promise<OwnerCarWindow | null> {
-  return (await ownerCarWindows(db, ownerId)).find((w) => w.carId === carId) ?? null;
+  const mine = (await ownerCarWindows(db, ownerId)).filter((w) => w.carId === carId);
+  return mine.find((w) => !w.readOnly) ?? mine[mine.length - 1] ?? null;
 }
 
 /** Is a YYYY-MM-DD date inside the window? */
