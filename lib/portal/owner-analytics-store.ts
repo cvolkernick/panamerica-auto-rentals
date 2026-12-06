@@ -12,6 +12,8 @@
  */
 import type { PortalD1 } from "./d1";
 import { isMissingSchema } from "./receipts";
+import { isMissingPayoutOwnerColumn } from "./car-history";
+import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { inWindow, monthInWindow, ownerCarWindows, type OwnerCarWindow } from "./owner-car-windows";
 import type {
   OwnerCarInput,
@@ -63,6 +65,8 @@ type PayoutRowOut = {
   period_month: string;
   paid_date: string;
   amount_cents: number;
+  /** payouts.owner_id, or the storing car's current owner for legacy NULL rows (migration 0022 path only). */
+  paid_owner_id?: number;
 };
 
 export class OwnerScopeViolation extends Error {
@@ -159,8 +163,37 @@ async function loadExpenses(db: PortalD1, ids: number[], floor: string): Promise
   }
 }
 
-async function loadPayouts(db: PortalD1, ids: number[], floor: string): Promise<PayoutRowOut[]> {
-  return (
+/**
+ * Since migration 0022 a payout belongs to payouts.owner_id (legacy NULL rows: the storing car's owner), so it
+ * stays with the owner it was paid to after the storing car changes owner. Payouts are owner-level (pooled),
+ * so they are not bounded by one car's window: rows count from the storing car's plain ledger start month.
+ * Before 0022: the payouts stored on the owner's window cars (filtered by window below).
+ */
+async function loadPayouts(
+  db: PortalD1,
+  ownerId: number,
+  ids: number[],
+  floor: string
+): Promise<{ rows: PayoutRowOut[]; byOwner: boolean }> {
+  try {
+    const rows = (
+      await db
+        .prepare(
+          `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents,
+                  COALESCE(p.owner_id, c.owner_id) AS paid_owner_id
+           FROM payouts p LEFT JOIN cars c ON c.id = p.car_id
+           WHERE (p.owner_id = ? OR (p.owner_id IS NULL AND c.owner_id = ?))
+             AND p.period_month >= substr(COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}'), 1, 7)
+           ORDER BY p.period_month, p.paid_date, p.id`
+        )
+        .bind(ownerId, ownerId)
+        .all<PayoutRowOut>()
+    ).results;
+    return { rows, byOwner: true };
+  } catch (error) {
+    if (!isMissingPayoutOwnerColumn(error)) throw error;
+  }
+  const rows = (
     await db
       .prepare(
         `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents
@@ -171,6 +204,29 @@ async function loadPayouts(db: PortalD1, ids: number[], floor: string): Promise<
       .bind(...ids, floor.slice(0, 7))
       .all<PayoutRowOut>()
   ).results;
+  return { rows, byOwner: false };
+}
+
+/**
+ * Fail closed on owner payouts. 0022 path: every row must be paid to this owner; a row stored on a car outside
+ * the owner's windows is re-anchored to the owner's lowest window car (payouts are never shown per car).
+ * Before 0022: rows must be on the owner's cars and inside the car's window.
+ */
+export function ownedPayoutRows(
+  ownerId: number,
+  windows: OwnerCarWindow[],
+  loaded: { rows: PayoutRowOut[]; byOwner: boolean }
+): PayoutRowOut[] {
+  const carIds = new Set(windows.map((w) => w.carId));
+  if (!loaded.byOwner) {
+    assertOwned(carIds, loaded.rows);
+    return loaded.rows.filter((r) => windows.some((w) => w.carId === Number(r.car_id) && monthInWindow(w, r.period_month)));
+  }
+  const anchor = Math.min(...carIds);
+  return loaded.rows.map((row) => {
+    if (Number(row.paid_owner_id) !== ownerId) throw new OwnerScopeViolation();
+    return carIds.has(Number(row.car_id)) ? row : { ...row, car_id: anchor };
+  });
 }
 
 /** One owner's cars, trips, expenses and payouts. Four queries (five before migration 0018). */
@@ -178,22 +234,22 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
   const windows = await ownerCarWindows(db, ownerId);
   if (windows.length === 0) return { cars: [], trips: [], expenses: [], payouts: [] };
   const cars = await loadCars(db, windows);
-  const ids = windows.map((w) => w.carId);
+  const ids = [...new Set(windows.map((w) => w.carId))];
   const floor = windows.map((w) => w.start).sort()[0];
   const [allTrips, allExpenses, allPayouts] = await Promise.all([
     loadTrips(db, ids, floor),
     loadExpenses(db, ids, floor),
-    loadPayouts(db, ids, floor),
+    loadPayouts(db, ownerId, ids, floor),
   ]);
   const carIds = new Set(ids);
   assertOwned(carIds, allTrips);
   assertOwned(carIds, allExpenses);
-  assertOwned(carIds, allPayouts);
-  // Per-car date bounds come only from the owner's windows (start inclusive, end exclusive).
-  const windowOf = new Map(windows.map((w) => [w.carId, w]));
-  const tripRows = allTrips.filter((r) => inWindow(windowOf.get(Number(r.car_id))!, r.end_date ?? r.start_date));
-  const expenseRows = allExpenses.filter((r) => inWindow(windowOf.get(Number(r.car_id))!, r.entry_date));
-  const payoutRows = allPayouts.filter((r) => monthInWindow(windowOf.get(Number(r.car_id))!, r.period_month));
+  // Per-car date bounds come only from the owner's windows (start inclusive, end exclusive). A car can
+  // have more than one window for the same owner (held, transferred away, held again).
+  const inCarWindow = (carId: number, date: string) => windows.some((w) => w.carId === carId && inWindow(w, date));
+  const tripRows = allTrips.filter((r) => inCarWindow(Number(r.car_id), r.end_date ?? r.start_date));
+  const expenseRows = allExpenses.filter((r) => inCarWindow(Number(r.car_id), r.entry_date));
+  const payoutRows = ownedPayoutRows(ownerId, windows, allPayouts);
   const trips: OwnerTripInput[] = tripRows.map((row) => ({
     id: Number(row.id),
     carId: Number(row.car_id),
