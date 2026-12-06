@@ -20,7 +20,6 @@ import {
   ownerJson,
   uniqueField,
   updateCar,
-  updateCarStatement,
   carOwnerSince,
   updateLedgerEntry,
   updateOwner,
@@ -29,14 +28,13 @@ import {
   type OwnerRow,
 } from "./db";
 import { connectorCapabilitiesJson } from "./connector-capabilities";
-import type { D1Prepared, PortalD1 } from "./d1";
+import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
 import { portalApexRedirect } from "./hosts";
 import { forbidden, json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, handleInvite } from "./invite";
 import { ledgerTotals, monthBounds, todayEastern } from "./ledger";
 import { ownerSinceOnChange, ownerViewDb } from "./ledger-start";
-import { guardConflictCode, openSegment, ownerChangeStatements, PATCH_OWNER_CHANGE_REASON, runBatch } from "./car-history";
 import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCsrf } from "./login";
 import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
@@ -170,9 +168,6 @@ export async function handlePortal(request: Request, env: PortalEnv): Promise<Re
     if (redirect) return redirect;
     return await route(request, env);
   } catch (error) {
-    // Record-retention guards (migration 0022 triggers) are conflicts, not server errors.
-    const guard = guardConflictCode(error);
-    if (guard) return json({ error: "conflict", reason: guard }, 409);
     console.error(error instanceof Error ? error.name : "portal_error");
     return json({ error: "server_error" }, 500);
   }
@@ -262,7 +257,6 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
       if (saved.reason === "migration_pending") {
         return json({ error: "conflict", reason: "migration_pending" }, 409);
       }
-      if (saved.reason === "read_only") return json({ error: "conflict", reason: "read_only" }, 409);
       if (saved.reason === "invalid") {
         return validationError({
           purchasePriceCents: "Enter a purchase price greater than zero, in cents, or null to clear it.",
@@ -558,35 +552,14 @@ async function routeAdmin(
       if (missing) return missing;
       // A new owner gets owner_since = the change date (Eastern). Owner views start there; the
       // ledger start, balances, manager shares and admin history are not touched.
-      // Since migration 0022 the change is also recorded in car_assignment_history (old segment closed,
-      // new owner's segment opened) in the same D1 batch as the cars update, so they cannot disagree.
-      // The reconciled transfer endpoint (month-start date, $0 balances) replaces this path in A2.
       let ownerSince: string | undefined;
-      let historyStatements: D1Prepared[] = [];
       if (Number(existing.owner_id) !== next.ownerId) {
         const current = await carOwnerSince(db, id);
         if (current === "missing_column") return json({ error: "conflict", reason: "migration_pending" }, 409);
-        const today = todayEastern();
-        ownerSince = ownerSinceOnChange(current, today);
-        const segment = await openSegment(db, id);
-        if (segment === null) return json({ error: "conflict", reason: "migration_pending" }, 409);
-        if (segment !== "missing_table") {
-          // A same-day correction closes a zero-length segment; it stays on record.
-          historyStatements = ownerChangeStatements(db, {
-            segment,
-            newOwnerId: next.ownerId,
-            date: segment.start_date > today ? segment.start_date : today,
-            actorId,
-            reason: PATCH_OWNER_CHANGE_REASON,
-          });
-        }
+        ownerSince = ownerSinceOnChange(current, todayEastern());
       }
       return withUnique(async () => {
-        if (historyStatements.length > 0) {
-          await runBatch(db, [...historyStatements, updateCarStatement(db, id, next, ownerSince)]);
-        } else {
-          await updateCar(db, id, next, ownerSince);
-        }
+        await updateCar(db, id, next, ownerSince);
         const row = await getCarById(db, id);
         if (!row) return notFound();
         return json({ car: carJson(row) });
@@ -600,8 +573,7 @@ async function routeAdmin(
       try {
         await deleteCar(db, id);
       } catch (error) {
-        // FK RESTRICT, or the 0022 history guard refusing to drop the history of a car with records.
-        if (isForeignKeyError(error) || guardConflictCode(error) === "history_is_permanent") {
+        if (isForeignKeyError(error)) {
           return json({ error: "conflict", reason: "car_has_ledger" }, 409);
         }
         throw error;

@@ -259,7 +259,7 @@ export async function routeOwnerMoney(
   }
   if (path === "/api/portal/fleet/statement") {
     if (method !== "GET") return notFound();
-    return fleetResponse(request, db, await listOwnedCars(db, ownerId), ownerId, true);
+    return fleetResponse(request, db, await listOwnedCars(db, ownerId), true);
   }
   const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {
@@ -308,24 +308,18 @@ async function statementResponse(request: Request, db: PortalD1, car: CarRow, fo
   return json(forOwner ? ownerStatementView(data) : data);
 }
 
-async function fleetResponse(
-  request: Request,
-  db: PortalD1,
-  cars: CarRow[],
-  ownerId: number,
-  forOwner = false
-): Promise<Response> {
+async function fleetResponse(request: Request, db: PortalD1, cars: CarRow[], forOwner = false): Promise<Response> {
   const month = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
   if (!month.ok) return validationError(month.fields);
   const current = currentMonthEastern();
-  const data = await fleetStatement(db, cars, month.value ?? current, current, ownerId);
+  const data = await fleetStatement(db, cars, month.value ?? current, current);
   return json(forOwner ? ownerFleetStatementView(data) : data);
 }
 
 /**
- * Payouts are made once per owner for all their cars. A new owner-level payout is stored on the owner's
- * lowest-id car (car_id is NOT NULL) and, since migration 0022, tagged with payouts.owner_id. Reads select
- * by owner_id, so the row stays with this owner even if that car later changes owner.
+ * Payouts are made once per owner for all their cars. The table is per car (no schema change),
+ * so a new owner-level payout is stored on the owner's lowest-id car. Every read sums across
+ * all of the owner's cars, so which car holds the row never changes any figure.
  */
 async function ownerPayoutRoutes(
   request: Request,
@@ -354,7 +348,7 @@ async function ownerPayoutRoutes(
   const cars = await listOwnedCars(db, ownerId);
   if (list[2] === "fleet-statement") {
     if (method !== "GET") return methodNotAllowed("GET");
-    return fleetResponse(request, db, cars, ownerId);
+    return fleetResponse(request, db, cars);
   }
   if (method !== "POST") return methodNotAllowed("POST");
   if (cars.length === 0) return validationError({ body: "This owner has no cars to record a payout against." });
@@ -372,7 +366,7 @@ async function ownerPayoutRoutes(
   if (Object.keys(fields).length > 0) return validationError(fields);
   let id: number;
   try {
-    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);
+    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/CHECK constraint failed/i.test(message)) return validationError({ body: "That payout is not valid." });
