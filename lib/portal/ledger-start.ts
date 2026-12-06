@@ -60,6 +60,17 @@ export function clampToLedgerStart(
   return { start, end: start > bounds.end ? start : bounds.end };
 }
 
+/**
+ * Ledger start after a car changes owner (Chris 2026-12-06: a car's ledger resets when it changes
+ * owner). The new start is the change date (Eastern), so the new owner sees nothing from the
+ * previous owner's months. A start already later than the change date is kept, so a reset can
+ * never reopen days that were closed.
+ */
+export function ledgerStartOnOwnerChange(currentStart: string, changeDate: string): string {
+  const current = ledgerStartDate(currentStart);
+  return current > changeDate ? current : changeDate;
+}
+
 /** Error text for a write dated before the car's ledger start. */
 export function beforeLedgerStartMessage(ledgerStart: string): string {
   return `This date is before this car's ledger start (${ledgerStart}).`;

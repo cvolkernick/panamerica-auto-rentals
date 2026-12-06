@@ -50,6 +50,9 @@ const INSERT_CAR_SQL = `INSERT INTO cars (owner_id, year, make, model, color, li
 
 const UPDATE_CAR_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
 
+// Same as UPDATE_CAR_SQL, and also moves the car's ledger start (used only when the owner changes).
+const UPDATE_CAR_NEW_OWNER_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model = ?, color = ?, license_plate = ?, vin = ?, ledger_start_date = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`;
+
 const OWNER_COLUMNS = "id, name, email, is_admin, created_at";
 
 export function adminEmailSet(env: PortalEnv): Set<string> {
@@ -208,7 +211,25 @@ export async function insertCar(db: PortalD1, car: CarWrite): Promise<number> {
   return Number(result.meta.last_row_id);
 }
 
-export async function updateCar(db: PortalD1, id: number, car: CarWrite): Promise<void> {
+/**
+ * Update a car. When `newOwnerLedgerStart` is given (the owner is changing), the car's ledger start
+ * moves to that date in the same statement, so the new owner never sees the previous owner's
+ * months. Fails closed: if the ledger_start_date column is missing (before migration 0011) the
+ * whole update fails and the owner does not change.
+ */
+export async function updateCar(
+  db: PortalD1,
+  id: number,
+  car: CarWrite,
+  newOwnerLedgerStart?: string
+): Promise<void> {
+  if (newOwnerLedgerStart !== undefined) {
+    await db
+      .prepare(UPDATE_CAR_NEW_OWNER_SQL)
+      .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, newOwnerLedgerStart, id)
+      .run();
+    return;
+  }
   await db
     .prepare(UPDATE_CAR_SQL)
     .bind(

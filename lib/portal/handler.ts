@@ -32,7 +32,8 @@ import type { PortalEnv } from "./env";
 import { portalApexRedirect } from "./hosts";
 import { forbidden, json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, handleInvite } from "./invite";
-import { ledgerTotals, monthBounds } from "./ledger";
+import { ledgerTotals, monthBounds, todayEastern } from "./ledger";
+import { carLedgerStart, ledgerStartOnOwnerChange } from "./ledger-start";
 import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCsrf } from "./login";
 import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
@@ -539,8 +540,14 @@ async function routeAdmin(
       const next = carWriteFromRow(existing, parsed.value);
       const missing = await ensureOwner(db, next.ownerId);
       if (missing) return missing;
+      // A new owner starts a new ledger on the change date (Eastern); the old owner's months stay
+      // in the database but no longer count for this car.
+      const newOwnerLedgerStart =
+        Number(existing.owner_id) !== next.ownerId
+          ? ledgerStartOnOwnerChange(await carLedgerStart(db, id), todayEastern())
+          : undefined;
       return withUnique(async () => {
-        await updateCar(db, id, next);
+        await updateCar(db, id, next, newOwnerLedgerStart);
         const row = await getCarById(db, id);
         if (!row) return notFound();
         return json({ car: carJson(row) });
