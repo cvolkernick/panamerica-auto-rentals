@@ -1,5 +1,4 @@
-import { getCarById, getOwnerById, listOwnedCars } from "./db";
-import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
+import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
 import { ownerExpenseView, ownerReportView } from "./owner-redact";
@@ -249,27 +248,25 @@ export async function routeOwnerMoney(
   method: string,
   ownerId: number
 ): Promise<Response | null> {
-  // Reads only (A1b): current and past owners alike, each capped to their own window through the
-  // ownerViewDb() binding. A past owner, or the last owner of a retired car, reads read-only.
   const reportMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/report$/);
   if (reportMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(reportMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnerVisibleCar(db, id, ownerId);
+    const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
     return reportResponse(request, db, id, undefined, true);
   }
   if (path === "/api/portal/fleet/statement") {
     if (method !== "GET") return notFound();
-    return fleetResponse(request, db, await listOwnerVisibleCars(db, ownerId), ownerId);
+    return fleetResponse(request, db, await listOwnedCars(db, ownerId), ownerId);
   }
   const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(statementMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnerVisibleCar(db, id, ownerId);
+    const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
     return statementResponse(request, db, car);
   }
@@ -278,7 +275,7 @@ export async function routeOwnerMoney(
     if (method !== "GET") return notFound();
     const id = parsePathId(expenseMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnerVisibleCar(db, id, ownerId);
+    const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
     return expenseListResponse(request, db, id, true);
   }
