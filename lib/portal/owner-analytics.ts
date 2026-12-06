@@ -41,8 +41,12 @@ export type OwnerCarInput = {
   model: string;
   color: string;
   licensePlate: string;
-  /** YYYY-MM-DD. Nothing before it is loaded, so every figure starts here. */
+  /** YYYY-MM-DD. Nothing before it is loaded, so every figure starts here (the owner window start). */
   ledgerStart: string;
+  /** Exclusive window end from ownerCarWindows(); null/absent = current owner. Rows after it are never loaded. */
+  windowEnd?: string | null;
+  /** Past window (read-only). Never serialized to the owner in v1. */
+  readOnly?: boolean;
 };
 
 export type OwnerTripInput = {
