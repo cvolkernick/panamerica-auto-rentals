@@ -11,7 +11,7 @@
  */
 import type { PortalD1 } from "./d1";
 import { isMissingSchema } from "./receipts";
-import { DEFAULT_LEDGER_START_DATE, isMissingLedgerStartColumn, ledgerStartDate } from "./ledger-start";
+import { DEFAULT_LEDGER_START_DATE, isMissingLedgerStartColumn, isMissingOwnerSinceColumn, ownerStartDate } from "./ledger-start";
 import type {
   OwnerCarInput,
   OwnerDataInput,
@@ -28,6 +28,7 @@ type CarRowOut = {
   color: string;
   license_plate: string;
   ledger_start_date?: string | null;
+  owner_since?: string | null;
 };
 
 type TripRowOut = {
@@ -65,19 +66,28 @@ type PayoutRowOut = {
   amount_cents: number;
 };
 
-const START = `COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}')`;
-const START_FALLBACK = `'${DEFAULT_LEDGER_START_DATE}'`;
+// Owner start = the later of the car's ledger start and owner_since (migration 0021); see ledger-start.ts.
+// Fallbacks keep the routes working before 0021 (ledger start only) and before 0011 (the default).
+const START_VARIANTS = [
+  `MAX(COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}'), COALESCE(c.owner_since, ''))`,
+  `COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}')`,
+  `'${DEFAULT_LEDGER_START_DATE}'`,
+];
 
-/** Runs the query with the ledger-start column, or with the constant default before migration 0011. */
-async function withLedgerStart<T>(
-  run: (start: string) => Promise<T>
-): Promise<T> {
-  try {
-    return await run(START);
-  } catch (error) {
-    if (!isMissingLedgerStartColumn(error)) throw error;
-    return run(START_FALLBACK);
+function isMissingStartColumn(error: unknown): boolean {
+  return isMissingOwnerSinceColumn(error) || isMissingLedgerStartColumn(error);
+}
+
+/** Runs the query with the owner start, falling back one step per missing column. */
+async function withLedgerStart<T>(run: (start: string) => Promise<T>): Promise<T> {
+  for (let i = 0; i < START_VARIANTS.length - 1; i += 1) {
+    try {
+      return await run(START_VARIANTS[i]);
+    } catch (error) {
+      if (!isMissingStartColumn(error)) throw error;
+    }
   }
+  return run(START_VARIANTS[START_VARIANTS.length - 1]);
 }
 
 export class OwnerScopeViolation extends Error {
@@ -95,28 +105,24 @@ export function assertOwned(carIds: ReadonlySet<number>, rows: readonly { car_id
 }
 
 async function loadCars(db: PortalD1, ownerId: number): Promise<OwnerCarInput[]> {
-  let rows: CarRowOut[];
-  try {
-    rows = (
-      await db
-        .prepare(
-          `SELECT id, year, make, model, color, license_plate, ledger_start_date
-           FROM cars WHERE owner_id = ? ORDER BY year DESC, make, model, id`
-        )
-        .bind(ownerId)
-        .all<CarRowOut>()
-    ).results;
-  } catch (error) {
-    if (!isMissingLedgerStartColumn(error)) throw error;
-    rows = (
-      await db
-        .prepare(
-          `SELECT id, year, make, model, color, license_plate
-           FROM cars WHERE owner_id = ? ORDER BY year DESC, make, model, id`
-        )
-        .bind(ownerId)
-        .all<CarRowOut>()
-    ).results;
+  const columns = ["ledger_start_date, owner_since", "ledger_start_date", ""];
+  let rows: CarRowOut[] = [];
+  for (let i = 0; i < columns.length; i += 1) {
+    const extra = columns[i] ? `, ${columns[i]}` : "";
+    try {
+      rows = (
+        await db
+          .prepare(
+            `SELECT id, year, make, model, color, license_plate${extra}
+             FROM cars WHERE owner_id = ? ORDER BY year DESC, make, model, id`
+          )
+          .bind(ownerId)
+          .all<CarRowOut>()
+      ).results;
+      break;
+    } catch (error) {
+      if (i === columns.length - 1 || !isMissingStartColumn(error)) throw error;
+    }
   }
   return rows.map((row) => ({
     id: Number(row.id),
@@ -125,7 +131,7 @@ async function loadCars(db: PortalD1, ownerId: number): Promise<OwnerCarInput[]>
     model: row.model,
     color: row.color,
     licensePlate: row.license_plate,
-    ledgerStart: ledgerStartDate(row.ledger_start_date ?? null),
+    ledgerStart: ownerStartDate(row.ledger_start_date ?? null, row.owner_since ?? null),
   }));
 }
 
@@ -163,7 +169,7 @@ async function loadExpenses(db: PortalD1, ownerId: number): Promise<ExpenseRowOu
           .all<ExpenseRowOut>()
       ).results;
     } catch (error) {
-      if (!isMissingSchema(error) || isMissingLedgerStartColumn(error)) throw error;
+      if (!isMissingSchema(error) || isMissingStartColumn(error)) throw error;
       // Before migration 0018: no receipts exist.
       return (
         await db

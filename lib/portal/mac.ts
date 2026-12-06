@@ -5,6 +5,7 @@ import { bytesEqual } from "./secrets";
 /** HMAC of the browser-derived key. This is the only password check the Worker runs. */
 export const MAC_PREFIX = "hmac-sha256$";
 export const DERIVED_BYTES = 32;
+/** Cheap-path budget in milliseconds of process CPU time (not wall clock). */
 export const SERVER_AUTH_BUDGET_MS = 10;
 const MIN_PEPPER_LENGTH = 32;
 const ZEROS = new Uint8Array(DERIVED_BYTES);
