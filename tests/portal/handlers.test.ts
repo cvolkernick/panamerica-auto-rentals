@@ -289,8 +289,12 @@ describe("validation and CRUD", () => {
     assert.equal(movedCar.vin, VIN_A);
 
     const dealerEnv: PortalEnv = { ...env, PORTAL_DEV_EMAIL: DEALER };
+    // Car history (A1b): the dealer held the car until today, so they keep a read-only window on it; they
+    // cannot write to it, and never see its purchase price.
     const dealerCars = await call(dealerEnv, "GET", "/api/portal/cars");
-    assert.deepEqual(dealerCars.data?.cars, []);
+    assert.deepEqual((dealerCars.data?.cars as { id: number }[]).map((c) => c.id), [carId]);
+    assert.equal((dealerCars.data?.cars as { purchasePriceCents: number | null }[])[0].purchasePriceCents, null);
+    assert.equal((await call(dealerEnv, "PATCH", `/api/portal/cars/${carId}`, { purchasePriceCents: 100 })).status, 409);
     const mine = await call(env, "GET", "/api/portal/cars");
     assert.equal((mine.data?.cars as { id: number }[])[0].id, carId);
 

@@ -189,6 +189,25 @@ export function ownerFleetStatementView(data: Fleet) {
       throughMonthCents: data.payouts.throughMonthCents,
       all: data.payouts.all.map(ownerPayoutView),
     },
+    // Owner repayments (car history A2): the owner's own entries, allowlisted field by field.
+    ...(data.repayments
+      ? {
+          repayments: {
+            thisMonthCents: data.repayments.thisMonthCents,
+            throughMonthCents: data.repayments.throughMonthCents,
+            all: ("all" in data.repayments ? data.repayments.all : []).map((line) => ({
+              id: line.id,
+              kind: line.kind,
+              receivedDate: line.receivedDate,
+              amountCents: line.amountCents,
+              methodNote: line.methodNote,
+              reversesId: line.reversesId,
+              reversed: line.reversed,
+              hasReceipt: line.hasReceipt,
+            })),
+          },
+        }
+      : {}),
     balanceCents: data.balanceCents,
     amountDueCents: data.amountDueCents,
     utilization: data.utilization,

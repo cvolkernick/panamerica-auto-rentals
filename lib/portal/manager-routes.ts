@@ -25,6 +25,7 @@
  */
 import { getCarById, getOwnerByEmail, getOwnerById, getPasswordHash, uniqueField } from "./db";
 import type { PortalD1 } from "./d1";
+import { carIsRetired, guardConflictCode, managerChangeStatements } from "./car-history";
 import { json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, MANAGER_INVITE_URL_PREFIX } from "./invite";
 import { currentMonthEastern, todayEastern } from "./ledger";
@@ -536,16 +537,26 @@ export async function routeAdminManagers(
       const history = await listAssignmentsForCar(db, carId);
       const plan = planAssignment(history, parsed.value);
       if (!plan.ok) return validationError(plan.fields);
+      // A retired car takes no new manager (car history 0022; reactivation is v1.1).
+      if (plan.open && (await carIsRetired(db, carId))) return json({ error: "conflict", reason: "car_retired" }, 409);
+      // Car history (A2): the manager change is recorded in car_assignment_history in the same batch.
+      const historyChange = plan.open
+        ? await managerChangeStatements(db, carId, plan.open.managerId, plan.open.startDate, actorId)
+        : plan.close
+          ? await managerChangeStatements(db, carId, null, plan.close.endDate, actorId)
+          : [];
       try {
         if (plan.close && plan.open) {
-          await reassign(db, plan.close, { carId, ...plan.open }, actorId);
+          await reassign(db, plan.close, { carId, ...plan.open }, actorId, historyChange);
         } else if (plan.close) {
-          await closeAssignment(db, plan.close.id, plan.close.endDate);
+          await closeAssignment(db, plan.close.id, plan.close.endDate, historyChange);
         } else if (plan.open) {
-          await insertAssignment(db, carId, plan.open.managerId, plan.open.startDate, actorId);
+          await insertAssignment(db, carId, plan.open.managerId, plan.open.startDate, actorId, historyChange);
         }
       } catch (error) {
         if (openAssignmentConflict(error)) return json({ error: "conflict", reason: "car_has_manager" }, 409);
+        const code = guardConflictCode(error);
+        if (code) return json({ error: "conflict", reason: code }, 409);
         throw error;
       }
       return json(await carManagers(db, carId), plan.open ? 201 : 200);

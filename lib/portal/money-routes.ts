@@ -1,4 +1,5 @@
-import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
+import { getCarById, getOwnerById, listOwnedCars } from "./db";
+import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
 import { ownerExpenseView, ownerFleetStatementView, ownerReportView, ownerStatementView } from "./owner-redact";
@@ -248,25 +249,27 @@ export async function routeOwnerMoney(
   method: string,
   ownerId: number
 ): Promise<Response | null> {
+  // Reads only (A1b): current and past owners alike, each capped to their own window through the
+  // ownerViewDb() binding. A past owner, or the last owner of a retired car, reads read-only.
   const reportMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/report$/);
   if (reportMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(reportMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, ownerId);
+    const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return reportResponse(request, db, id, undefined, true);
   }
   if (path === "/api/portal/fleet/statement") {
     if (method !== "GET") return notFound();
-    return fleetResponse(request, db, await listOwnedCars(db, ownerId), true);
+    return fleetResponse(request, db, await listOwnerVisibleCars(db, ownerId), ownerId, true);
   }
   const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(statementMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, ownerId);
+    const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return statementResponse(request, db, car, true);
   }
@@ -275,7 +278,7 @@ export async function routeOwnerMoney(
     if (method !== "GET") return notFound();
     const id = parsePathId(expenseMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, ownerId);
+    const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return expenseListResponse(request, db, id, true);
   }
@@ -308,18 +311,24 @@ async function statementResponse(request: Request, db: PortalD1, car: CarRow, fo
   return json(forOwner ? ownerStatementView(data) : data);
 }
 
-async function fleetResponse(request: Request, db: PortalD1, cars: CarRow[], forOwner = false): Promise<Response> {
+async function fleetResponse(
+  request: Request,
+  db: PortalD1,
+  cars: CarRow[],
+  ownerId: number,
+  forOwner = false
+): Promise<Response> {
   const month = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
   if (!month.ok) return validationError(month.fields);
   const current = currentMonthEastern();
-  const data = await fleetStatement(db, cars, month.value ?? current, current);
+  const data = await fleetStatement(db, cars, month.value ?? current, current, ownerId);
   return json(forOwner ? ownerFleetStatementView(data) : data);
 }
 
 /**
- * Payouts are made once per owner for all their cars. The table is per car (no schema change),
- * so a new owner-level payout is stored on the owner's lowest-id car. Every read sums across
- * all of the owner's cars, so which car holds the row never changes any figure.
+ * Payouts are made once per owner for all their cars. A new owner-level payout is stored on the owner's
+ * lowest-id car (car_id is NOT NULL) and, since migration 0022, tagged with payouts.owner_id. Reads select
+ * by owner_id, so the row stays with this owner even if that car later changes owner.
  */
 async function ownerPayoutRoutes(
   request: Request,
@@ -348,7 +357,7 @@ async function ownerPayoutRoutes(
   const cars = await listOwnedCars(db, ownerId);
   if (list[2] === "fleet-statement") {
     if (method !== "GET") return methodNotAllowed("GET");
-    return fleetResponse(request, db, cars);
+    return fleetResponse(request, db, cars, ownerId);
   }
   if (method !== "POST") return methodNotAllowed("POST");
   if (cars.length === 0) return validationError({ body: "This owner has no cars to record a payout against." });
@@ -366,7 +375,7 @@ async function ownerPayoutRoutes(
   if (Object.keys(fields).length > 0) return validationError(fields);
   let id: number;
   try {
-    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId);
+    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/CHECK constraint failed/i.test(message)) return validationError({ body: "That payout is not valid." });
@@ -542,7 +551,8 @@ export async function routeAdminMoney(
     if (result === "unresolved") return json({ error: "conflict", reason: "unresolved_rows" }, 409);
     if (result === "bad_row") return json({ error: "conflict", reason: "bad_row" }, 409);
     const payload = await importReviewPayload(db, importId);
-    return payload ? json(payload) : notFound();
+    // Lines left out because their period is closed or the car is retired (car history A2).
+    return payload ? json({ ...payload, skippedClosedPeriod: result.skippedClosedPeriod }) : notFound();
   }
 
   const discardMatch = path.match(/^\/api\/portal\/admin\/imports\/([1-9]\d*)\/discard$/);

@@ -12,6 +12,8 @@
  *                          built without payouts)
  *   fleet net to date    = sum of car net to date
  *   balance after payouts = fleet net to date - payouts with period month <= selected month
+ *                          + owner repayments received on or before the month's end (car history 0022:
+ *                          the only way a negative balance clears; no waivers)
  *   amount due           = max(0, balance after payouts)
  */
 import type { MonthStatement } from "./statement";
@@ -31,6 +33,13 @@ export type FleetPayoutInput = {
   paidDate: string;
   amountCents: number;
   note: string | null;
+};
+
+/** An owner repayment (owner_repayments, 0022): positive received, negative = reversal of an earlier one. */
+export type FleetRepaymentInput = {
+  id: number;
+  receivedDate: string;
+  amountCents: number;
 };
 
 export type FleetCarRow = {
@@ -69,7 +78,9 @@ export type FleetSummary = {
     /** Every payout with a period month on or before the selected month. */
     throughMonthCents: number;
   };
-  /** netToDate - payouts through the month. Negative means a shortfall still being covered. */
+  /** Owner repayments received through the month (present when the caller passes repayments). */
+  repayments?: { throughMonthCents: number; thisMonthCents: number };
+  /** netToDate - payouts through the month + repayments through the month. Negative = the owner owes. */
   balanceCents: number;
   /** max(0, balance): the one amount owed to the owner for all cars. */
   amountDueCents: number;
@@ -79,6 +90,7 @@ export function summarizeFleet(input: {
   month: string;
   cars: FleetCarInput[];
   payouts: FleetPayoutInput[];
+  repayments?: FleetRepaymentInput[];
 }): FleetSummary {
   const rows: FleetCarRow[] = input.cars.map(({ car, statement }) => ({
     carId: car.id,
@@ -107,7 +119,9 @@ export function summarizeFleet(input: {
     .filter((payout) => payout.periodMonth === input.month)
     .sort((a, b) => (a.paidDate === b.paidDate ? a.id - b.id : a.paidDate < b.paidDate ? -1 : 1));
   const throughMonthCents = through.reduce((sum, payout) => sum + payout.amountCents, 0);
-  const balanceCents = totals.netToDateCents - throughMonthCents;
+  const repaid = input.repayments?.filter((row) => row.receivedDate.slice(0, 7) <= input.month) ?? [];
+  const repaidCents = repaid.reduce((sum, row) => sum + row.amountCents, 0);
+  const balanceCents = totals.netToDateCents - throughMonthCents + repaidCents;
   return {
     month: input.month,
     open: input.cars.some(({ statement }) => statement.open),
@@ -118,6 +132,16 @@ export function summarizeFleet(input: {
       thisMonthCents: thisMonth.reduce((sum, payout) => sum + payout.amountCents, 0),
       throughMonthCents,
     },
+    ...(input.repayments
+      ? {
+          repayments: {
+            throughMonthCents: repaidCents,
+            thisMonthCents: repaid
+              .filter((row) => row.receivedDate.slice(0, 7) === input.month)
+              .reduce((sum, row) => sum + row.amountCents, 0),
+          },
+        }
+      : {}),
     balanceCents,
     amountDueCents: Math.max(0, balanceCents),
   };

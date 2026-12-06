@@ -11,7 +11,9 @@ import {
 } from "./statement";
 import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
-import { carLedgerStart } from "./ledger-start";
+import { carLedgerStart, DEFAULT_LEDGER_START_DATE, carViewEnd } from "./ledger-start";
+import { listOwnerRepayments, repaymentInputs, repaymentLines } from "./owner-repayments";
+import { isMissingPayoutOwnerColumn } from "./car-history";
 import { lifetimeStatementNetCents } from "./roi";
 import {
   carUtilization,
@@ -61,12 +63,31 @@ type StatementExpenseRow = {
 
 const PAYOUT_COLUMNS = "id, car_id, period_month, paid_date, amount_cents, note, created_at, created_by";
 
+/**
+ * Record a payout. `ownerId` is the owner it was paid to (migration 0022 payouts.owner_id): the row stays
+ * that owner's even if the car that stores it later changes owner. Before 0022 the column is skipped.
+ */
 export async function insertPayout(
   db: PortalD1,
   carId: number,
   payout: PayoutWrite,
-  actorId: number
+  actorId: number,
+  ownerId?: number
 ): Promise<number> {
+  if (ownerId !== undefined) {
+    try {
+      const result = await db
+        .prepare(
+          `INSERT INTO payouts (car_id, period_month, paid_date, amount_cents, note, created_by, owner_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`
+        )
+        .bind(carId, payout.periodMonth, payout.paidDate, payout.amountCents, payout.note, actorId, ownerId)
+        .run();
+      return Number(result.meta.last_row_id);
+    } catch (error) {
+      if (!isMissingPayoutOwnerColumn(error)) throw error;
+    }
+  }
   const result = await db
     .prepare(
       `INSERT INTO payouts (car_id, period_month, paid_date, amount_cents, note, created_by)
@@ -123,26 +144,28 @@ export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: numb
 async function statementInputs(db: PortalD1, carId: number) {
   const ledgerStart = await carLedgerStart(db, carId);
   const startMonth = ledgerStart.slice(0, 7);
+  // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
+  const viewEnd = (await carViewEnd(db, carId)) ?? "9999-12-31";
   const [trips, expenses, allPayouts] = await Promise.all([
     db
       .prepare(
         `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
                 payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
-         FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
+         FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
          ORDER BY COALESCE(end_date, start_date), id`
       )
-      .bind(carId, ledgerStart)
+      .bind(carId, ledgerStart, viewEnd)
       .all<StatementTripRow>(),
     db
       .prepare(
         `SELECT id, entry_date, category, amount_cents, note
-         FROM expenses WHERE car_id = ? AND entry_date >= ? ORDER BY entry_date, id`
+         FROM expenses WHERE car_id = ? AND entry_date >= ? AND entry_date < ? ORDER BY entry_date, id`
       )
-      .bind(carId, ledgerStart)
+      .bind(carId, ledgerStart, viewEnd)
       .all<StatementExpenseRow>(),
     listPayouts(db, carId),
   ]);
-  const payouts = allPayouts.filter((row) => row.period_month >= startMonth);
+  const payouts = allPayouts.filter((row) => row.period_month >= startMonth && `${row.period_month}-01` < viewEnd);
   const tripInputs: StatementTripInput[] = trips.results.map((row) => ({
     id: Number(row.id),
     platform: row.platform,
@@ -201,6 +224,9 @@ export async function carUtilizationFor(
   today: string = todayEastern()
 ) {
   const ledgerStart = await carLedgerStart(db, carId);
+  // Owner view: a past owner's utilization stops on the last day of their window.
+  const viewEnd = await carViewEnd(db, carId);
+  if (viewEnd !== null && viewEnd <= today) today = previousDay(viewEnd);
   return carUtilization(await utilizationTrips(db, carId, ledgerStart, today), { ledgerStart, month, today });
 }
 
@@ -347,6 +373,29 @@ export async function lifetimeStatementCarNet(
   };
 }
 
+/**
+ * Closing totals for one car through a month (car history A2 closing snapshots). Read through ownerViewDb()
+ * so the totals cover only that owner's window. Payouts are pooled per owner and are not in these totals.
+ */
+export async function carStatementTotals(db: PortalD1, car: CarRow, throughMonth: string, currentMonth: string) {
+  const { ledgerStart, statements } = await carMonths(db, car, throughMonth, currentMonth);
+  const months = statements
+    .filter((row) => row.month <= throughMonth)
+    .map((row) => ({
+      month: row.month,
+      incomeCents: row.incomeCents,
+      expenseCents: row.expenseCents,
+      managementFeeCents: row.managementFeeCents,
+      closingBalanceCents: row.closingBalanceCents,
+    }));
+  const sum = (key: "incomeCents" | "expenseCents" | "managementFeeCents") =>
+    months.reduce((total, row) => total + row[key], 0);
+  const incomeCents = sum("incomeCents");
+  const expenseCents = sum("expenseCents");
+  const feeCents = sum("managementFeeCents");
+  return { ledgerStart, months, incomeCents, expenseCents, feeCents, netCents: incomeCents - expenseCents - feeCents };
+}
+
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
   const { ledgerStart, statements, statement } = await carMonths(db, car, month, currentMonth);
@@ -380,9 +429,34 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
   };
 }
 
-/** Payouts on any of the owner's cars, oldest first. Stored per car; paid once per owner. */
-export async function listOwnerPayouts(db: PortalD1, cars: CarRow[]): Promise<PayoutRow[]> {
-  const rows = (await Promise.all(cars.map((car) => listPayouts(db, Number(car.id))))).flat();
+/**
+ * One owner's payouts, oldest first. Since migration 0022 a payout belongs to payouts.owner_id (legacy NULL
+ * rows: the owner of the car that stores them), so a car that changes owner leaves its stored payouts with
+ * the owner they were paid to. Each row counts from its car's ledger start month (the plain ledger start,
+ * not the current owner's window start: the car may now belong to someone else). Before 0022: the payouts
+ * stored on the owner's current cars, as before.
+ */
+export async function listOwnerPayouts(db: PortalD1, cars: CarRow[], ownerId?: number): Promise<PayoutRow[]> {
+  const owner = ownerId ?? (cars[0] ? Number(cars[0].owner_id) : undefined);
+  let rows: PayoutRow[] | null = null;
+  if (owner !== undefined) {
+    try {
+      rows = (
+        await db
+          .prepare(
+            `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
+             FROM payouts p LEFT JOIN cars c ON c.id = p.car_id
+             WHERE (p.owner_id = ? OR (p.owner_id IS NULL AND c.owner_id = ?))
+               AND p.period_month >= substr(COALESCE(c.ledger_start_date, ?), 1, 7)`
+          )
+          .bind(owner, owner, DEFAULT_LEDGER_START_DATE)
+          .all<PayoutRow>()
+      ).results;
+    } catch (error) {
+      if (!isMissingPayoutOwnerColumn(error)) throw error;
+    }
+  }
+  if (rows === null) rows = (await Promise.all(cars.map((car) => listPayouts(db, Number(car.id))))).flat();
   return rows.sort((a, b) =>
     a.period_month === b.period_month
       ? a.paid_date === b.paid_date
@@ -396,8 +470,20 @@ export async function listOwnerPayouts(db: PortalD1, cars: CarRow[]): Promise<Pa
   );
 }
 
-/** A payout by id, only if its car belongs to this owner. */
+/** A payout by id, only if it belongs to this owner (payouts.owner_id; legacy rows: the car's owner). */
 export async function getOwnerPayout(db: PortalD1, ownerId: number, payoutId: number): Promise<PayoutRow | null> {
+  try {
+    return await db
+      .prepare(
+        `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
+         FROM payouts p LEFT JOIN cars c ON c.id = p.car_id
+         WHERE p.id = ? AND (p.owner_id = ? OR (p.owner_id IS NULL AND c.owner_id = ?))`
+      )
+      .bind(payoutId, ownerId, ownerId)
+      .first<PayoutRow>();
+  } catch (error) {
+    if (!isMissingPayoutOwnerColumn(error)) throw error;
+  }
   return db
     .prepare(
       `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents, p.note, p.created_at, p.created_by
@@ -424,7 +510,7 @@ export function ownerPayoutJson(row: PayoutRow): StatementPayoutInput & { create
  * builder behind the per-car statement), so the fleet reconciles to the per-car statements.
  * Callers pass only that owner's cars.
  */
-export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string) {
+export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string, ownerId?: number) {
   const utilizations = await Promise.all(cars.map((car) => carUtilizationFor(db, Number(car.id), month)));
   const [perCar, payouts] = await Promise.all([
     Promise.all(
@@ -442,12 +528,15 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
         };
       })
     ),
-    listOwnerPayouts(db, cars),
+    listOwnerPayouts(db, cars, ownerId),
   ]);
+  // Owner repayments (0022) count in the pooled balance; null before the migration (no change).
+  const repaymentRows = ownerId === undefined ? null : await listOwnerRepayments(db, ownerId);
   const summary = summarizeFleet({
     month,
     cars: perCar,
     payouts: payouts.map(ownerPayoutJson),
+    ...(repaymentRows ? { repayments: repaymentInputs(repaymentRows) } : {}),
   });
   return {
     currentMonth,
@@ -461,5 +550,13 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
       ...summary.payouts,
       all: payouts.map(ownerPayoutJson),
     },
+    ...(repaymentRows && summary.repayments
+      ? { repayments: { ...summary.repayments, all: repaymentLines(repaymentRows) } }
+      : {}),
   };
+}
+
+function previousDay(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
 }

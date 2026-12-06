@@ -1,5 +1,6 @@
 import { carIdFromAdminKey, normalizePlateKey } from "./car-path";
-import type { PortalD1 } from "./d1";
+import type { D1Prepared, PortalD1 } from "./d1";
+import { deleteCarHistoryStatement, openSegment } from "./car-history";
 import type { PortalEnv } from "./env";
 import type { LedgerType } from "./ledger";
 import { carLedgerStart, clampToLedgerStart, isMissingOwnerSinceColumn } from "./ledger-start";
@@ -29,7 +30,7 @@ export type CarRow = {
   owner_email?: string;
 };
 
-const CAR_COLUMNS =
+export const CAR_COLUMNS =
   "id, owner_id, year, make, model, color, license_plate, vin, created_at, updated_at";
 
 /**
@@ -217,26 +218,19 @@ export async function insertCar(db: PortalD1, car: CarWrite): Promise<number> {
  * touches ledger_start_date.
  */
 export async function updateCar(db: PortalD1, id: number, car: CarWrite, ownerSince?: string): Promise<void> {
+  await updateCarStatement(db, id, car, ownerSince).run();
+}
+
+/** updateCar as a prepared statement, so an owner change can run in one batch with its history rows. */
+export function updateCarStatement(db: PortalD1, id: number, car: CarWrite, ownerSince?: string): D1Prepared {
   if (ownerSince !== undefined) {
-    await db
+    return db
       .prepare(UPDATE_CAR_NEW_OWNER_SQL)
-      .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, ownerSince, id)
-      .run();
-    return;
+      .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, ownerSince, id);
   }
-  await db
+  return db
     .prepare(UPDATE_CAR_SQL)
-    .bind(
-      car.ownerId,
-      car.year,
-      car.make,
-      car.model,
-      car.color,
-      car.licensePlate,
-      car.vin,
-      id
-    )
-    .run();
+    .bind(car.ownerId, car.year, car.make, car.model, car.color, car.licensePlate, car.vin, id);
 }
 
 /** The car's stored owner_since (null when never set), or "missing_column" before migration 0021. */
@@ -250,8 +244,18 @@ export async function carOwnerSince(db: PortalD1, id: number): Promise<string | 
   }
 }
 
+/**
+ * Delete a mistaken car that has no records. Since migration 0022 every car has an initial history row; it
+ * is removed in the same batch (the history trigger refuses this for any car with records or more history).
+ * Retiring a real car is a status change (A2), never this.
+ */
 export async function deleteCar(db: PortalD1, id: number): Promise<void> {
-  await db.prepare(`DELETE FROM cars WHERE id = ?`).bind(id).run();
+  const segment = await openSegment(db, id);
+  if (segment === "missing_table" || typeof db.batch !== "function") {
+    await db.prepare(`DELETE FROM cars WHERE id = ?`).bind(id).run();
+    return;
+  }
+  await db.batch([deleteCarHistoryStatement(db, id), db.prepare(`DELETE FROM cars WHERE id = ?`).bind(id)]);
 }
 
 export async function getPasswordHash(db: PortalD1, ownerId: number): Promise<string | null> {
