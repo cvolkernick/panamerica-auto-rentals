@@ -4,7 +4,7 @@ import { describe, test } from "node:test";
 import { todayEastern } from "../../lib/portal/ledger";
 import { ownerSinceOnChange, ownerStartDate } from "../../lib/portal/ledger-start";
 import { call } from "./support";
-import { addTrip, ADMIN, as, MGR_ONLY, OWNER_A, OWNER_C, seed } from "./owner-analytics-fixture";
+import { addTrip, ADMIN, as, MGR_ONLY, moveCarOwner, OWNER_A, OWNER_C, seed } from "./owner-analytics-fixture";
 
 // Chris 2026-12-06: a car's ledger resets when it changes owner. Grok 12/6: owner views only;
 // manager share/balances and admin history must not change. Synthetic data only.
@@ -69,8 +69,7 @@ describe("owner-scoped ledger reset on owner change (migration 0021 owner_since)
     assert.equal(aBefore.status, 200);
     assert.ok((aBefore.data as { monthTotals: { incomeCents: number } }).monthTotals.incomeCents > 0);
 
-    const moved = await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.c });
-    assert.equal(moved.status, 200);
+    await moveCarOwner(fx.db, car, fx.ids.c, today, fx.ids.adminId);
     const cols = await carCols(fx, car);
     assert.equal(Number(cols?.owner_id), fx.ids.c);
     assert.equal(cols?.owner_since, today);
@@ -149,15 +148,19 @@ describe("owner-scoped ledger reset on owner change (migration 0021 owner_since)
     assert.equal(cols?.ledger_start_date, null);
   });
 
-  test("a later stored owner_since is kept on another change", async () => {
+  test("a refused owner change leaves a stored owner_since alone", async () => {
     const fx = await seed();
     const car = fx.ids.carA2;
     await fx.db.prepare(`UPDATE cars SET owner_since = '2099-01-01' WHERE id = ?`).bind(car).run();
-    assert.equal((await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.b })).status, 200);
-    assert.equal((await carCols(fx, car))?.owner_since, "2099-01-01");
+    const refused = await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.b });
+    assert.equal(refused.status, 409);
+    assert.equal((refused.data as { error: string }).error, "owner_change_requires_transfer");
+    const cols = await carCols(fx, car);
+    assert.equal(Number(cols?.owner_id), fx.ids.a);
+    assert.equal(cols?.owner_since, "2099-01-01");
   });
 
-  test("before migration 0021: owner routes still work, and an owner change is refused (409) instead of silently skipping the reset", async () => {
+  test("before migration 0021: owner routes still work, and an owner change is refused (409) with nothing written", async () => {
     // 0022/0023 (car history) come after 0021, so "before 0021" also means before them.
     const fx = await seed({ skip: ["0021_car_owner_since.sql", "0022_car_history.sql", "0023_car_history_backfill.sql"] });
     const car = fx.ids.carA2;
@@ -167,7 +170,7 @@ describe("owner-scoped ledger reset on owner change (migration 0021 owner_since)
     assert.equal((await call(as(fx, OWNER_A), "GET", "/api/portal/fleet/overview?month=2026-11")).status, 200);
     const moved = await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.c });
     assert.equal(moved.status, 409);
-    assert.equal((moved.data as { reason: string }).reason, "migration_pending");
+    assert.equal((moved.data as { error: string }).error, "owner_change_requires_transfer");
     const row = await fx.db.prepare(`SELECT owner_id FROM cars WHERE id = ?`).bind(car).first<{ owner_id: number }>();
     assert.equal(Number(row?.owner_id), fx.ids.a);
     // Same-owner edits still work before 0021.

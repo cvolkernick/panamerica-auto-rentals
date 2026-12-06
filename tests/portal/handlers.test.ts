@@ -277,26 +277,27 @@ describe("validation and CRUD", () => {
     const stillListed = await call(env, "GET", "/api/portal/admin/cars");
     assert.equal(stillListed.status, 200);
 
-    const moved = await call(env, "PATCH", `/api/portal/admin/cars/${carId}`, {
-      ownerId: 1,
+    const edited = await call(env, "PATCH", `/api/portal/admin/cars/${carId}`, {
+      ownerId: dealerId,
       color: "Silver",
       vin: "1tstcar0000000001",
     });
-    assert.equal(moved.status, 200);
-    const movedCar = moved.data?.car as { ownerId: number; color: string; vin: string };
-    assert.equal(movedCar.ownerId, 1);
-    assert.equal(movedCar.color, "Silver");
-    assert.equal(movedCar.vin, VIN_A);
+    assert.equal(edited.status, 200);
+    const editedCar = edited.data?.car as { ownerId: number; color: string; vin: string };
+    assert.equal(editedCar.ownerId, dealerId);
+    assert.equal(editedCar.color, "Silver");
+    assert.equal(editedCar.vin, VIN_A);
+
+    const refused = await call(env, "PATCH", `/api/portal/admin/cars/${carId}`, { ownerId: 1 });
+    assert.equal(refused.status, 409);
+    assert.equal((refused.data as { error: string }).error, "owner_change_requires_transfer");
 
     const dealerEnv: PortalEnv = { ...env, PORTAL_DEV_EMAIL: DEALER };
-    // Car history (A1b): the dealer held the car until today, so they keep a read-only window on it; they
-    // cannot write to it, and never see its purchase price.
     const dealerCars = await call(dealerEnv, "GET", "/api/portal/cars");
     assert.deepEqual((dealerCars.data?.cars as { id: number }[]).map((c) => c.id), [carId]);
-    assert.equal((dealerCars.data?.cars as { purchasePriceCents: number | null }[])[0].purchasePriceCents, null);
-    assert.equal((await call(dealerEnv, "PATCH", `/api/portal/cars/${carId}`, { purchasePriceCents: 100 })).status, 409);
-    const mine = await call(env, "GET", "/api/portal/cars");
-    assert.equal((mine.data?.cars as { id: number }[])[0].id, carId);
+    const adminView = await call(env, "GET", `/api/portal/admin/cars/${carId}`);
+    assert.equal(adminView.status, 200);
+    assert.equal((adminView.data?.car as { ownerId: number }).ownerId, dealerId);
 
     const removed = await call(env, "DELETE", `/api/portal/admin/cars/${carId}`);
     assert.equal(removed.status, 200);
