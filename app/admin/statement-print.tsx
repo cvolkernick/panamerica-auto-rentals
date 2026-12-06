@@ -87,7 +87,7 @@ export function StatementPrint({ mode }: { mode: "owner" | "admin" }) {
           Print or save as PDF
         </Button>
       </div>
-      <StatementSheet data={state.data} variant="paper" />
+      <StatementSheet data={state.data} variant="paper" audience={mode} />
     </div>
   );
 }

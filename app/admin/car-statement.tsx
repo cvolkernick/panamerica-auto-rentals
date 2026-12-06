@@ -81,7 +81,7 @@ export function CarStatement({
       ) : null}
       {data ? (
         <div className="mt-4">
-          <StatementSheet data={data} variant="dark" />
+          <StatementSheet data={data} variant="dark" audience={mode} />
         </div>
       ) : null}
 

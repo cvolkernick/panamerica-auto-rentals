@@ -22,6 +22,7 @@ import {
 } from "@/lib/portal/ledger";
 import type { ExpenseJson, MoneyReportJson, MoneyTotalsJson, PortalErrorJson } from "@/lib/portal/types";
 import { RECEIPT_ACCEPT, RECEIPT_MAX_BYTES, receiptSizeLabel } from "@/lib/portal/receipt-ui";
+import { platformGroup } from "@/lib/portal/owner-analytics";
 import { parseExpenseCreate } from "@/lib/portal/validate";
 
 import { CarStatement } from "./car-statement";
@@ -274,14 +275,16 @@ export function CarMoney({
               <dt>Gross before tax</dt>
               <dd>{money(totals.grossCents)}</dd>
             </div>
-            <div className="flex justify-between gap-4">
-              <dt>Platform fees</dt>
-              <dd>{money(totals.platformFeesCents)}</dd>
-            </div>
-            {totals.pendingTripCount > 0 ? (
+            {mode === "admin" ? (
+              <div className="flex justify-between gap-4">
+                <dt>Platform fees</dt>
+                <dd>{money(totals.platformFeesCents ?? null)}</dd>
+              </div>
+            ) : null}
+            {mode === "admin" && (totals.pendingTripCount ?? 0) > 0 ? (
               <div className="flex justify-between gap-4 sm:col-span-2">
                 <dt>Pending deposit</dt>
-                <dd>{formatUsdFromCents(totals.pendingPayoutCents)}</dd>
+                <dd>{formatUsdFromCents(totals.pendingPayoutCents ?? 0)}</dd>
               </div>
             ) : null}
           </dl>
@@ -295,7 +298,8 @@ export function CarMoney({
             <ul className="mt-4 flex flex-wrap gap-x-4 gap-y-2 text-sm text-white/80">
               {report.platforms.map((platform) => (
                 <li key={platform.platform}>
-                  {platform.platform}: {formatUsdFromCents(platform.incomeCents)}
+                  {mode === "owner" ? platformGroup(platform.platform).label : platform.platform}:{" "}
+                  {formatUsdFromCents(platform.incomeCents)}
                 </li>
               ))}
             </ul>
@@ -329,7 +333,9 @@ export function CarMoney({
             {report?.trips.map((trip) => (
               <tr key={trip.id} className="border-t border-white/10">
                 <td className="px-3 py-3 align-top wrap-anywhere">
-                  <span className="font-heading tracking-[0.12em] text-gold uppercase">{trip.platform}</span>
+                  <span className={`font-heading tracking-[0.12em] text-gold ${mode === "owner" ? "" : "uppercase"}`}>
+                    {mode === "owner" ? platformGroup(trip.platform).label : trip.platform}
+                  </span>
                   <span className="mt-1 block text-white/80">
                     {trip.startDate}
                     {trip.endDate ? ` – ${trip.endDate}` : ""} · {trip.status}
@@ -337,9 +343,9 @@ export function CarMoney({
                   {trip.countsAsIncome ? null : (
                     <span className="mt-1 block text-white/60">Not in income yet</span>
                   )}
-                  {trip.hasPending ? (
+                  {mode === "admin" && trip.hasPending ? (
                     <span className="mt-1 block text-white/60">
-                      Pending deposit {money(trip.pendingPayoutCents)}
+                      Pending deposit {money(trip.pendingPayoutCents ?? null)}
                     </span>
                   ) : null}
                 </td>

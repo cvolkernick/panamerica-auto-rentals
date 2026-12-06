@@ -1,7 +1,7 @@
 import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
-import { ownerExpenseView, ownerReportView } from "./owner-redact";
+import { ownerExpenseView, ownerFleetStatementView, ownerReportView, ownerStatementView } from "./owner-redact";
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds } from "./ledger";
@@ -259,7 +259,7 @@ export async function routeOwnerMoney(
   }
   if (path === "/api/portal/fleet/statement") {
     if (method !== "GET") return notFound();
-    return fleetResponse(request, db, await listOwnedCars(db, ownerId), ownerId);
+    return fleetResponse(request, db, await listOwnedCars(db, ownerId), ownerId, true);
   }
   const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {
@@ -268,7 +268,7 @@ export async function routeOwnerMoney(
     if (id === null) return notFound();
     const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
-    return statementResponse(request, db, car);
+    return statementResponse(request, db, car, true);
   }
   const expenseMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/expenses$/);
   if (expenseMatch) {
@@ -299,19 +299,27 @@ async function reportResponse(
   return json(receiptsEnabled === undefined ? report : { ...report, receiptsEnabled });
 }
 
-async function statementResponse(request: Request, db: PortalD1, car: CarRow): Promise<Response> {
+async function statementResponse(request: Request, db: PortalD1, car: CarRow, forOwner = false): Promise<Response> {
   const monthRaw = new URL(request.url).searchParams.get("month");
   const month = parseLedgerMonth(monthRaw);
   if (!month.ok) return validationError(month.fields);
   const current = currentMonthEastern();
-  return json(await carStatement(db, car, month.value ?? current, current));
+  const data = await carStatement(db, car, month.value ?? current, current);
+  return json(forOwner ? ownerStatementView(data) : data);
 }
 
-async function fleetResponse(request: Request, db: PortalD1, cars: CarRow[], ownerId: number): Promise<Response> {
+async function fleetResponse(
+  request: Request,
+  db: PortalD1,
+  cars: CarRow[],
+  ownerId: number,
+  forOwner = false
+): Promise<Response> {
   const month = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
   if (!month.ok) return validationError(month.fields);
   const current = currentMonthEastern();
-  return json(await fleetStatement(db, cars, month.value ?? current, current, ownerId));
+  const data = await fleetStatement(db, cars, month.value ?? current, current, ownerId);
+  return json(forOwner ? ownerFleetStatementView(data) : data);
 }
 
 /**
