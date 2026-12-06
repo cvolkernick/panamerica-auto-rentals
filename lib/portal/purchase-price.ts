@@ -6,6 +6,7 @@
  * fee, payouts not subtracted). A null price stores nothing and returns no ROI.
  * The column is read defensively so a database without migration 0013 still lists cars.
  */
+import { ownerCarWindow } from "./owner-car-windows";
 import { carJson, getOwnedCar, listOwnedCars, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { currentMonthEastern } from "./ledger";
@@ -100,10 +101,13 @@ export async function setOwnerPurchasePrice(
   ownerId: number,
   purchasePriceCents: number | null
 ): Promise<
-  { ok: true; car: OwnerCarJson } | { ok: false; reason: "not_found" | "migration_pending" | "invalid" }
+  { ok: true; car: OwnerCarJson } | { ok: false; reason: "not_found" | "migration_pending" | "invalid" | "read_only" }
 > {
   const existing = await getOwnedCar(db, carId, ownerId);
   if (!existing) return { ok: false, reason: "not_found" };
+  // Writes need the owner's open window on an active car (a retired car's last owner is read-only).
+  const window = await ownerCarWindow(db, ownerId, carId);
+  if (!window || window.readOnly) return { ok: false, reason: "read_only" };
   try {
     await db
       .prepare(
