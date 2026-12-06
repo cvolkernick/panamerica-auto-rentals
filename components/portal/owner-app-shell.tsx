@@ -1,7 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { CalendarDays, Car, CircleDollarSign, FileText, LayoutGrid } from "lucide-react";
+import { CalendarDays, Car, CircleDollarSign, FileText, LayoutGrid, Settings } from "lucide-react";
 
 import { formatMonthLabel } from "@/lib/portal/ledger";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
@@ -11,14 +11,15 @@ import { ownerHref } from "@/lib/portal/owner-app-paths";
  * bar with a scrolling nav on tablet and phone. The public site header/footer are left off these
  * pages (SiteChromeGate). Pages are noindex; /owner/ links in.
  */
-export type OwnerSection = "overview" | "utilization" | "expenses" | "earnings" | "vehicles";
+export type OwnerSection = "overview" | "utilization" | "expenses" | "earnings" | "vehicles" | "account";
 
 export const OWNER_SECTIONS: { key: OwnerSection; label: string; href: string; Icon: typeof LayoutGrid }[] = [
-  { key: "overview", label: "Overview", href: "/owner/overview/", Icon: LayoutGrid },
+  { key: "overview", label: "Overview", href: "/owner/", Icon: LayoutGrid },
   { key: "utilization", label: "Utilization", href: "/owner/utilization/", Icon: CalendarDays },
   { key: "expenses", label: "Expenses", href: "/owner/expenses/", Icon: FileText },
   { key: "earnings", label: "Earnings", href: "/owner/earnings/", Icon: CircleDollarSign },
   { key: "vehicles", label: "Vehicles", href: "/owner/vehicle/", Icon: Car },
+  { key: "account", label: "Account", href: "/owner/account/", Icon: Settings },
 ];
 
 function initials(name: string): string {
@@ -124,12 +125,6 @@ export function OwnerAppShell({
         <nav aria-label="Owner portal" className="mt-3">
           <NavItems active={active} month={month} layout="side" />
         </nav>
-        <Link
-          href="/owner/"
-          className="mt-6 rounded-md px-3 py-2 text-xs text-white/55 hover:bg-white/5 hover:text-white"
-        >
-          Statements, W-9 &amp; car details
-        </Link>
         <div className="mt-auto border-t border-white/10 pt-4">
           <div className="flex items-center gap-3">
             <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-royal text-xs font-bold text-white">
@@ -165,7 +160,6 @@ export function OwnerAppShell({
           </div>
           {children}
           <div className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5 text-xs text-white/45 lg:hidden">
-            <Link href="/owner/" className="hover:text-white">Statements, W-9 &amp; car details</Link>
             {footer}
           </div>
         </div>

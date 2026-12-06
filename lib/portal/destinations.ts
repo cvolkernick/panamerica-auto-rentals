@@ -20,7 +20,7 @@ export type PortalDestination = {
 
 export const PORTAL_DESTINATIONS: readonly PortalDestination[] = [
   { role: "admin", href: "/admin/", label: "Admin", description: "Owners, cars, managers and trip imports." },
-  { role: "owner", href: "/owner/", label: "Your cars", description: "Your cars, earnings and statements." },
+  { role: "owner", href: "/owner/", label: "Owner portal", description: "Your dashboard, earnings and statements." },
   { role: "manager", href: "/manager/", label: "Manager view", description: "The cars you manage and your share." },
 ];
 
