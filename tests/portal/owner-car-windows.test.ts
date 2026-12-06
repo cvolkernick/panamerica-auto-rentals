@@ -13,7 +13,7 @@ import { earningsJson, overviewJson, utilizationJson, vehicleDetailJson } from "
 import { loadOwnerData } from "../../lib/portal/owner-analytics-store";
 import { inWindow, monthInWindow, ownerCarWindow, ownerCarWindows } from "../../lib/portal/owner-car-windows";
 import { carLedgerStart, ownerViewDb } from "../../lib/portal/ledger-start";
-import { seed, moveCarOwner } from "./owner-analytics-fixture";
+import { seed } from "./owner-analytics-fixture";
 
 describe("ownerCarWindows", () => {
   test("current owner: one open, writable window per car starting at the ledger start", async () => {
@@ -26,16 +26,16 @@ describe("ownerCarWindows", () => {
     assert.equal(await ownerCarWindow(fx.db, fx.ids.a, fx.ids.carB1), null);
   });
 
-  test("owner change: the old owner keeps a read-only window up to the change (car history, 0022); the new owner starts at the change", async () => {
+  test("owner change: the old owner has no window (404 until transfer history lands); the new owner starts at owner_since", async () => {
     const fx = await seed();
-    await moveCarOwner(fx.db, fx.ids.carA2, fx.ids.b, "2026-12-01");
-    assert.deepEqual(await ownerCarWindow(fx.db, fx.ids.a, fx.ids.carA2), { carId: fx.ids.carA2, start: "2026-11-01", end: "2026-12-01", readOnly: true });
+    await fx.db.prepare(`UPDATE cars SET owner_id = ?, owner_since = '2026-12-01' WHERE id = ?`).bind(fx.ids.b, fx.ids.carA2).run();
+    assert.equal(await ownerCarWindow(fx.db, fx.ids.a, fx.ids.carA2), null);
     assert.deepEqual(await ownerCarWindow(fx.db, fx.ids.b, fx.ids.carA2), { carId: fx.ids.carA2, start: "2026-12-01", end: null, readOnly: false });
   });
 
   test("the owner-view ledger start used by the classic owner routes comes from the window", async () => {
     const fx = await seed();
-    await moveCarOwner(fx.db, fx.ids.carA2, fx.ids.b, "2026-12-01");
+    await fx.db.prepare(`UPDATE cars SET owner_id = ?, owner_since = '2026-12-01' WHERE id = ?`).bind(fx.ids.b, fx.ids.carA2).run();
     assert.equal(await carLedgerStart(ownerViewDb(fx.db, fx.ids.b), fx.ids.carA2), "2026-12-01");
     assert.equal(await carLedgerStart(fx.db, fx.ids.carA2), "2026-11-01", "admin/manager reads keep the ledger start");
   });

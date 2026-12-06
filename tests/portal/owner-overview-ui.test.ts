@@ -151,8 +151,6 @@ describe("owner overview: rendered view", () => {
     const one = await overview("2026-11", OWNER_A, async (fx) => {
       await fx.db.prepare("DELETE FROM trips WHERE car_id = ?").bind(fx.ids.carA2).run();
       await fx.db.prepare("DELETE FROM expenses WHERE car_id = ?").bind(fx.ids.carA2).run();
-      // Since 0022 a record-less car's history goes with it (as the admin car delete does).
-      await fx.db.prepare("DELETE FROM car_assignment_history WHERE car_id = ?").bind(fx.ids.carA2).run();
       await fx.db.prepare("DELETE FROM cars WHERE id = ?").bind(fx.ids.carA2).run();
     });
     const html = render(one.data);

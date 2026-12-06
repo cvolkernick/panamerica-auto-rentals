@@ -29,7 +29,7 @@ import type {
 } from "../../lib/portal/owner-analytics-json";
 import { carFromQuery, isOwnerAppPath, monthFromQuery, ownerHref } from "../../lib/portal/owner-app-paths";
 import { call } from "./support";
-import { ADMIN, as, DUAL, MGR_ONLY, OWNER_A, OWNER_B, OWNER_C, seed, SENTINELS, addTrip, moveCarOwner } from "./owner-analytics-fixture";
+import { ADMIN, as, DUAL, MGR_ONLY, OWNER_A, OWNER_B, OWNER_C, seed, SENTINELS } from "./owner-analytics-fixture";
 
 type Fx = Awaited<ReturnType<typeof seed>>;
 
@@ -191,31 +191,21 @@ describe("owner portal v1: owner sees only own cars", () => {
     assert.equal((await get(fx, OWNER_A, `/api/portal/cars/${fx.ids.carAdmin}/detail?month=2026-11`)).status, 404);
   });
 
-  test("after an owner change the old owner keeps read-only access to their own window only; the new owner sees nothing before theirs", async () => {
+  test("an old owner gets 404 and loses the car from every fleet page after an owner change (owner_since)", async () => {
     const fx = await seed();
-    await moveCarOwner(fx.db, fx.ids.carA2, fx.ids.b, "2026-12-01");
-    await addTrip(fx.db, fx.ids.carA2, { id: "B-AFTER-1", start: "2026-12-03", end: "2026-12-05", payout: 44400 });
-    // Old owner A: November (inside A's window) is still there.
-    const aNov = await get<OwnerVehicleDetailJson>(fx, OWNER_A, `/api/portal/cars/${fx.ids.carA2}/detail?month=2026-11`);
-    assert.equal(aNov.status, 200);
-    assert.equal(aNov.data.statement.grossCents, 50000);
-    assert.ok((await get(fx, OWNER_A, `/api/portal/fleet/earnings?month=2026-11`)).body.includes("SENTINEL-A-PLATE-2"));
-    // ...and nothing after it: December is B's.
-    const aDec = await get<OwnerVehicleDetailJson>(fx, OWNER_A, `/api/portal/cars/${fx.ids.carA2}/detail?month=2026-12`);
-    assert.ok(!aDec.body.includes("B-AFTER-1"));
-    if (aDec.status === 200) assert.equal(aDec.data.statement.grossCents, 0);
-    for (const path of Object.values(endpoints(fx, "2026-12")).slice(0, 3)) {
-      assert.ok(!(await get(fx, OWNER_A, path)).body.includes("B-AFTER-1"), `${path} shows nothing after A's window`);
+    await fx.db
+      .prepare(`UPDATE cars SET owner_id = ?, owner_since = '2026-12-01' WHERE id = ?`)
+      .bind(fx.ids.b, fx.ids.carA2)
+      .run();
+    assert.equal((await get(fx, OWNER_A, `/api/portal/cars/${fx.ids.carA2}/detail?month=2026-11`)).status, 404);
+    for (const path of Object.values(endpoints(fx, "2026-11")).slice(0, 3)) {
+      assert.ok(!(await get(fx, OWNER_A, path)).body.includes("SENTINEL-A-PLATE-2"), `${path} drops the transferred car`);
     }
-    // New owner B: nothing from before 12/01, the December trip is there.
     const bNov = await get<OwnerVehicleDetailJson>(fx, OWNER_B, `/api/portal/cars/${fx.ids.carA2}/detail?month=2026-11`);
     if (bNov.status === 200) {
-      assert.equal(bNov.data.statement.grossCents, 0, "the new owner sees nothing from before their window");
+      assert.equal(bNov.data.statement.grossCents, 0, "the new owner sees nothing from before owner_since");
       assert.equal(bNov.data.trips.length, 0);
     }
-    const bDec = await get<OwnerVehicleDetailJson>(fx, OWNER_B, `/api/portal/cars/${fx.ids.carA2}/detail?month=2026-12`);
-    assert.equal(bDec.status, 200);
-    assert.equal(bDec.data.statement.grossCents, 44400);
   });
 
   test("an owner with no cars gets the empty state on every fleet page", async () => {
