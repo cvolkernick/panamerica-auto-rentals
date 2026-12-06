@@ -551,7 +551,8 @@ export async function routeAdminMoney(
     if (result === "unresolved") return json({ error: "conflict", reason: "unresolved_rows" }, 409);
     if (result === "bad_row") return json({ error: "conflict", reason: "bad_row" }, 409);
     const payload = await importReviewPayload(db, importId);
-    return payload ? json(payload) : notFound();
+    // Lines left out because their period is closed or the car is retired (car history A2).
+    return payload ? json({ ...payload, skippedClosedPeriod: result.skippedClosedPeriod }) : notFound();
   }
 
   const discardMatch = path.match(/^\/api\/portal\/admin\/imports\/([1-9]\d*)\/discard$/);
