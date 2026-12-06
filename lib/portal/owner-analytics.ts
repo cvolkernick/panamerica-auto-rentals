@@ -103,7 +103,8 @@ export type PlatformKey = "turo" | "direct" | "other";
 export function platformGroup(platform: string): { key: PlatformKey; label: string } {
   const value = platform.trim().toLowerCase();
   if (value === "turo") return { key: "turo", label: "Turo" };
-  if (value === "wheelbase") return { key: "direct", label: "Direct" };
+  // "direct" is the display/group key, so a second pass (API label then UI) stays Direct.
+  if (value === "wheelbase" || value === "direct") return { key: "direct", label: "Direct" };
   return { key: "other", label: "Other" };
 }
 

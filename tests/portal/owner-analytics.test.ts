@@ -161,7 +161,10 @@ describe("owner analytics: pure model", () => {
   test("labels: platform groups, expense buckets and trip status classes", () => {
     assert.deepEqual(platformGroup("TURO"), { key: "turo", label: "Turo" });
     assert.deepEqual(platformGroup("wheelbase"), { key: "direct", label: "Direct" });
+    assert.deepEqual(platformGroup("Direct"), { key: "direct", label: "Direct" });
+    assert.deepEqual(platformGroup("direct"), { key: "direct", label: "Direct" });
     assert.deepEqual(platformGroup("manual"), { key: "other", label: "Other" });
+    assert.deepEqual(platformGroup("Other"), { key: "other", label: "Other" });
     assert.equal(expenseBucket("fuel"), "fuel");
     assert.equal(expenseBucket("commission"), "other");
     assert.equal(expenseBucket("parking"), "other");
