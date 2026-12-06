@@ -43,6 +43,9 @@ import { findManagerRole } from "./managers";
 import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
+import { getOwnerVisibleCar } from "./owner-visible-cars";
+import { routeCarTransfers } from "./car-transfers";
+import { routeOwnerRepayments } from "./owner-repayments";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
@@ -252,7 +255,11 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
       return json({ car });
     }
     const owned = await getOwnedCar(db, id, auth.owner.id);
-    if (!owned) return notFound();
+    if (!owned) {
+      // A past owner keeps read-only access to their window (A1b); writes are refused, never 404-hidden.
+      if (await getOwnerVisibleCar(db, id, auth.owner.id)) return json({ error: "conflict", reason: "read_only" }, 409);
+      return notFound();
+    }
     const body = await readJson(request);
     if (!body.ok) return body.response;
     const parsed = parsePurchasePrice(body.value);
@@ -391,6 +398,13 @@ async function routeAdmin(
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);
   if (managers) return managers;
+
+  // Car history A2: reconcile / transfer-owner / transfer-manager / retire, and owner repayments.
+  const transfers = await routeCarTransfers(request, db, path, method, actorId);
+  if (transfers) return transfers;
+
+  const repayments = await routeOwnerRepayments(request, db, path, method, actorId);
+  if (repayments) return repayments;
 
   const w9 = await routeAdminW9(env, db, path, method);
   if (w9) return w9;

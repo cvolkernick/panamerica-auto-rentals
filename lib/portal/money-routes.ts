@@ -1,4 +1,5 @@
-import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
+import { getCarById, getOwnerById, listOwnedCars } from "./db";
+import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
 import { ownerExpenseView, ownerFleetStatementView, ownerReportView, ownerStatementView } from "./owner-redact";
@@ -248,25 +249,27 @@ export async function routeOwnerMoney(
   method: string,
   ownerId: number
 ): Promise<Response | null> {
+  // Reads only (A1b): current and past owners alike, each capped to their own window through the
+  // ownerViewDb() binding. A past owner, or the last owner of a retired car, reads read-only.
   const reportMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/report$/);
   if (reportMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(reportMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, ownerId);
+    const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return reportResponse(request, db, id, undefined, true);
   }
   if (path === "/api/portal/fleet/statement") {
     if (method !== "GET") return notFound();
-    return fleetResponse(request, db, await listOwnedCars(db, ownerId), ownerId, true);
+    return fleetResponse(request, db, await listOwnerVisibleCars(db, ownerId), ownerId, true);
   }
   const statementMatch = path.match(/^\/api\/portal\/cars\/([1-9]\d*)\/statement$/);
   if (statementMatch) {
     if (method !== "GET") return notFound();
     const id = parsePathId(statementMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, ownerId);
+    const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return statementResponse(request, db, car, true);
   }
@@ -275,7 +278,7 @@ export async function routeOwnerMoney(
     if (method !== "GET") return notFound();
     const id = parsePathId(expenseMatch[1]);
     if (id === null) return notFound();
-    const car = await getOwnedCar(db, id, ownerId);
+    const car = await getOwnerVisibleCar(db, id, ownerId);
     if (!car) return notFound();
     return expenseListResponse(request, db, id, true);
   }
@@ -548,7 +551,8 @@ export async function routeAdminMoney(
     if (result === "unresolved") return json({ error: "conflict", reason: "unresolved_rows" }, 409);
     if (result === "bad_row") return json({ error: "conflict", reason: "bad_row" }, 409);
     const payload = await importReviewPayload(db, importId);
-    return payload ? json(payload) : notFound();
+    // Lines left out because their period is closed or the car is retired (car history A2).
+    return payload ? json({ ...payload, skippedClosedPeriod: result.skippedClosedPeriod }) : notFound();
   }
 
   const discardMatch = path.match(/^\/api\/portal\/admin\/imports\/([1-9]\d*)\/discard$/);

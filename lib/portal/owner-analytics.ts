@@ -13,7 +13,7 @@
  * delivery amounts, clock times, or storage internals (docs/owner-analytics.md).
  */
 import { EXPENSE_CATEGORY_LABELS, isExpenseCategory, type ExpenseCategory } from "./expenses";
-import { summarizeFleet } from "./fleet-summary";
+import { summarizeFleet, type FleetRepaymentInput } from "./fleet-summary";
 import {
   buildStatements,
   nextMonth,
@@ -88,6 +88,8 @@ export type OwnerDataInput = {
   trips: OwnerTripInput[];
   expenses: OwnerExpenseInput[];
   payouts: OwnerPayoutInput[];
+  /** Owner repayments (0022): count in the pooled balance. Absent before the migration. */
+  repayments?: FleetRepaymentInput[];
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -255,6 +257,7 @@ export type OwnerContext = {
   months: string[];
   cars: CarContext[];
   payouts: OwnerPayoutInput[];
+  repayments?: FleetRepaymentInput[];
 };
 
 export function buildOwnerContext(input: OwnerDataInput, month: string, today: string): OwnerContext {
@@ -310,6 +313,7 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
     cars,
     // Defense in depth: a payout that is not on one of this owner's cars is ignored.
     payouts: input.payouts.filter((payout) => carIds.has(payout.carId)),
+    ...(input.repayments ? { repayments: input.repayments } : {}),
   };
 }
 
@@ -472,6 +476,7 @@ function payoutBlock(owner: OwnerContext, month: string, rows: CarMonth[]) {
       amountCents: payout.amountCents,
       note: null,
     })),
+    ...(owner.repayments ? { repayments: owner.repayments } : {}),
   });
   const paidCents = summary.payouts.thisMonthCents;
   const lastPaid = summary.payouts.thisMonth.map((payout) => payout.paidDate).sort().pop() ?? null;

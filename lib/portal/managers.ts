@@ -756,11 +756,13 @@ export async function reassign(
   db: PortalD1,
   close: { id: number; endDate: string },
   open: { carId: number; managerId: number; startDate: string },
-  actorId: number
+  actorId: number,
+  history: ReturnType<PortalD1["prepare"]>[] = []
 ): Promise<void> {
   await runAll(
     db,
     [
+      ...history,
       db
         .prepare(`UPDATE car_manager_assignments SET end_date = ? WHERE id = ? AND end_date IS NULL`)
         .bind(close.endDate, close.id),
@@ -796,11 +798,18 @@ export async function listAllAssignments(db: PortalD1): Promise<AssignmentRow[]>
   return result.results;
 }
 
-export async function closeAssignment(db: PortalD1, id: number, endDate: string): Promise<void> {
-  await db
-    .prepare(`UPDATE car_manager_assignments SET end_date = ? WHERE id = ? AND end_date IS NULL`)
-    .bind(endDate, id)
-    .run();
+export async function closeAssignment(
+  db: PortalD1,
+  id: number,
+  endDate: string,
+  history: ReturnType<PortalD1["prepare"]>[] = []
+): Promise<void> {
+  const close = db.prepare(`UPDATE car_manager_assignments SET end_date = ? WHERE id = ? AND end_date IS NULL`).bind(endDate, id);
+  if (history.length === 0) {
+    await close.run();
+    return;
+  }
+  await runAll(db, [close, ...history]);
 }
 
 export async function reopenAssignment(db: PortalD1, id: number): Promise<void> {
@@ -812,15 +821,20 @@ export async function insertAssignment(
   carId: number,
   managerId: number,
   startDate: string,
-  actorId: number
+  actorId: number,
+  history: ReturnType<PortalD1["prepare"]>[] = []
 ): Promise<number> {
-  const result = await db
+  const insert = db
     .prepare(
       `INSERT INTO car_manager_assignments (car_id, manager_id, start_date, created_by) VALUES (?, ?, ?, ?)`
     )
-    .bind(carId, managerId, startDate, actorId)
-    .run();
-  return Number(result.meta.last_row_id);
+    .bind(carId, managerId, startDate, actorId);
+  if (history.length === 0) {
+    const result = await insert.run();
+    return Number(result.meta.last_row_id);
+  }
+  const results = await runAll(db, [insert, ...history]);
+  return Number((results[0] as { meta?: { last_row_id?: unknown } } | null)?.meta?.last_row_id ?? 0);
 }
 
 /** Undo a reassignment: drop the newest row and reopen the one it replaced, together. */

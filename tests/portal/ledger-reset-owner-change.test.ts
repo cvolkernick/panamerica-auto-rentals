@@ -121,10 +121,18 @@ describe("owner-scoped ledger reset on owner change (migration 0021 owner_since)
     assert.ok(!aNow.text.includes("AFTER-CHANGE-1"), "the trip on the change date belongs to the new owner");
     const aOverview = await call(a, "GET", "/api/portal/fleet/overview?month=2026-11");
     assert.ok((aOverview.data as { vehicles: { carId: number }[] }).vehicles.some((v) => v.carId === car));
-    // Classic per-car owner routes still answer 404 to a past owner until they move onto the windows (A1b).
+    // Classic per-car owner routes (A1b): the past owner reads their own window, capped at the change date.
     for (const path of [`/api/portal/cars/${car}/report?month=2026-11`, `/api/portal/cars/${car}/expenses`, `/api/portal/cars/${car}/statement?month=2026-11`, `/api/portal/cars/${car}`]) {
-      assert.equal((await call(a, "GET", path)).status, 404, path);
+      assert.equal((await call(a, "GET", path)).status, 200, path);
     }
+    const aAfter = await call(a, "GET", `/api/portal/cars/${car}/report?month=2026-11`);
+    assert.ok(aAfter.text.includes("A-TRIP-2"));
+    type AllTime = { allTime: { incomeCents: number } };
+    assert.equal(
+      (aAfter.data as AllTime).allTime.incomeCents,
+      (aBefore.data as AllTime).allTime.incomeCents - 12345,
+      "the trip on the change date left the past owner's all-time"
+    );
 
     // Stored rows are untouched.
     const trips = await fx.db.prepare(`SELECT COUNT(*) AS n FROM trips WHERE car_id = ?`).bind(car).first<{ n: number }>();

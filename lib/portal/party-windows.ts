@@ -7,14 +7,15 @@
  *   - writes need an open window on an active car (readOnly false): writableWindow().
  *
  * Owners: ownerCarWindows(db, ownerId) in owner-car-windows.ts is the single owner-scoping function (owner
- * portal v1); since migration 0022 it reads these windows from car_assignment_history. Managers:
- * managerCarWindows(db, managerId) below has the same shape. Both come from historyPartyWindows (car-history.ts).
- * Before 0022 each falls back to today's rules (owners: current cars from the owner start; managers: their
- * car_manager_assignments windows).
+ * portal v1); since migration 0022 it reads these windows from car_assignment_history (before 0022: current
+ * cars from the owner start). Managers: managerCarWindows(db, managerId) below has the same shape and reads the
+ * manager's dated car_manager_assignments rows, the table the assign/reassign routes write and manager accrual
+ * pays from; car_assignment_history.manager_id mirrors it as the audit record. Manager windows keep their raw
+ * start (the manager view clamps money to the car's ledger start itself, as before), and are read-only once
+ * ended or once the car is retired (0022 cars.status).
  */
 import type { PortalD1 } from "./d1";
-import { historyPartyWindows, type HistoryWindow } from "./car-history";
-import { isMissingLedgerStartColumn, ledgerStartDate } from "./ledger-start";
+import type { HistoryWindow } from "./car-history";
 import { ownerCarWindows } from "./owner-car-windows";
 
 export type PartyType = "owner" | "manager";
@@ -24,7 +25,32 @@ export type PartyCarWindow = HistoryWindow;
 
 /** Every car window of one manager (managers.id), ordered by car id then start. */
 export async function managerCarWindows(db: PortalD1, managerId: number): Promise<PartyCarWindow[]> {
-  return (await historyPartyWindows(db, "manager", managerId)) ?? legacyManagerWindows(db, managerId);
+  type Row = { car_id: number; start_date: string; end_date: string | null; status: string | null };
+  const select = (status: string) =>
+    db
+      .prepare(
+        `SELECT a.car_id, a.start_date, a.end_date, ${status} AS status
+         FROM car_manager_assignments a JOIN cars c ON c.id = a.car_id
+         WHERE a.manager_id = ? ORDER BY a.car_id, a.start_date, a.id`
+      )
+      .bind(managerId)
+      .all<Row>();
+  let rows: Row[];
+  try {
+    rows = (await select("c.status")).results;
+  } catch (error) {
+    // Before migration 0022 there is no cars.status: no car is retired.
+    if (!/no such column:\s*c?\.?status/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    rows = (await select("NULL")).results;
+  }
+  return rows
+    .map((r) => ({
+      carId: Number(r.car_id),
+      start: r.start_date,
+      end: r.end_date,
+      readOnly: r.end_date !== null || r.status === "retired",
+    }))
+    .filter((w) => w.end === null || w.end > w.start);
 }
 
 /** Every car window of one owner or manager. */
@@ -50,40 +76,4 @@ export function writableWindow(windows: readonly PartyCarWindow[]): PartyCarWind
 /** True when the date (YYYY-MM-DD) falls inside one of the windows. */
 export function dateInWindows(windows: readonly PartyCarWindow[], date: string): boolean {
   return windows.some((w) => date >= w.start && (w.end === null || date < w.end));
-}
-
-async function legacyManagerWindows(db: PortalD1, managerId: number): Promise<PartyCarWindow[]> {
-  type Row = { car_id: number; start_date: string; end_date: string | null; ledger_start_date: string | null };
-  let rows: Row[];
-  try {
-    rows = (
-      await db
-        .prepare(
-          `SELECT a.car_id, a.start_date, a.end_date, c.ledger_start_date
-           FROM car_manager_assignments a JOIN cars c ON c.id = a.car_id
-           WHERE a.manager_id = ? ORDER BY a.car_id, a.start_date, a.id`
-        )
-        .bind(managerId)
-        .all<Row>()
-    ).results;
-  } catch (error) {
-    if (!isMissingLedgerStartColumn(error)) throw error;
-    rows = (
-      await db
-        .prepare(`SELECT car_id, start_date, end_date, NULL AS ledger_start_date FROM car_manager_assignments WHERE manager_id = ? ORDER BY car_id, start_date, id`)
-        .bind(managerId)
-        .all<Row>()
-    ).results;
-  }
-  return rows
-    .map((r) => {
-      const ledgerStart = ledgerStartDate(r.ledger_start_date);
-      return {
-        carId: Number(r.car_id),
-        start: r.start_date > ledgerStart ? r.start_date : ledgerStart,
-        end: r.end_date,
-        readOnly: r.end_date !== null,
-      };
-    })
-    .filter((w) => w.end === null || w.end > w.start);
 }

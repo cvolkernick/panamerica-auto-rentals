@@ -7,7 +7,8 @@
  * The column is read defensively so a database without migration 0013 still lists cars.
  */
 import { ownerCarWindow } from "./owner-car-windows";
-import { carJson, getOwnedCar, listOwnedCars, type CarRow } from "./db";
+import { carJson, getOwnedCar, type CarRow } from "./db";
+import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
 import type { PortalD1 } from "./d1";
 import { currentMonthEastern } from "./ledger";
 import { buildCarRoi } from "./roi";
@@ -65,6 +66,7 @@ async function toOwnerCar(
   car: CarRow,
   purchasePriceCents: number | null
 ): Promise<OwnerCarJson> {
+  // Utilization and ROI read through ownerViewDb(), so a past owner's figures stop at their window end.
   const utilization = (await carUtilizationFor(db, Number(car.id), currentMonthEastern())).lifetime;
   const base = { ...carJson(car), utilization };
   if (purchasePriceCents === null) {
@@ -79,7 +81,10 @@ async function toOwnerCar(
 }
 
 export async function listOwnerCars(db: PortalD1, ownerId: number): Promise<OwnerCarJson[]> {
-  const [cars, prices] = await Promise.all([listOwnedCars(db, ownerId), purchasePriceMap(db, ownerId)]);
+  // Every car with a window (current or past). The purchase price is the holder's own figure: a past owner
+  // of a car someone else now holds never sees it (purchasePriceMap reads only cars still under this owner,
+  // which includes a retired car's last owner).
+  const [cars, prices] = await Promise.all([listOwnerVisibleCars(db, ownerId), purchasePriceMap(db, ownerId)]);
   return Promise.all(
     cars.map((car) => toOwnerCar(db, car, prices?.get(Number(car.id)) ?? null))
   );
@@ -90,7 +95,7 @@ export async function ownerCarById(
   carId: number,
   ownerId: number
 ): Promise<OwnerCarJson | null> {
-  const car = await getOwnedCar(db, carId, ownerId);
+  const car = await getOwnerVisibleCar(db, carId, ownerId);
   if (!car) return null;
   return toOwnerCar(db, car, await readPurchasePrice(db, carId, ownerId));
 }

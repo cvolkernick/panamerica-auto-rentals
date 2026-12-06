@@ -11,7 +11,8 @@ import {
 } from "./statement";
 import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
-import { carLedgerStart, DEFAULT_LEDGER_START_DATE } from "./ledger-start";
+import { carLedgerStart, DEFAULT_LEDGER_START_DATE, carViewEnd } from "./ledger-start";
+import { listOwnerRepayments, repaymentInputs, repaymentLines } from "./owner-repayments";
 import { isMissingPayoutOwnerColumn } from "./car-history";
 import { lifetimeStatementNetCents } from "./roi";
 import {
@@ -143,26 +144,28 @@ export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: numb
 async function statementInputs(db: PortalD1, carId: number) {
   const ledgerStart = await carLedgerStart(db, carId);
   const startMonth = ledgerStart.slice(0, 7);
+  // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
+  const viewEnd = (await carViewEnd(db, carId)) ?? "9999-12-31";
   const [trips, expenses, allPayouts] = await Promise.all([
     db
       .prepare(
         `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
                 payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
-         FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
+         FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
          ORDER BY COALESCE(end_date, start_date), id`
       )
-      .bind(carId, ledgerStart)
+      .bind(carId, ledgerStart, viewEnd)
       .all<StatementTripRow>(),
     db
       .prepare(
         `SELECT id, entry_date, category, amount_cents, note
-         FROM expenses WHERE car_id = ? AND entry_date >= ? ORDER BY entry_date, id`
+         FROM expenses WHERE car_id = ? AND entry_date >= ? AND entry_date < ? ORDER BY entry_date, id`
       )
-      .bind(carId, ledgerStart)
+      .bind(carId, ledgerStart, viewEnd)
       .all<StatementExpenseRow>(),
     listPayouts(db, carId),
   ]);
-  const payouts = allPayouts.filter((row) => row.period_month >= startMonth);
+  const payouts = allPayouts.filter((row) => row.period_month >= startMonth && `${row.period_month}-01` < viewEnd);
   const tripInputs: StatementTripInput[] = trips.results.map((row) => ({
     id: Number(row.id),
     platform: row.platform,
@@ -221,6 +224,9 @@ export async function carUtilizationFor(
   today: string = todayEastern()
 ) {
   const ledgerStart = await carLedgerStart(db, carId);
+  // Owner view: a past owner's utilization stops on the last day of their window.
+  const viewEnd = await carViewEnd(db, carId);
+  if (viewEnd !== null && viewEnd <= today) today = previousDay(viewEnd);
   return carUtilization(await utilizationTrips(db, carId, ledgerStart, today), { ledgerStart, month, today });
 }
 
@@ -367,6 +373,29 @@ export async function lifetimeStatementCarNet(
   };
 }
 
+/**
+ * Closing totals for one car through a month (car history A2 closing snapshots). Read through ownerViewDb()
+ * so the totals cover only that owner's window. Payouts are pooled per owner and are not in these totals.
+ */
+export async function carStatementTotals(db: PortalD1, car: CarRow, throughMonth: string, currentMonth: string) {
+  const { ledgerStart, statements } = await carMonths(db, car, throughMonth, currentMonth);
+  const months = statements
+    .filter((row) => row.month <= throughMonth)
+    .map((row) => ({
+      month: row.month,
+      incomeCents: row.incomeCents,
+      expenseCents: row.expenseCents,
+      managementFeeCents: row.managementFeeCents,
+      closingBalanceCents: row.closingBalanceCents,
+    }));
+  const sum = (key: "incomeCents" | "expenseCents" | "managementFeeCents") =>
+    months.reduce((total, row) => total + row[key], 0);
+  const incomeCents = sum("incomeCents");
+  const expenseCents = sum("expenseCents");
+  const feeCents = sum("managementFeeCents");
+  return { ledgerStart, months, incomeCents, expenseCents, feeCents, netCents: incomeCents - expenseCents - feeCents };
+}
+
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
   const { ledgerStart, statements, statement } = await carMonths(db, car, month, currentMonth);
@@ -501,10 +530,13 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
     ),
     listOwnerPayouts(db, cars, ownerId),
   ]);
+  // Owner repayments (0022) count in the pooled balance; null before the migration (no change).
+  const repaymentRows = ownerId === undefined ? null : await listOwnerRepayments(db, ownerId);
   const summary = summarizeFleet({
     month,
     cars: perCar,
     payouts: payouts.map(ownerPayoutJson),
+    ...(repaymentRows ? { repayments: repaymentInputs(repaymentRows) } : {}),
   });
   return {
     currentMonth,
@@ -518,5 +550,13 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
       ...summary.payouts,
       all: payouts.map(ownerPayoutJson),
     },
+    ...(repaymentRows && summary.repayments
+      ? { repayments: { ...summary.repayments, all: repaymentLines(repaymentRows) } }
+      : {}),
   };
+}
+
+function previousDay(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
 }

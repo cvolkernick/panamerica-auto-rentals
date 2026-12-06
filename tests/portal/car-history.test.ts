@@ -368,19 +368,11 @@ describe("payouts belong to the owner they were paid to (payouts.owner_id)", () 
     assert.equal((await call(admin, "DELETE", `/api/portal/admin/owners/${fx.ids.a}/payouts/${id}`)).status, 200);
   });
 
-  test("past owner: read-only window on the owner portal v1 pages; classic per-car routes still 404 until A1b", async () => {
+  test("past owner: read-only window on the owner portal v1 pages (classic routes: see classic-owner-windows tests)", async () => {
     const fx = await seed();
     const car = fx.ids.carA1;
     assert.equal((await call(as(fx, ADMIN), "PATCH", `/api/portal/admin/cars/${car}`, { ownerId: fx.ids.c })).status, 200);
     const a = as(fx, OWNER_A);
-    for (const path of [
-      `/api/portal/cars/${car}`,
-      `/api/portal/cars/${car}/report?month=2026-11`,
-      `/api/portal/cars/${car}/statement?month=2026-11`,
-      `/api/portal/cars/${car}/expenses?month=2026-11`,
-    ]) {
-      assert.equal((await call(a, "GET", path)).status, 404, path);
-    }
     const detail = await call(a, "GET", `/api/portal/cars/${car}/detail?month=2026-11`);
     assert.equal(detail.status, 200);
     assert.ok(detail.text.includes("A-TRIP-2"));
@@ -388,12 +380,14 @@ describe("payouts belong to the owner they were paid to (payouts.owner_id)", () 
     const file = await call(a, "GET", `/api/portal/files/${fx.ids.fileA}`);
     assert.notEqual(file.status, 404);
     assert.equal((await call(as(fx, OWNER_C), "GET", `/api/portal/files/${fx.ids.fileA}`)).status, 404);
-    // A past owner cannot write: the purchase price PATCH is refused.
-    assert.equal((await call(a, "PATCH", `/api/portal/cars/${car}`, { purchasePriceCents: 100 })).status, 404);
+    // A past owner cannot write: the purchase price PATCH is refused (409 read_only, A1b).
+    const write = await call(a, "PATCH", `/api/portal/cars/${car}`, { purchasePriceCents: 100 });
+    assert.equal(write.status, 409);
+    assert.equal((write.data as { reason: string }).reason, "read_only");
   });
 });
 
-describe("partyCarWindows (the central access helper; routes switch to it in A1b)", () => {
+describe("partyCarWindows (the central access helper)", () => {
   test("past owner: read-only, only their window; new owner: from their start; manager windows", async () => {
     const fx = await seed();
     const mgr = await managerRowId(fx.db, fx.ids.mgrOnly);
@@ -410,8 +404,11 @@ describe("partyCarWindows (the central access helper; routes switch to it in A1b
     assert.equal(dateInWindows(c, "2026-12-01"), true);
     assert.equal(writableWindow(a.filter((w) => w.carId === fx.ids.carA1)), null);
     assert.ok(writableWindow(c));
-    // The manager row carried over to C's segment (manager_id NULL on the seeded initial rows here).
-    assert.deepEqual(await partyCarWindows(fx.db, "manager", mgr), []);
+    // Manager windows come from the manager's dated assignments (the owner change does not touch them).
+    assert.deepEqual(await partyCarWindows(fx.db, "manager", mgr), [
+      { carId: fx.ids.carA1, start: "2026-11-01", end: null, readOnly: false },
+      { carId: fx.ids.carB1, start: "2026-11-01", end: null, readOnly: false },
+    ]);
   });
 
   test("merge rules: consecutive same-party segments join, zero-length drops, retired is read-only", () => {
@@ -432,7 +429,7 @@ describe("partyCarWindows (the central access helper; routes switch to it in A1b
     );
   });
 
-  test("manager history: a past manager keeps a read-only window bounded by the history dates", async () => {
+  test("manager windows: a past manager keeps a read-only window bounded by their assignment dates", async () => {
     const db = createMemoryD1({ through: "0021" });
     const owner = await addOwner(db, "Owner", "o@example.test");
     const m1 = await addManager(db, "M1", null, 1);
@@ -441,13 +438,19 @@ describe("partyCarWindows (the central access helper; routes switch to it in A1b
     await db.prepare(`INSERT INTO car_manager_assignments (car_id, manager_id, start_date, end_date, created_by) VALUES (?, ?, '2026-11-01', NULL, 1)`).bind(car, m1).run();
     db.exec(loadMigrationSql("0022_car_history.sql"));
     db.exec(loadMigrationSql("0023_car_history_backfill.sql"));
-    // A manager transfer at 2027-01-01 (A2 writes this; here by hand with the allowed close-columns update).
+    // A manager transfer at 2027-01-01 (A2 writes this in one batch; here by hand): assignment + history.
+    await db.prepare(`UPDATE car_manager_assignments SET end_date = '2027-01-01' WHERE car_id = ? AND end_date IS NULL`).bind(car).run();
+    await db.prepare(`INSERT INTO car_manager_assignments (car_id, manager_id, start_date, created_by) VALUES (?, ?, '2027-01-01', 1)`).bind(car, m2).run();
     await db.prepare(`UPDATE car_assignment_history SET end_date = '2027-01-01', end_kind = 'manager_transfer', closed_by = 1 WHERE car_id = ? AND end_date IS NULL`).bind(car).run();
     await db.prepare(`INSERT INTO car_assignment_history (car_id, owner_id, manager_id, start_date, start_kind, created_by) VALUES (?, ?, ?, '2027-01-01', 'manager_transfer', 1)`).bind(car, owner, m2).run();
     assert.deepEqual(await partyCarWindows(db, "manager", m1), [{ carId: car, start: "2026-11-01", end: "2027-01-01", readOnly: true }]);
     assert.deepEqual(await partyCarWindows(db, "manager", m2), [{ carId: car, start: "2027-01-01", end: null, readOnly: false }]);
     // The owner's two segments (manager changed) merge into one open window.
     assert.deepEqual(await partyCarWindows(db, "owner", owner), [{ carId: car, start: "2026-11-01", end: null, readOnly: false }]);
+    // Retiring the car makes even an open manager window read-only.
+    await db.prepare(`UPDATE car_assignment_history SET end_date = '2027-02-01', end_kind = 'retire', closed_by = 1 WHERE car_id = ? AND end_date IS NULL`).bind(car).run();
+    await db.prepare(`UPDATE cars SET status = 'retired', retired_at = '2027-02-01' WHERE id = ?`).bind(car).run();
+    assert.deepEqual(await partyCarWindows(db, "manager", m2), [{ carId: car, start: "2027-01-01", end: null, readOnly: true }]);
   });
 
   test("retired car: the last owner keeps a read-only window", async () => {
