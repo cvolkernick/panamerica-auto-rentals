@@ -30,6 +30,7 @@ import {
   type ManagerRow,
   type RateRow,
 } from "./managers";
+import { managerCarWindows } from "./party-windows";
 import { feeForTrip, nextMonth } from "./statement";
 import { parseLedgerMonth } from "./validate";
 
@@ -125,13 +126,17 @@ async function myAssignments(db: PortalD1, managerId: number): Promise<Assignmen
   return result.results;
 }
 
-function windowsByCar(assignments: AssignmentRow[]): Map<number, Window[]> {
+/**
+ * Car read scope (A1b): this manager's windows from managerCarWindows() (car_assignment_history, or
+ * car_manager_assignments before 0022), current and past, keyed by car. Every manager route is GET, so a
+ * past window is read-only by construction.
+ */
+async function myCarWindows(db: PortalD1, managerId: number): Promise<Map<number, Window[]>> {
   const map = new Map<number, Window[]>();
-  for (const row of assignments) {
-    const carId = Number(row.car_id);
-    const list = map.get(carId) ?? [];
-    list.push({ startDate: row.start_date, endDate: row.end_date });
-    map.set(carId, list);
+  for (const window of await managerCarWindows(db, managerId)) {
+    const list = map.get(window.carId) ?? [];
+    list.push({ startDate: window.start, endDate: window.end });
+    map.set(window.carId, list);
   }
   return map;
 }
@@ -355,7 +360,7 @@ export async function routeManager(
   }
 
   if (path === `${MANAGER_API_PREFIX}/cars`) {
-    const byCar = windowsByCar(await myAssignments(db, managerId));
+    const byCar = await myCarWindows(db, managerId);
     const cars = [];
     for (const [carId, windows] of byCar) {
       const row = await managerCar(db, carId);
@@ -369,7 +374,7 @@ export async function routeManager(
   if (!carMatch) return notFound();
   const carId = parsePathId(carMatch[1]);
   if (carId === null) return notFound();
-  const windows = windowsByCar(await myAssignments(db, managerId)).get(carId);
+  const windows = (await myCarWindows(db, managerId)).get(carId);
   // Never assigned to this manager (including another manager's car): same 404 as a missing car.
   if (!windows || windows.length === 0) return notFound();
   const car = await managerCar(db, carId);
