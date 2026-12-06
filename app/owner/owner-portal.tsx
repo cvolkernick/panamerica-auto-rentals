@@ -4,12 +4,12 @@ import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
+import { OwnerAppShell } from "@/components/portal/owner-app-shell";
 import {
   PortalForbidden,
   PortalLogin,
   PortalLogout,
   PortalNotice,
-  PortalShell,
 } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { W9Section } from "@/components/portal/w9-section";
@@ -75,6 +75,7 @@ function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCar
   );
 }
 
+/** Classic owner tools, now at /owner/account/ so /owner/ can be the dashboard. */
 export function OwnerPortal() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -124,44 +125,31 @@ export function OwnerPortal() {
   if (gate.kind === "forbidden") return <PortalForbidden email={gate.email} />;
   if (gate.kind === "loading") {
     return (
-      <PortalShell eyebrow="Owner" title="Your cars">
+      <OwnerAppShell active="account" title="Account" ownerName="Owner">
         <PortalNotice>Loading your cars.</PortalNotice>
-      </PortalShell>
+      </OwnerAppShell>
     );
   }
   if (gate.kind === "error") {
     return (
-      <PortalShell eyebrow="Owner" title="Your cars">
+      <OwnerAppShell active="account" title="Account" ownerName="Owner">
         <PortalNotice>Could not load your cars. Refresh and try again.</PortalNotice>
-      </PortalShell>
+      </OwnerAppShell>
     );
   }
 
   return (
-    <PortalShell
-      eyebrow="Owner"
-      title="Your cars"
-      lede={
-        <>
-          Signed in as {gate.session.email}. This list is only for your cars.
-        </>
-      }
-      switcher={<PortalRoleSwitcher roles={sessionRoleFlags(gate.session)} current="owner" />}
-      actions={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
+    <OwnerAppShell
+      active="account"
+      title="Account"
+      ownerName={gate.session.owner.name || gate.session.email}
+      crumbs={[]}
+      toolbar={<PortalRoleSwitcher roles={sessionRoleFlags(gate.session)} current="owner" />}
+      footer={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
     >
-      <a
-        data-owner-dashboard-link
-        href="/owner/overview/"
-        className="mt-8 flex flex-wrap items-center justify-between gap-4 rounded-xl bg-navy-mid p-5 ring-1 ring-gold/50 hover:ring-gold"
-      >
-        <span>
-          <span className="block font-heading text-xs tracking-[0.24em] text-gold uppercase">Owner dashboard</span>
-          <span className="mt-1 block text-base text-white">
-            Overview, earnings, expenses, utilization and each vehicle, month by month.
-          </span>
-        </span>
-        <span className="font-heading text-sm tracking-[0.16em] text-gold uppercase">Open dashboard →</span>
-      </a>
+      <p className="mt-6 text-sm text-white/70">
+        Signed in as {gate.session.email}. W-9, purchase price, VIN, lifetime utilization and monthly statement history.
+      </p>
       {gate.cars.length === 0 ? (
         <p className="mt-10 text-base leading-relaxed text-white/70">No cars yet.</p>
       ) : (
@@ -219,6 +207,8 @@ export function OwnerPortal() {
         </>
       )}
       <W9Section />
-    </PortalShell>
+    </OwnerAppShell>
   );
 }
+
+export const OwnerAccount = OwnerPortal;

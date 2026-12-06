@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } fr
 
 import { portalRequest } from "@/components/portal/api";
 import { OwnerAppShell, OwnerMonthPicker, type OwnerSection } from "@/components/portal/owner-app-shell";
+import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { PortalForbidden, PortalLogin, PortalLogout, PortalNotice } from "@/components/portal/ui";
+import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { carFromQuery, monthFromQuery } from "@/lib/portal/owner-app-paths";
 import type { SessionJson } from "@/lib/portal/types";
 
@@ -106,7 +108,12 @@ export function OwnerPortalPage<T extends MonthModel>({
   const ownerName = session ? session.owner.name || session.email : "Owner";
   const data = gate.kind === "ready" ? gate.data : null;
   const month = data?.month ?? query?.month ?? null;
-  const logout = session ? <PortalLogout onDone={() => setReloadToken((value) => value + 1)} /> : undefined;
+  const logout = session ? (
+    <div className="flex flex-col gap-3">
+      <PortalRoleSwitcher roles={sessionRoleFlags(session)} current="owner" />
+      <PortalLogout onDone={() => setReloadToken((value) => value + 1)} />
+    </div>
+  ) : undefined;
 
   return (
     <OwnerAppShell

@@ -169,7 +169,7 @@ describe("owner overview: rendered view", () => {
     );
     assert.match(shell, /aria-current="page"[^>]*>(?:<svg[\s\S]*?<\/svg>)?Overview</);
     assert.equal(shell.match(/aria-disabled="true"/g), null, "every sidebar page is built, so nothing is disabled");
-    for (const path of ["/owner/overview/", "/owner/utilization/", "/owner/expenses/", "/owner/earnings/", "/owner/vehicle/"]) {
+    for (const path of ["/owner/", "/owner/utilization/", "/owner/expenses/", "/owner/earnings/", "/owner/vehicle/", "/owner/account/"]) {
       assert.ok(shell.includes(`href="${path}"`), `sidebar links ${path}`);
     }
     const picker = renderToStaticMarkup(

@@ -1,14 +1,15 @@
 import type { Metadata } from "next";
 
-import { OwnerPortal } from "./owner-portal";
+import { OwnerOverview } from "./overview/owner-overview";
 
+/** Go-live owner home: the Overview in the full-screen sidebar shell (Chris decision 1). */
 export const metadata: Metadata = {
-  title: "Your cars",
+  title: "Owner overview",
   robots: "noindex",
 };
 
 export const dynamic = "force-static";
 
 export default function OwnerPage() {
-  return <OwnerPortal />;
+  return <OwnerOverview />;
 }
