@@ -1,6 +1,7 @@
 import { getCarById, getOwnedCar, getOwnerById, listOwnedCars } from "./db";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
+import { ownerExpenseView, ownerReportView } from "./owner-redact";
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds } from "./ledger";
@@ -254,7 +255,7 @@ export async function routeOwnerMoney(
     if (id === null) return notFound();
     const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
-    return reportResponse(request, db, id);
+    return reportResponse(request, db, id, undefined, true);
   }
   if (path === "/api/portal/fleet/statement") {
     if (method !== "GET") return notFound();
@@ -276,7 +277,7 @@ export async function routeOwnerMoney(
     if (id === null) return notFound();
     const car = await getOwnedCar(db, id, ownerId);
     if (!car) return notFound();
-    return expenseListResponse(request, db, id);
+    return expenseListResponse(request, db, id, true);
   }
   return null;
 }
@@ -285,13 +286,15 @@ async function reportResponse(
   request: Request,
   db: PortalD1,
   carId: number,
-  receiptsEnabled?: boolean
+  receiptsEnabled?: boolean,
+  forOwner = false
 ): Promise<Response> {
   const monthRaw = new URL(request.url).searchParams.get("month");
   const month = parseLedgerMonth(monthRaw);
   if (!month.ok) return validationError(month.fields);
   const selected = month.value ?? currentMonthEastern();
   const report = await carMoneyReport(db, carId, selected, monthBounds(selected));
+  if (forOwner) return json(ownerReportView(report));
   // Admin only: tells the expense form whether file upload is switched on (bucket bound and 0018 applied).
   return json(receiptsEnabled === undefined ? report : { ...report, receiptsEnabled });
 }
@@ -373,12 +376,18 @@ async function ownerPayoutRoutes(
   return json({ payout: ownerPayoutJson(row) }, 201);
 }
 
-async function expenseListResponse(request: Request, db: PortalD1, carId: number): Promise<Response> {
+async function expenseListResponse(
+  request: Request,
+  db: PortalD1,
+  carId: number,
+  forOwner = false
+): Promise<Response> {
   const monthRaw = new URL(request.url).searchParams.get("month");
   const month = parseLedgerMonth(monthRaw);
   if (!month.ok) return validationError(month.fields);
   const rows = await listExpenses(db, carId, month.value ? monthBounds(month.value) : undefined);
-  return json({ expenses: rows.map(expenseWithReceiptJson), month: month.value });
+  const expenses = rows.map(expenseWithReceiptJson);
+  return json({ expenses: forOwner ? expenses.map(ownerExpenseView) : expenses, month: month.value });
 }
 
 type ExpenseUpload = { body: unknown; file: ReceiptUpload | null };
