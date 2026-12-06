@@ -136,6 +136,12 @@ async function login(
   });
 }
 
+/** Process CPU time since `start`, in ms. Excludes time the process was off-CPU. */
+function cpuElapsedMs(start: NodeJS.CpuUsage): number {
+  const used = process.cpuUsage(start);
+  return (used.user + used.system) / 1000;
+}
+
 describe("password login", { concurrency: 1 }, () => {
   test("login sets a revocable 7-day session and logout deletes it", async () => {
     const portal = env();
@@ -606,17 +612,37 @@ describe("password login", { concurrency: 1 }, () => {
       1,
       "$argon2id$v=19$m=19456,t=2,p=1$c2FsdHNhbHRzYWx0c2FsdA$aGFzaGhhc2hoYXNoaGFzaA"
     );
-    const started = performance.now();
+    // Do not use a tight wall-clock cap: under load, performance.now() includes
+    // scheduler delay and this cheap path (prefix check + HMAC, not Argon2) was
+    // observed at 11–60ms against a 10ms budget. Compare process CPU time to a
+    // real Argon2id derive in the same process, after one untimed login so a
+    // cold isolated run does not charge JIT to the measurement.
+    const warm = await login(portal, PANAMERICA, derivedPanamerica);
+    assert.equal(warm.status, 401);
+    const argonStarted = process.cpuUsage();
+    await derivePortalKey(PANAMERICA, password);
+    const argonMs = cpuElapsedMs(argonStarted);
+    assert.ok(
+      argonMs > SERVER_AUTH_BUDGET_MS,
+      `Argon2id used only ${argonMs}ms of CPU; too fast to compare against the cheap path`
+    );
+    const started = process.cpuUsage();
     const result = await login(portal, PANAMERICA, derivedPanamerica);
-    const elapsed = performance.now() - started;
+    const elapsed = cpuElapsedMs(started);
     assert.equal(result.status, 401);
     assert.deepEqual(result.data, { error: "invalid_credentials" });
-    assert.ok(elapsed < SERVER_AUTH_BUDGET_MS, `server auth took ${elapsed}ms`);
+    assert.ok(
+      elapsed * 2 < argonMs,
+      `server auth used ${elapsed}ms of CPU; Argon2id used ${argonMs}ms`
+    );
 
-    const macStarted = performance.now();
+    const macStarted = process.cpuUsage();
     await macDerived(pepper, new Uint8Array(32));
-    const macElapsed = performance.now() - macStarted;
-    assert.ok(macElapsed < SERVER_AUTH_BUDGET_MS, `hmac took ${macElapsed}ms`);
+    const macElapsed = cpuElapsedMs(macStarted);
+    assert.ok(
+      macElapsed * 2 < argonMs,
+      `hmac used ${macElapsed}ms of CPU; Argon2id used ${argonMs}ms`
+    );
 
     const roots = ["functions/_middleware.ts", "functions/api/portal/[[path]].ts"];
     const seen = new Set<string>();
