@@ -20,6 +20,7 @@ import {
   buildUtilization,
   buildVehicleDetail,
 } from "./owner-analytics";
+import { overviewJson } from "./owner-analytics-json";
 import { loadOwnerData, OwnerScopeViolation } from "./owner-analytics-store";
 import { parseLedgerMonth } from "./validate";
 
@@ -68,7 +69,7 @@ export async function routeOwnerAnalytics(
     }
     switch (fleet?.[1]) {
       case "overview":
-        return json(buildOverview(owner));
+        return json(overviewJson(buildOverview(owner)));
       case "earnings":
         return json(buildEarnings(owner));
       case "expenses":

@@ -551,6 +551,8 @@ export function buildOverview(owner: OwnerContext) {
           month: previous.month,
           revenueDelta: delta(totals.revenueCents, previous.totals.revenueCents),
           expensesDelta: delta(totals.expensesInclFeeCents, previous.totals.expensesInclFeeCents),
+          loggedExpenseDelta: delta(totals.loggedExpenseCents, previous.totals.loggedExpenseCents),
+          feeDelta: delta(totals.feeCents, previous.totals.feeCents),
           ownerNetDelta: delta(totals.netCents, previous.totals.netCents),
           utilizationPointsDelta: utilDelta(totals.utilization, previous.totals.utilization),
           tripsDelta: totals.trips - previous.totals.trips,
