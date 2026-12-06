@@ -1,8 +1,9 @@
 /**
  * Owner-scoped batch loaders for the analytics read model (slice 1).
  *
- * Every statement joins `cars` and filters `c.owner_id = ?` with the session owner id as the only
- * identity bound. No car id from the client, and no id list built from client input, reaches SQL.
+ * Which cars and from what date come ONLY from ownerCarWindows(db, ownerId) (owner-car-windows.ts),
+ * keyed by the session owner id. Statements bind the window car ids (server-side, never from the
+ * client) and the earliest window start; each row is then kept only inside its car's window.
  * One query per table regardless of how many cars the owner has. After loading, assertOwned makes
  * the whole request fail closed if any row is not on one of the owner's cars.
  *
@@ -11,7 +12,7 @@
  */
 import type { PortalD1 } from "./d1";
 import { isMissingSchema } from "./receipts";
-import { DEFAULT_LEDGER_START_DATE, isMissingLedgerStartColumn, isMissingOwnerSinceColumn, ownerStartDate } from "./ledger-start";
+import { inWindow, monthInWindow, ownerCarWindows, type OwnerCarWindow } from "./owner-car-windows";
 import type {
   OwnerCarInput,
   OwnerDataInput,
@@ -27,8 +28,6 @@ type CarRowOut = {
   model: string;
   color: string;
   license_plate: string;
-  ledger_start_date?: string | null;
-  owner_since?: string | null;
 };
 
 type TripRowOut = {
@@ -66,30 +65,6 @@ type PayoutRowOut = {
   amount_cents: number;
 };
 
-// Owner start = the later of the car's ledger start and owner_since (migration 0021); see ledger-start.ts.
-// Fallbacks keep the routes working before 0021 (ledger start only) and before 0011 (the default).
-const START_VARIANTS = [
-  `MAX(COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}'), COALESCE(c.owner_since, ''))`,
-  `COALESCE(c.ledger_start_date, '${DEFAULT_LEDGER_START_DATE}')`,
-  `'${DEFAULT_LEDGER_START_DATE}'`,
-];
-
-function isMissingStartColumn(error: unknown): boolean {
-  return isMissingOwnerSinceColumn(error) || isMissingLedgerStartColumn(error);
-}
-
-/** Runs the query with the owner start, falling back one step per missing column. */
-async function withLedgerStart<T>(run: (start: string) => Promise<T>): Promise<T> {
-  for (let i = 0; i < START_VARIANTS.length - 1; i += 1) {
-    try {
-      return await run(START_VARIANTS[i]);
-    } catch (error) {
-      if (!isMissingStartColumn(error)) throw error;
-    }
-  }
-  return run(START_VARIANTS[START_VARIANTS.length - 1]);
-}
-
 export class OwnerScopeViolation extends Error {
   constructor() {
     super("owner_scope_violation");
@@ -104,117 +79,121 @@ export function assertOwned(carIds: ReadonlySet<number>, rows: readonly { car_id
   }
 }
 
-async function loadCars(db: PortalD1, ownerId: number): Promise<OwnerCarInput[]> {
-  const columns = ["ledger_start_date, owner_since", "ledger_start_date", ""];
-  let rows: CarRowOut[] = [];
-  for (let i = 0; i < columns.length; i += 1) {
-    const extra = columns[i] ? `, ${columns[i]}` : "";
-    try {
-      rows = (
-        await db
-          .prepare(
-            `SELECT id, year, make, model, color, license_plate${extra}
-             FROM cars WHERE owner_id = ? ORDER BY year DESC, make, model, id`
-          )
-          .bind(ownerId)
-          .all<CarRowOut>()
-      ).results;
-      break;
-    } catch (error) {
-      if (i === columns.length - 1 || !isMissingStartColumn(error)) throw error;
-    }
-  }
-  return rows.map((row) => ({
-    id: Number(row.id),
-    year: Number(row.year),
-    make: row.make,
-    model: row.model,
-    color: row.color,
-    licensePlate: row.license_plate,
-    ledgerStart: ownerStartDate(row.ledger_start_date ?? null, row.owner_since ?? null),
-  }));
+/** `?, ?, ?` for the window car ids. The ids come from ownerCarWindows(), never from the client. */
+function placeholders(n: number): string {
+  return Array.from({ length: n }, () => "?").join(", ");
 }
 
-async function loadTrips(db: PortalD1, ownerId: number): Promise<TripRowOut[]> {
-  return withLedgerStart(async (start) =>
-    (
-      await db
-        .prepare(
-          `SELECT t.id, t.car_id, t.platform, t.external_trip_id, t.start_date, t.end_date, t.status,
-                  t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents
-           FROM trips t JOIN cars c ON c.id = t.car_id
-           WHERE c.owner_id = ? AND COALESCE(t.end_date, t.start_date) >= ${start}
-           ORDER BY COALESCE(t.end_date, t.start_date), t.id`
-        )
-        .bind(ownerId)
-        .all<TripRowOut>()
-    ).results
-  );
-}
-
-async function loadExpenses(db: PortalD1, ownerId: number): Promise<ExpenseRowOut[]> {
-  return withLedgerStart(async (start) => {
-    try {
-      return (
-        await db
-          .prepare(
-            `SELECT e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note,
-                    e.file_id, f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size
-             FROM expenses e JOIN cars c ON c.id = e.car_id
-             LEFT JOIN expense_files f ON f.id = e.file_id
-             WHERE c.owner_id = ? AND e.entry_date >= ${start}
-             ORDER BY e.entry_date, e.id`
-          )
-          .bind(ownerId)
-          .all<ExpenseRowOut>()
-      ).results;
-    } catch (error) {
-      if (!isMissingSchema(error) || isMissingStartColumn(error)) throw error;
-      // Before migration 0018: no receipts exist.
-      return (
-        await db
-          .prepare(
-            `SELECT e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note
-             FROM expenses e JOIN cars c ON c.id = e.car_id
-             WHERE c.owner_id = ? AND e.entry_date >= ${start}
-             ORDER BY e.entry_date, e.id`
-          )
-          .bind(ownerId)
-          .all<ExpenseRowOut>()
-      ).results;
-    }
+async function loadCars(db: PortalD1, windows: readonly OwnerCarWindow[]): Promise<OwnerCarInput[]> {
+  const ids = windows.map((w) => w.carId);
+  const rows = (
+    await db
+      .prepare(
+        `SELECT id, year, make, model, color, license_plate
+         FROM cars WHERE id IN (${placeholders(ids.length)}) ORDER BY year DESC, make, model, id`
+      )
+      .bind(...ids)
+      .all<CarRowOut>()
+  ).results;
+  const byId = new Map(windows.map((w) => [w.carId, w]));
+  return rows.map((row) => {
+    const w = byId.get(Number(row.id))!;
+    return {
+      id: Number(row.id),
+      year: Number(row.year),
+      make: row.make,
+      model: row.model,
+      color: row.color,
+      licensePlate: row.license_plate,
+      ledgerStart: w.start,
+      windowEnd: w.end,
+      readOnly: w.readOnly,
+    };
   });
 }
 
-async function loadPayouts(db: PortalD1, ownerId: number): Promise<PayoutRowOut[]> {
-  return withLedgerStart(async (start) =>
-    (
+async function loadTrips(db: PortalD1, ids: number[], floor: string): Promise<TripRowOut[]> {
+  return (
+    await db
+      .prepare(
+        `SELECT t.id, t.car_id, t.platform, t.external_trip_id, t.start_date, t.end_date, t.status,
+                t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents
+         FROM trips t
+         WHERE t.car_id IN (${placeholders(ids.length)}) AND COALESCE(t.end_date, t.start_date) >= ?
+         ORDER BY COALESCE(t.end_date, t.start_date), t.id`
+      )
+      .bind(...ids, floor)
+      .all<TripRowOut>()
+  ).results;
+}
+
+async function loadExpenses(db: PortalD1, ids: number[], floor: string): Promise<ExpenseRowOut[]> {
+  try {
+    return (
       await db
         .prepare(
-          `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents
-           FROM payouts p JOIN cars c ON c.id = p.car_id
-           WHERE c.owner_id = ? AND p.period_month >= substr(${start}, 1, 7)
-           ORDER BY p.period_month, p.paid_date, p.id`
+          `SELECT e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note,
+                  e.file_id, f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size
+           FROM expenses e
+           LEFT JOIN expense_files f ON f.id = e.file_id
+           WHERE e.car_id IN (${placeholders(ids.length)}) AND e.entry_date >= ?
+           ORDER BY e.entry_date, e.id`
         )
-        .bind(ownerId)
-        .all<PayoutRowOut>()
-    ).results
-  );
+        .bind(...ids, floor)
+        .all<ExpenseRowOut>()
+    ).results;
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+    // Before migration 0018: no receipts exist.
+    return (
+      await db
+        .prepare(
+          `SELECT e.id, e.car_id, e.entry_date, e.category, e.amount_cents, e.note
+           FROM expenses e
+           WHERE e.car_id IN (${placeholders(ids.length)}) AND e.entry_date >= ?
+           ORDER BY e.entry_date, e.id`
+        )
+        .bind(...ids, floor)
+        .all<ExpenseRowOut>()
+    ).results;
+  }
+}
+
+async function loadPayouts(db: PortalD1, ids: number[], floor: string): Promise<PayoutRowOut[]> {
+  return (
+    await db
+      .prepare(
+        `SELECT p.id, p.car_id, p.period_month, p.paid_date, p.amount_cents
+         FROM payouts p
+         WHERE p.car_id IN (${placeholders(ids.length)}) AND p.period_month >= ?
+         ORDER BY p.period_month, p.paid_date, p.id`
+      )
+      .bind(...ids, floor.slice(0, 7))
+      .all<PayoutRowOut>()
+  ).results;
 }
 
 /** One owner's cars, trips, expenses and payouts. Four queries (five before migration 0018). */
 export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<OwnerDataInput> {
-  const cars = await loadCars(db, ownerId);
-  if (cars.length === 0) return { cars, trips: [], expenses: [], payouts: [] };
-  const [tripRows, expenseRows, payoutRows] = await Promise.all([
-    loadTrips(db, ownerId),
-    loadExpenses(db, ownerId),
-    loadPayouts(db, ownerId),
+  const windows = await ownerCarWindows(db, ownerId);
+  if (windows.length === 0) return { cars: [], trips: [], expenses: [], payouts: [] };
+  const cars = await loadCars(db, windows);
+  const ids = windows.map((w) => w.carId);
+  const floor = windows.map((w) => w.start).sort()[0];
+  const [allTrips, allExpenses, allPayouts] = await Promise.all([
+    loadTrips(db, ids, floor),
+    loadExpenses(db, ids, floor),
+    loadPayouts(db, ids, floor),
   ]);
-  const carIds = new Set(cars.map((car) => car.id));
-  assertOwned(carIds, tripRows);
-  assertOwned(carIds, expenseRows);
-  assertOwned(carIds, payoutRows);
+  const carIds = new Set(ids);
+  assertOwned(carIds, allTrips);
+  assertOwned(carIds, allExpenses);
+  assertOwned(carIds, allPayouts);
+  // Per-car date bounds come only from the owner's windows (start inclusive, end exclusive).
+  const windowOf = new Map(windows.map((w) => [w.carId, w]));
+  const tripRows = allTrips.filter((r) => inWindow(windowOf.get(Number(r.car_id))!, r.end_date ?? r.start_date));
+  const expenseRows = allExpenses.filter((r) => inWindow(windowOf.get(Number(r.car_id))!, r.entry_date));
+  const payoutRows = allPayouts.filter((r) => monthInWindow(windowOf.get(Number(r.car_id))!, r.period_month));
   const trips: OwnerTripInput[] = tripRows.map((row) => ({
     id: Number(row.id),
     carId: Number(row.car_id),

@@ -220,10 +220,10 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
   if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, auth.owner.id);
 
-  // Owner routes read through an owner-view binding: a car's money starts at the later of its
-  // ledger start and owner_since (ledger-start.ts), so a new owner never sees the previous
+  // Owner routes read through an owner-view binding: a car's money starts at the owner's window
+  // start from ownerCarWindows() (owner-car-windows.ts), so a new owner never sees the previous
   // owner's months. Admin and manager routes keep the plain binding and the ledger start.
-  const ownerDb = ownerViewDb(db);
+  const ownerDb = ownerViewDb(db, auth.owner.id);
 
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
