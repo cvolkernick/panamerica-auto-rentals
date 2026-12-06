@@ -13,6 +13,7 @@
  * Fleet average is pooled: total booked car-days over total available car-days. It is not the
  * mean of each car's percentage.
  */
+import { formatUsdFromCents } from "./ledger";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 
 export const UTILIZATION_EMPTY_LABEL = "—";
@@ -170,4 +171,205 @@ export function utilizationDetail(item: Pick<Utilization, "bookedDays" | "availa
   if (item.availableDays <= 0) return "No available days in this window yet";
   const noun = item.availableDays === 1 ? "day" : "days";
   return `${item.bookedDays} of ${item.availableDays} ${noun} booked`;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Admin car detail slice (calendar states, service days, ADR). Additive: nothing above changes,
+// so every existing caller keeps its output.
+// ---------------------------------------------------------------------------------------------
+
+/** A hold on the car that is not a rental. Both kinds render as the calendar's service state. */
+export type UtilizationBlockKind = "service" | "blocked";
+
+/** Inclusive YYYY-MM-DD range. There is no block table yet, so callers pass none (service days 0). */
+export type UtilizationBlock = { startDate: string; endDate: string; kind: UtilizationBlockKind };
+
+/** A trip with the money fields ADR needs. `taxCents` and `deliveryCents` are pass-through, not owner income. */
+export type IncomeTrip = UtilizationTrip & {
+  countsAsIncome: boolean;
+  payoutCents: number;
+  taxCents?: number | null;
+  deliveryCents?: number | null;
+};
+
+export type CalendarDayState = "booked" | "service" | "available" | "future" | "out_of_window";
+export type CalendarDay = { date: string; state: CalendarDayState };
+
+function isoFromDayNumber(day: number): string {
+  return new Date(day * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** First and last day numbers of a trip, inclusive. No usable end date means the start day only. */
+function dayRange(startDate: string, endDate: string | null): { first: number; last: number } {
+  const first = dayNumber(startDate);
+  const last = endDate && endDate >= startDate ? dayNumber(endDate) : first;
+  return { first, last };
+}
+
+/** Owner counted income: payout minus pass-through tax minus delivery. Same figure as statements. */
+export function tripIncomeCents(trip: Pick<IncomeTrip, "payoutCents" | "taxCents" | "deliveryCents">): number {
+  return trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0);
+}
+
+/**
+ * ADR only uses finished trips. Counted-booked statuses minus the in-progress ones
+ * (Turo In-progress, Wheelbase On Vacation): their money is not settled yet.
+ */
+function countsForAdrStatus(status: string | null | undefined): boolean {
+  const normalized = (status ?? "").trim().toLowerCase().replace(/[\s_-]+/g, " ");
+  return normalized === "completed" || normalized === "complete" || normalized === "returned";
+}
+
+/** Distinct booked day numbers inside the window (the set behind bookedDayCount). */
+export function bookedDaySet(trips: readonly UtilizationTrip[], window: UtilizationWindow): Set<number> {
+  const days = new Set<number>();
+  if (windowDays(window) === 0) return days;
+  const first = dayNumber(window.start);
+  const last = dayNumber(window.end);
+  for (const trip of trips) {
+    if (!countsAsBookedStatus(trip.status)) continue;
+    const range = dayRange(trip.startDate, trip.endDate);
+    for (let day = Math.max(range.first, first); day <= Math.min(range.last, last); day += 1) days.add(day);
+  }
+  return days;
+}
+
+/** Distinct block day numbers inside the window, minus booked days (a booked day always wins). */
+export function serviceDaySet(
+  blocks: readonly UtilizationBlock[],
+  window: UtilizationWindow,
+  booked: ReadonlySet<number>
+): Set<number> {
+  const days = new Set<number>();
+  if (windowDays(window) === 0) return days;
+  const first = dayNumber(window.start);
+  const last = dayNumber(window.end);
+  for (const block of blocks) {
+    const range = dayRange(block.startDate, block.endDate);
+    for (let day = Math.max(range.first, first); day <= Math.min(range.last, last); day += 1) {
+      if (!booked.has(day)) days.add(day);
+    }
+  }
+  return days;
+}
+
+/**
+ * The part of a trip's counted income that falls in the window, by inclusive booked days:
+ * income x (days in window) / (days in the whole trip). Allocated as a running floor, so the
+ * pieces of one trip across adjacent windows always sum to exactly its income (no lost cents).
+ */
+export function proratedIncomeCents(trip: IncomeTrip, window: UtilizationWindow): number {
+  if (windowDays(window) === 0) return 0;
+  const range = dayRange(trip.startDate, trip.endDate);
+  const lo = Math.max(range.first, dayNumber(window.start));
+  const hi = Math.min(range.last, dayNumber(window.end));
+  if (lo > hi) return 0;
+  const income = tripIncomeCents(trip);
+  const total = range.last - range.first + 1;
+  const through = Math.floor((income * (hi - range.first + 1)) / total);
+  const before = Math.floor((income * (lo - range.first)) / total);
+  return through - before || 0;
+}
+
+export type AverageDailyRate = {
+  /** Rounded half away from zero to whole cents, or null when no day counts. */
+  cents: number | null;
+  /** "$86.00", or "—" when no day counts. */
+  label: string;
+  /** Distinct booked days in the window from the trips that earned the income. */
+  bookedDays: number;
+  /** Prorated counted income in the window, in cents. */
+  incomeCents: number;
+};
+
+/**
+ * ADR = prorated counted income / booked days of those same trips, in the window.
+ * Only finished trips with counts_as_income = 1 take part. In-progress trips are booked days for
+ * utilization but are left out here, and cancellations (including paid ones) are not booked days.
+ */
+export function averageDailyRate(trips: readonly IncomeTrip[], window: UtilizationWindow): AverageDailyRate {
+  const earning = trips.filter((trip) => trip.countsAsIncome && countsForAdrStatus(trip.status));
+  const days = bookedDaySet(earning, window).size;
+  const incomeCents = earning.reduce((sum, trip) => sum + proratedIncomeCents(trip, window), 0);
+  if (days === 0) return { cents: null, label: UTILIZATION_EMPTY_LABEL, bookedDays: 0, incomeCents };
+  const magnitude = Math.floor((Math.abs(incomeCents) * 2 + days) / (2 * days));
+  const cents = incomeCents < 0 ? -magnitude : magnitude;
+  return { cents, label: formatUsdFromCents(cents), bookedDays: days, incomeCents };
+}
+
+/** Number of empty cells before day 1 in a week grid. weekStart 0 = Sunday, 1 = Monday. */
+export function calendarLeadingPad(month: string, weekStart: 0 | 1 = 0): number {
+  const weekday = new Date(`${month}-01T00:00:00Z`).getUTCDay();
+  return (weekday - weekStart + 7) % 7;
+}
+
+/** One entry per civil day of the month. Windows decide which days are in the denominator. */
+export function calendarDays(
+  month: string,
+  input: {
+    ledgerStart: string;
+    today: string;
+    booked: ReadonlySet<number>;
+    service: ReadonlySet<number>;
+  }
+): CalendarDay[] {
+  const first = dayNumber(`${month}-01`);
+  const last = dayNumber(lastDayOfMonth(month));
+  const days: CalendarDay[] = [];
+  for (let day = first; day <= last; day += 1) {
+    const date = isoFromDayNumber(day);
+    let state: CalendarDayState;
+    if (date < input.ledgerStart) state = "out_of_window";
+    else if (date > input.today) state = "future";
+    else if (input.booked.has(day)) state = "booked";
+    else if (input.service.has(day)) state = "service";
+    else state = "available";
+    days.push({ date, state });
+  }
+  return days;
+}
+
+export type CarUtilizationDetail = {
+  month: string;
+  windowStart: string;
+  windowEnd: string;
+  today: string;
+  /** Same object shape and values carUtilization(...).month returns. Blocks never change it. */
+  utilization: Utilization;
+  /** In the window, not booked, not service. */
+  idleDays: number;
+  /** Block days in the window that are not booked. 0 when no blocks are passed. */
+  serviceDays: number;
+  adrCents: number | null;
+  adrLabel: string;
+  adrBookedDays: number;
+  adrIncomeCents: number;
+  days: CalendarDay[];
+};
+
+/** Everything the admin car page (and later the owner views) shows for one car and month. */
+export function carUtilizationDetail(
+  trips: readonly IncomeTrip[],
+  blocks: readonly UtilizationBlock[],
+  input: { ledgerStart: string; month: string; today: string }
+): CarUtilizationDetail {
+  const window = monthWindow(input.month, input.ledgerStart, input.today);
+  const booked = bookedDaySet(trips, window);
+  const service = serviceDaySet(blocks, window, booked);
+  const utilization = makeUtilization(booked.size, window);
+  const adr = averageDailyRate(trips, window);
+  return {
+    month: input.month,
+    windowStart: window.start,
+    windowEnd: window.end,
+    today: input.today,
+    utilization,
+    idleDays: utilization.availableDays - booked.size - service.size,
+    serviceDays: service.size,
+    adrCents: adr.cents,
+    adrLabel: adr.label,
+    adrBookedDays: adr.bookedDays,
+    adrIncomeCents: adr.incomeCents,
+    days: calendarDays(input.month, { ledgerStart: input.ledgerStart, today: input.today, booked, service }),
+  };
 }

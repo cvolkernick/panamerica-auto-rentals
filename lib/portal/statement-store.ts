@@ -13,7 +13,14 @@ import type { PayoutWrite } from "./validate";
 import { summarizeFleet } from "./fleet-summary";
 import { carLedgerStart } from "./ledger-start";
 import { lifetimeStatementNetCents } from "./roi";
-import { carUtilization, pooledUtilization, type UtilizationTrip } from "./utilization";
+import {
+  carUtilization,
+  carUtilizationDetail,
+  pooledUtilization,
+  type IncomeTrip,
+  type UtilizationBlock,
+  type UtilizationTrip,
+} from "./utilization";
 import { todayEastern } from "./ledger";
 
 export type PayoutRow = {
@@ -193,6 +200,48 @@ export async function carUtilizationFor(
 ) {
   const ledgerStart = await carLedgerStart(db, carId);
   return carUtilization(await utilizationTrips(db, carId, ledgerStart, today), { ledgerStart, month, today });
+}
+
+/**
+ * Admin car page bundle for one month: utilization, idle and service days, ADR, and calendar days.
+ * Reads trips only. There is no block table yet, so service days are 0 unless a caller passes
+ * `blocks` (tests do). No route calls this yet. `today` is Eastern, injectable for tests.
+ */
+export async function carUtilizationDetailFor(
+  db: PortalD1,
+  carId: number,
+  month: string,
+  today: string = todayEastern(),
+  blocks: readonly UtilizationBlock[] = []
+) {
+  const ledgerStart = await carLedgerStart(db, carId);
+  const result = await db
+    .prepare(
+      `SELECT start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents FROM trips
+       WHERE car_id = ? AND start_date <= ? AND COALESCE(end_date, start_date) >= ?`
+    )
+    .bind(carId, today, ledgerStart)
+    .all<{
+      start_date: string;
+      end_date: string | null;
+      status: string | null;
+      counts_as_income: number;
+      payout_cents: number;
+      tax_cents: number | null;
+      delivery_cents: number | null;
+    }>();
+  const trips = result.results.map(
+    (row): IncomeTrip => ({
+      startDate: row.start_date,
+      endDate: row.end_date,
+      status: row.status,
+      countsAsIncome: Number(row.counts_as_income) === 1,
+      payoutCents: Number(row.payout_cents),
+      taxCents: row.tax_cents === null ? null : Number(row.tax_cents),
+      deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
+    })
+  );
+  return carUtilizationDetail(trips, blocks, { ledgerStart, month, today });
 }
 
 /** The per-car statement carries no payout lines: payouts live on the owner's fleet summary. */
