@@ -4,7 +4,6 @@ import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 
 import { ContactForm } from "@/components/contact-form";
-import { isBlockedListedBy } from "@/lib/partners-blocklist";
 import { isMarketplaceRef, marketplaceInquirySubject } from "@/lib/public/marketplace";
 import { MARKETPLACE_INQUIRY_INTRO } from "@/lib/portal/sale-listing-ui";
 
@@ -21,7 +20,7 @@ export function InquireView({ email }: { email: string }) {
   const state = useMarketplace();
   const listing =
     state.status === "ready" && isMarketplaceRef(ref)
-      ? (state.listings.find((item) => item.ref === ref && !isBlockedListedBy(item.listedBy)) ?? null)
+      ? (state.listings.find((item) => item.ref === ref) ?? null)
       : null;
 
   if (state.status === "loading") {

@@ -2,7 +2,6 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { fleetPhotoForCar } from "@/lib/portal/fleet-photo";
-import { isBlockedListedBy } from "@/lib/partners-blocklist";
 import {
   MARKETPLACE_CARD_DISCLAIMER,
   MARKETPLACE_CONTACT_LABEL,
@@ -28,11 +27,10 @@ const contactDisabledClass =
 /**
  * One Marketplace card. The public page and the owner's "this is how your card will look" preview render this same
  * component, so they cannot drift apart. Cards only: no detail page. The photo is the fleet catalog photo for the
- * same year, make and model, or a plain placeholder. The label names the owner's partner entry; the disclaimer says
+ * same year, make and model, or a plain placeholder. The label names the owner's public display name; the disclaimer says
  * Panamerica is not the advertiser or the seller. No phone, no plate, no VIN, no owner contact: nothing here can be one.
  */
 export function ListingCard({ listing, preview = false }: { listing: ListingCardData; preview?: boolean }) {
-  if (isBlockedListedBy(listing.listedBy)) return null;
   const photo = fleetPhotoForCar({ year: listing.year, make: listing.make, model: listing.model });
   const pending = listing.state === "pending";
   return (

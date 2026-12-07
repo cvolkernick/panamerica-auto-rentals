@@ -18,7 +18,6 @@ import {
   MAKE_ME_SELL_PRIVATE,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
-  PUBLISH_BLOCKED_NOTE,
   PUBLISH_NEEDS_NAME_NOTE,
   PUBLISH_UNAVAILABLE_NOTE,
   SALE_ASK_ERROR,
@@ -134,11 +133,9 @@ export function MakeMeSell({ car }: { car: Car }) {
   const publishNote =
     view.publishBlock === "no_name"
       ? PUBLISH_NEEDS_NAME_NOTE
-      : view.publishBlock === "blocked"
-        ? PUBLISH_BLOCKED_NOTE
-        : view.publishBlock === "unavailable"
-          ? PUBLISH_UNAVAILABLE_NOTE
-          : null;
+      : view.publishBlock === "unavailable"
+        ? PUBLISH_UNAVAILABLE_NOTE
+        : null;
   return (
     <Panel
       id="make-me-sell"
