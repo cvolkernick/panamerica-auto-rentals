@@ -400,12 +400,7 @@ describe("static Partners entries", () => {
   test("the two owner entries keep their cars, notes and styling and carry only the default-shaped fallback name", () => {
     const mike = fleetPartners[0];
     const vivek = fleetPartners[1];
-    assert.deepEqual(mike.vehicles, [
-      "Toyota Corolla 2022",
-      "Toyota Corolla 2024",
-      "Tesla Model 3 2022",
-      "Tesla Model 3 2020",
-    ]);
+    assert.deepEqual(mike.vehicles, ["Tesla Model 3 2020"]);
     assert.deepEqual(vivek.vehicles, ["Rivian R1S 2023"]);
     assert.equal(vivek.note, "2023 Rivian R1S owner / partner.");
     assert.equal(vivek.profileStatus, "coming");

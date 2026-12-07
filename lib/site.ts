@@ -162,9 +162,7 @@ export const fleetPartners = [
     name: "Mike V.",
     accent: "gold" as const,
     vehicles: [
-      "Toyota Corolla 2022",
-      "Toyota Corolla 2024",
-      "Tesla Model 3 2022",
+      // Grok 2026-12-07 5:01 AM ET: the 2022 Model 3 and both Corollas are owner 6's now; this card is only Mike's 2020 Model 3.
       "Tesla Model 3 2020",
     ],
     note: null,
