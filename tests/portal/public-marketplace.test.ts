@@ -4,17 +4,8 @@ import { describe, test } from "node:test";
 
 import { call } from "./support";
 import { ADMIN, as, OWNER_A, OWNER_B, SENTINELS, seed } from "./owner-analytics-fixture";
+import { ensureOwnerPublicSlug, ownerPublishBlock } from "../../lib/portal/owner-public-name";
 import {
-  BLOCKED_NAME_NEEDLES,
-  BLOCKED_OWNER_NAME_FIXTURE,
-  BLOCKED_PARTNER_SLUGS,
-  isBlockedListedBy,
-  isBlockedPartner,
-  isBlockedPartnerSlug,
-} from "../../lib/partners-blocklist";
-import { ensureOwnerPublicSlug, ownerPublishBlock, setOwnerPublicName } from "../../lib/portal/owner-public-name";
-import {
-  DISPLAY_NAME_BLOCKED_ERROR,
   DISPLAY_NAME_CONTACT_ERROR,
   DISPLAY_NAME_LENGTH_ERROR,
   defaultDisplayName,
@@ -23,7 +14,6 @@ import {
 } from "../../lib/portal/public-name";
 import {
   PUBLISH_ATTESTATION_VERSION,
-  PUBLISH_BLOCKED_ERROR,
   PUBLISH_NEEDS_NAME_ERROR,
   PUBLISH_UNAVAILABLE_ERROR,
 } from "../../lib/portal/sale-listing-ui";
@@ -53,9 +43,6 @@ async function setName(fx: Fx, email: string, name: string | null) {
   assert.equal(res.status, 200, res.text);
   return res;
 }
-
-/** Name text for a blocked owner or display name, built from the blocklist constant so no test spells it. */
-const BLOCKED_DISPLAY_NAME = `Fixture ${BLOCKED_NAME_NEEDLES[0]} Cars`;
 
 /** `flag` null leaves MARKETPLACE_PUBLIC unset. */
 async function feed(fx: Fx, flag: string | null = "1", method = "GET") {
@@ -287,11 +274,6 @@ describe("public display name: rules", () => {
     assert.equal(validateDisplayName("Sam\u0007R.").ok, false);
   });
 
-  test("the blocklist applies to a display name", () => {
-    assert.deepEqual(validateDisplayName(BLOCKED_DISPLAY_NAME), { ok: false, error: DISPLAY_NAME_BLOCKED_ERROR });
-    assert.deepEqual(validateDisplayName(BLOCKED_DISPLAY_NAME.toUpperCase()), { ok: false, error: DISPLAY_NAME_BLOCKED_ERROR });
-  });
-
   test("the default is first name plus last initial, never the legal name", () => {
     assert.equal(defaultDisplayName("Sam Rivera"), "Sam R.");
     assert.equal(defaultDisplayName("Sam Quincy Rivera"), "Sam R.");
@@ -300,20 +282,16 @@ describe("public display name: rules", () => {
     assert.equal(defaultDisplayName("Sentinel Owner A Name"), "Sentinel N.");
     assert.equal(defaultDisplayName(""), null);
     assert.equal(defaultDisplayName("sam@example.test"), null);
-    assert.equal(effectiveDisplayName(BLOCKED_OWNER_NAME_FIXTURE, null).name, null, "a blocked owner record gets no default");
     assert.equal(defaultDisplayName(null), null);
     for (const legal of ["Sam Rivera", "Sentinel Owner A Name"]) assert.notEqual(defaultDisplayName(legal), legal);
   });
 
-  test("effective name: saved name wins, else the default; a blocked owner record or name wins over both", () => {
-    assert.deepEqual(effectiveDisplayName("Sam Rivera", "Atlas Rentals"), { name: "Atlas Rentals", set: "Atlas Rentals", defaultName: "Sam R.", blocked: false });
+  test("effective name: the saved name wins, else the default; an invalid saved name is ignored", () => {
+    assert.deepEqual(effectiveDisplayName("Sam Rivera", "Atlas Rentals"), { name: "Atlas Rentals", set: "Atlas Rentals", defaultName: "Sam R." });
     assert.equal(effectiveDisplayName("Sam Rivera", null).name, "Sam R.");
     assert.equal(effectiveDisplayName("Sam Rivera", "   ").name, "Sam R.");
     assert.equal(effectiveDisplayName("Sam Rivera", "bad@example.test").name, "Sam R.", "an invalid saved name is ignored, not shown");
-    assert.equal(effectiveDisplayName(BLOCKED_OWNER_NAME_FIXTURE, "Atlas Rentals").blocked, true);
-    assert.equal(effectiveDisplayName(BLOCKED_OWNER_NAME_FIXTURE, "Atlas Rentals").name, null);
-    assert.equal(effectiveDisplayName("Sam Rivera", BLOCKED_DISPLAY_NAME).blocked, true);
-    assert.equal(effectiveDisplayName("Sam Rivera", BLOCKED_DISPLAY_NAME).name, null);
+    assert.equal(effectiveDisplayName("x@example.test", null).name, null, "no default when the owner record gives none");
   });
 });
 
@@ -324,7 +302,7 @@ describe("public display name: Account-page API", () => {
     assert.equal(first.status, 200, first.text);
     assert.deepEqual(
       { ...first.data, href: undefined },
-      { available: true, name: null, defaultName: "Sentinel N.", effectiveName: "Sentinel N.", blocked: false, href: undefined }
+      { available: true, name: null, defaultName: "Sentinel N.", effectiveName: "Sentinel N.", href: undefined }
     );
     const put = await setName(fx, OWNER_A, "  Sam   R. ");
     assert.equal((put.data as { name: string }).name, "Sam R.");
@@ -365,7 +343,6 @@ describe("public display name: Account-page API", () => {
       ["sam@example.test", DISPLAY_NAME_CONTACT_ERROR],
       ["call 555 123 4567", DISPLAY_NAME_CONTACT_ERROR],
       ["https://example.test", DISPLAY_NAME_CONTACT_ERROR],
-      [BLOCKED_DISPLAY_NAME, DISPLAY_NAME_BLOCKED_ERROR],
     ];
     for (const [name, message] of cases) {
       const res = await call(as(fx, OWNER_A), "PUT", NAME_PATH, { name });
@@ -419,18 +396,6 @@ describe("public display name: Account-page API", () => {
     await assert.rejects(() => fx.db.prepare(`UPDATE owner_public_name_events SET new_name = 'x'`).run(), /append-only/);
     await assert.rejects(() => fx.db.prepare(`DELETE FROM owner_public_name_events`).run(), /append-only/);
     assert.equal(Number((await fx.db.prepare(`SELECT COUNT(*) AS n FROM owner_public_name_events`).first<{ n: number }>())?.n), 1);
-  });
-
-  test("setOwnerPublicName refuses a blocked name and a blocked owner record directly", async () => {
-    const fx = await seed();
-    assert.deepEqual(await setOwnerPublicName(fx.db, fx.ids.a, BLOCKED_DISPLAY_NAME, fx.ids.a), {
-      ok: false,
-      reason: "invalid",
-      error: DISPLAY_NAME_BLOCKED_ERROR,
-    });
-    await fx.db.prepare(`UPDATE owners SET name = ? WHERE id = ?`).bind(BLOCKED_OWNER_NAME_FIXTURE, fx.ids.a).run();
-    const innocent = await setOwnerPublicName(fx.db, fx.ids.a, "Sam R.", fx.ids.a);
-    assert.deepEqual(innocent, { ok: false, reason: "invalid", error: DISPLAY_NAME_BLOCKED_ERROR });
   });
 });
 
@@ -542,73 +507,6 @@ describe("migration 0026 file", () => {
       assert.equal(row.public_display_name, null);
     }
     assert.equal(new Set(rows.map((r) => r.public_slug)).size, rows.length);
-  });
-});
-
-describe("blocked names never publish or appear", () => {
-  const blockedSlug = BLOCKED_PARTNER_SLUGS[0];
-
-  test("the blocklist matches the blocked names, not a normal name", () => {
-    assert.equal(isBlockedPartnerSlug(blockedSlug), true);
-    assert.equal(isBlockedPartnerSlug(blockedSlug.toUpperCase()), true);
-    assert.equal(isBlockedPartnerSlug("atlasgo"), false);
-    assert.equal(isBlockedPartner(undefined, BLOCKED_OWNER_NAME_FIXTURE), true);
-    assert.equal(isBlockedPartner(undefined, BLOCKED_DISPLAY_NAME), true);
-    assert.equal(isBlockedPartner("o0123456789", "Sam R."), false);
-    assert.equal(isBlockedListedBy({ name: BLOCKED_OWNER_NAME_FIXTURE, href: "/partners/#o0123456789" }), true);
-    assert.equal(isBlockedListedBy({ name: "Sam R.", href: `/partners/#${blockedSlug}` }), true);
-    assert.equal(isBlockedListedBy({ name: "Sam R.", href: "/partners/#o0123456789" }), false);
-  });
-
-  test("the publish API refuses when the owner record is blocked, even with an innocent display name; nothing is written", async () => {
-    const fx = await seed();
-    await setName(fx, OWNER_A, "Sam R.");
-    await fx.db.prepare(`UPDATE owners SET name = ? WHERE id = ?`).bind(BLOCKED_OWNER_NAME_FIXTURE, fx.ids.a).run();
-    assert.equal(await ownerPublishBlock(fx.db, fx.ids.a), "blocked");
-    const view = (await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${fx.ids.carA1}/listing`)).data as { publishable: boolean; listedBy: unknown };
-    assert.deepEqual([view.publishable, view.listedBy], [false, null]);
-    const refused = await call(as(fx, OWNER_A), "PUT", `/api/portal/cars/${fx.ids.carA1}/listing`, publish);
-    assert.equal(refused.status, 400, refused.text);
-    assert.equal(((refused.data as { fields: Record<string, string> }).fields).published, PUBLISH_BLOCKED_ERROR);
-    assert.equal(Number((await fx.db.prepare(`SELECT COUNT(*) AS n FROM car_sale_listings`).first<{ n: number }>())?.n), 0);
-    const name = (await call(as(fx, OWNER_A), "GET", NAME_PATH)).data as { blocked: boolean; effectiveName: unknown; href: unknown };
-    assert.deepEqual([name.blocked, name.effectiveName, name.href], [true, null, null]);
-  });
-
-  test("a blocked display name already in the table blocks publish and the feed", async () => {
-    const fx = await seed();
-    await fx.db.prepare(`UPDATE owners SET public_display_name = ? WHERE id = ?`).bind(BLOCKED_DISPLAY_NAME, fx.ids.a).run();
-    assert.equal(await ownerPublishBlock(fx.db, fx.ids.a), "blocked");
-    const refused = await call(as(fx, OWNER_A), "PUT", `/api/portal/cars/${fx.ids.carA1}/listing`, publish);
-    assert.equal(refused.status, 400, refused.text);
-  });
-
-  test("the public feed never returns a blocked-name or blocked-owner listing, even if the row says published", async () => {
-    const fx = await seed();
-    const { refA, refB } = await twoPublished(fx);
-    assert.equal((await feed(fx)).data!.listings.length, 2);
-    // A blocked display name arrives after publishing (direct SQL stands in for a stale or hand-edited row).
-    await fx.db.prepare(`UPDATE owners SET public_display_name = ? WHERE id = ?`).bind(BLOCKED_DISPLAY_NAME, fx.ids.a).run();
-    const afterName = await feed(fx);
-    assert.deepEqual(afterName.data!.listings.map((l) => l.ref), [refB]);
-    assert.ok(!afterName.text.includes(refA));
-    // A blocked owner record with an innocent saved name.
-    await fx.db.prepare(`UPDATE owners SET public_display_name = 'Sam R.', name = ? WHERE id = ?`).bind(BLOCKED_OWNER_NAME_FIXTURE, fx.ids.a).run();
-    const afterOwner = await feed(fx);
-    assert.deepEqual(afterOwner.data!.listings.map((l) => l.ref), [refB]);
-    for (const listing of afterOwner.data!.listings) {
-      assert.equal(isBlockedListedBy(listing.listedBy), false);
-    }
-    assert.ok(!afterOwner.text.includes(BLOCKED_OWNER_NAME_FIXTURE) && !afterOwner.text.includes(BLOCKED_DISPLAY_NAME));
-  });
-
-  test("buildMarketplaceListings drops a blocked name and a blocked-slug href", () => {
-    const base = { ask_cents: 1_000_000, state: "ok", year: 2022, make: "Toyota", model: "Corolla", public_slug: "o0123456789" };
-    const rows: MarketplaceRow[] = [
-      { ...base, public_ref: "MK-000001", listed_by_name: BLOCKED_DISPLAY_NAME },
-      { ...base, public_ref: "MK-000002", listed_by_name: "Sam R." },
-    ];
-    assert.deepEqual(buildMarketplaceListings(rows).map((l) => l.ref), ["MK-000002"]);
   });
 });
 

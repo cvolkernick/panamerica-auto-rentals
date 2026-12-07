@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { nav } from "../../lib/site";
-import { BLOCKED_NAME_NEEDLES, BLOCKED_PARTNER_SLUGS } from "../../lib/partners-blocklist";
 import {
   MAKE_ME_SELL_DISCLAIMER,
   MARKETPLACE_CARD_DISCLAIMER,
@@ -122,7 +121,7 @@ describe("public code never reads private columns", () => {
     const columns = [...select.matchAll(/\bAS (\w+)/g)].map((m) => m[1]).sort();
     const publicColumns = columns.filter((name) => name !== "owner_name" && name !== "display_name");
     assert.deepEqual(publicColumns, ["ask_cents", "make", "model", "public_ref", "public_slug", "state", "year"]);
-    assert.ok(columns.includes("owner_name"), "owner_name is selected only to derive the default name and apply the blocklist, then stripped");
+    assert.ok(columns.includes("owner_name"), "owner_name is selected only to derive the default name, then stripped");
     assert.ok(columns.includes("display_name"), "the saved display name is resolved in marketplace-rows.ts, then only the effective name leaves");
     assert.doesNotMatch(select, /license_plate|\bvin\b|email|owner_id|purchase_price|\bcolor\b/i);
     assert.doesNotMatch(readFileSync("lib/public/marketplace.ts", "utf8"), /owner_name|display_name/);
@@ -160,57 +159,3 @@ describe("hidden until go-live", () => {
     assert.equal(readFileSync("functions/api/public/marketplace.ts", "utf8").includes("MARKETPLACE_PUBLIC"), true);
   });
 });
-
-describe("the blocklist touches marketplace code only", () => {
-  test("only marketplace and public-name code imports it: /partners/, /fleet/ and lib/site.ts are not among them", () => {
-    const importers: string[] = [];
-    for (const path of [...files("app"), ...files("components"), ...files("lib"), ...files("functions")]) {
-      if (path === "lib/partners-blocklist.ts") continue;
-      if (/partners-blocklist/.test(readFileSync(path, "utf8"))) importers.push(path);
-    }
-    assert.deepEqual(importers.sort(), [
-      "components/marketplace/inquire-view.tsx",
-      "components/marketplace/listing-card.tsx",
-      "components/marketplace/marketplace-list.tsx",
-      "lib/portal/public-name.ts",
-      "lib/public/marketplace.ts",
-    ]);
-  });
-});
-
-describe("blocked-partner names stay in the blocklist file", () => {
-  test("marketplace pages, components, public code and fixtures never spell the blocked names", () => {
-    const pattern = new RegExp([...BLOCKED_PARTNER_SLUGS, ...BLOCKED_NAME_NEEDLES].join("|"), "i");
-    const allowed = new Set(["lib/partners-blocklist.ts"]);
-    const roots = [
-      ...files("app/marketplace"),
-      ...files("components/marketplace"),
-      ...files("lib/public"),
-      ...files("functions/api/public"),
-      "tests/portal/public-marketplace.test.ts",
-      "tests/portal/public-marketplace-lint.test.ts",
-      "lib/portal/marketplace-rows.ts",
-      "lib/portal/sale-listing-ui.ts",
-      "lib/portal/public-name.ts",
-      "lib/portal/owner-public-name.ts",
-      "components/portal/public-name-section.tsx",
-      "migrations/0026_owner_public_name.sql",
-    ];
-    for (const path of roots) {
-      if (allowed.has(path)) continue;
-      assert.doesNotMatch(readFileSync(path, "utf8"), pattern, path);
-    }
-    const blocklist = readFileSync("lib/partners-blocklist.ts", "utf8");
-    for (const needle of [...BLOCKED_PARTNER_SLUGS, ...BLOCKED_NAME_NEEDLES]) {
-      assert.match(blocklist, new RegExp(needle, "i"));
-    }
-  });
-
-  test("the listing card and list refuse to render a blocked listedBy", () => {
-    const card = code("components/marketplace/listing-card.tsx");
-    assert.match(card, /if \(isBlockedListedBy\(listing\.listedBy\)\) return null;/);
-    const list = code("components/marketplace/marketplace-list.tsx");
-    assert.match(list, /filter\(\(listing\) => !isBlockedListedBy/);
-  });
-});
-
