@@ -2,12 +2,20 @@ import type { Metadata } from "next";
 
 import { MarketplaceList } from "@/components/marketplace/marketplace-list";
 import { MARKETPLACE_INTRO } from "@/lib/portal/sale-listing-ui";
+import { SITE_NAME, socialMetadata } from "@/lib/seo";
 
-// Not open yet: noindex, unlinked, and not in the sitemap or nav. The feed answers 404 until MARKETPLACE_PUBLIC=1.
+// Live and indexable: in the sitemap, nav and footer. The feed answers 404 unless MARKETPLACE_PUBLIC=1 (kill switch).
+// The description names the owner as the advertiser, never Panamerica, and has no inventory phrasing.
+const description = "Cars their owners are advertising, listed by the owner.";
+
 export const metadata: Metadata = {
   title: "Marketplace",
-  description: "Cars their owners are advertising, listed by the owner.",
-  robots: { index: false, follow: false },
+  description,
+  ...socialMetadata({
+    title: `Marketplace · ${SITE_NAME}`,
+    description,
+    path: "/marketplace",
+  }),
 };
 
 export default function MarketplacePage() {

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { cyberfleetNav, nav, signInNav } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
+// The full nav (nine links, Contact, Cyber Fleet, Sign in) needs about 1135px, so it collapses to the Menu button below 1180px.
 export function SiteHeader() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -39,7 +40,7 @@ export function SiteHeader() {
 
         <nav
           aria-label="Primary"
-          className="hidden items-center gap-1 md:flex"
+          className="hidden items-center gap-1 min-[1180px]:flex"
         >
           {nav.map((item) => {
             const active =
@@ -95,7 +96,7 @@ export function SiteHeader() {
           type="button"
           variant="outline"
           size="sm"
-          className="h-9 min-w-[4.5rem] border-white/20 bg-transparent px-3 font-heading tracking-[0.14em] text-white uppercase hover:bg-white/10 md:hidden"
+          className="h-9 min-w-[4.5rem] border-white/20 bg-transparent px-3 font-heading tracking-[0.14em] text-white uppercase hover:bg-white/10 min-[1180px]:hidden"
           aria-expanded={open}
           aria-controls="mobile-nav"
           onClick={() => setOpen((value) => !value)}
@@ -108,7 +109,7 @@ export function SiteHeader() {
         <nav
           id="mobile-nav"
           aria-label="Mobile"
-          className="border-t border-white/10 bg-navy px-4 py-3 md:hidden"
+          className="border-t border-white/10 bg-navy px-4 py-3 min-[1180px]:hidden"
         >
           <ul className="flex flex-col gap-1">
             {nav.map((item) => (

@@ -6,7 +6,7 @@ import { getContactEmail } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Contact the owner",
-  robots: { index: false, follow: false },
+  robots: { index: false, follow: false }, // the inquiry page needs a listing in the URL, so it is never a landing page
 };
 
 export default function MarketplaceInquirePage() {

@@ -220,3 +220,21 @@ test("privacy and terms pages stay public, unlinked, and out of the sitemap", ()
     assert.equal(functionsInvokedFor(path, routes), false, path);
   }
 });
+
+test("the Marketplace is live: in the sitemap, the shared nav and footer, indexable with OG tags; only its inquiry page is noindex", () => {
+  assert.match(source("app/sitemap.ts"), /"\/marketplace"/);
+  assert.match(source("lib/site.ts"), /\{ href: "\/marketplace", label: "Marketplace" \}/);
+  assert.match(source("components/site-header.tsx"), /nav\.map\(/);
+  assert.match(source("components/site-footer.tsx"), /nav\.map\(/);
+  const page = source("app/marketplace/page.tsx");
+  assert.doesNotMatch(page, /noindex|index: false/);
+  assert.match(page, /socialMetadata\(/);
+  assert.match(page, /path: "\/marketplace"/);
+  assert.doesNotMatch(source("app/robots.ts"), /marketplace/);
+  const headers = source("public/_headers");
+  assert.doesNotMatch(headers, /^\/marketplace\/\n/m);
+  assert.doesNotMatch(headers, /^\/marketplace\/\*\n/m);
+  assert.match(headers, /^\/marketplace\/inquire\/\n\s+X-Robots-Tag: noindex/m);
+  assert.match(source("app/marketplace/inquire/page.tsx"), /index: false/);
+  assert.doesNotMatch(source("app/sitemap.ts"), /inquire/);
+});
