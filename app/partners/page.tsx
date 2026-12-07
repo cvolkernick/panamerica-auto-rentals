@@ -1,13 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { MarketplaceSellerCards } from "@/components/marketplace/marketplace-sellers";
+import { OwnerArticle, OwnerName } from "@/components/partners/owner-partner";
 import { Button } from "@/components/ui/button";
 import { SITE_NAME, socialMetadata } from "@/lib/seo";
-import {
-  fleetPartners,
-  planAccentBar,
-  planAccentBorder,
-} from "@/lib/site";
+import { fleetPartners, planAccentBar, planAccentBorder } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
 const description =
@@ -33,19 +31,18 @@ export default function PartnersPage() {
         People we work with
       </h1>
       <ul className="mt-10 grid gap-6">
-        {fleetPartners.map((partner) => (
-          <li key={partner.slug}>
-            <article
-              className={cn(
-                "rounded-xl border-l-4 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8",
-                planAccentBorder[partner.accent]
-              )}
-            >
+        {fleetPartners.map((partner) => {
+          const cardClass = cn(
+            "rounded-xl border-l-4 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8",
+            planAccentBorder[partner.accent],
+          );
+          const body = (
+            <>
               <span
                 aria-hidden
                 className={cn(
                   "mb-4 block h-1 w-12 rounded-full",
-                  planAccentBar[partner.accent]
+                  planAccentBar[partner.accent],
                 )}
               />
               <p className="font-heading text-[0.7rem] tracking-[0.22em] text-white/50 uppercase">
@@ -55,10 +52,19 @@ export default function PartnersPage() {
                   : null}
               </p>
               <h2 className="mt-2 text-2xl font-bold text-white">
-                {partner.name}
-                {"shortName" in partner && partner.shortName
-                  ? ` (${partner.shortName})`
-                  : null}
+                {"ownerKey" in partner ? (
+                  <OwnerName
+                    ownerKey={partner.ownerKey}
+                    fallback={partner.name}
+                  />
+                ) : (
+                  <>
+                    {partner.name}
+                    {"shortName" in partner && partner.shortName
+                      ? ` (${partner.shortName})`
+                      : null}
+                  </>
+                )}
               </h2>
               {partner.note ? (
                 <p className="mt-4 text-base leading-relaxed text-white/75">
@@ -100,7 +106,7 @@ export default function PartnersPage() {
                     >
                       {link.label}
                     </span>
-                  )
+                  ),
                 )}
                 {partner.profileStatus === "coming" ? (
                   <span className="font-heading text-sm tracking-[0.16em] text-white/45 uppercase">
@@ -108,9 +114,21 @@ export default function PartnersPage() {
                   </span>
                 ) : null}
               </div>
-            </article>
-          </li>
-        ))}
+            </>
+          );
+          return (
+            <li key={partner.slug}>
+              {"ownerKey" in partner ? (
+                <OwnerArticle ownerKey={partner.ownerKey} className={cardClass}>
+                  {body}
+                </OwnerArticle>
+              ) : (
+                <article className={cardClass}>{body}</article>
+              )}
+            </li>
+          );
+        })}
+        <MarketplaceSellerCards />
       </ul>
 
       <div className="mt-10 rounded-xl bg-navy-mid p-6 ring-1 ring-white/10 sm:flex sm:items-center sm:justify-between sm:p-8">
