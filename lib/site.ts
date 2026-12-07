@@ -156,7 +156,10 @@ export type OwnerPlan = typeof managementPlan;
 export const fleetPartners = [
   {
     slug: "mike-volkernick",
-    name: "Mike Volkernick",
+    // A portal owner account: the name shown is the owner's public name, read live from /api/public/partners.
+    // This is the safe fallback (the same first-name-plus-last-initial default), never the legal name.
+    ownerKey: "mike-volkernick" as const,
+    name: "Mike V.",
     accent: "gold" as const,
     vehicles: [
       "Toyota Corolla 2022",
@@ -170,8 +173,8 @@ export const fleetPartners = [
   },
   {
     slug: "vivek",
-    name: "Vivekanandhan Vijayachandran",
-    shortName: "Vivek",
+    ownerKey: "vivek" as const,
+    name: "Vivek V.",
     accent: "red" as const,
     vehicles: ["Rivian R1S 2023"],
     note: "2023 Rivian R1S owner / partner.",
