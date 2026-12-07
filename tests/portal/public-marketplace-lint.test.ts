@@ -86,7 +86,7 @@ describe("Marketplace copy and surface lint", () => {
       MARKETPLACE_INQUIRY_INTRO,
       "This message goes to Panamerica, which will introduce you to the owner of this listing. The owner's email and phone are not shown here."
     );
-    assert.match(MARKETPLACE_INTRO, /^Asking prices are not offers\. Each listing is the owner's own ad\. Panamerica only hosts the page/);
+    assert.match(MARKETPLACE_INTRO, /^Asking prices are not offers\. Each listing is posted by the owner\. Panamerica only hosts the page/);
     const card = code("components/marketplace/listing-card.tsx");
     assert.match(card, /MARKETPLACE_CONTACT_LABEL/);
     assert.doesNotMatch(card, /Contact us|Ask Panamerica/i);

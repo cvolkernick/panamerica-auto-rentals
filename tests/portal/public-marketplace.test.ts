@@ -440,9 +440,11 @@ describe("publish needs a usable public name (owner API)", () => {
   });
 
   test("the consent wording moved to a new version that names the public name; older versions are kept", () => {
-    assert.equal(PUBLISH_ATTESTATION_VERSION, "2026-12-07.3");
+    assert.equal(PUBLISH_ATTESTATION_VERSION, "2026-12-07.4");
     const copy = readFileSync("lib/portal/sale-listing-ui.ts", "utf8");
     assert.match(copy, /My public name will be shown on the listing\./);
+    assert.match(copy, /"2026-12-07\.3":/);
+    assert.match(copy, /Panamerica is only hosting my listing and isn't the seller/);
     assert.match(copy, /"2026-12-07\.2":/);
   });
 });

@@ -210,7 +210,7 @@ describe("publish my listing (consent checkbox)", () => {
   test("the consent wording is the versioned constant Chris approved", () => {
     assert.equal(
       PUBLISH_ATTESTATION_TEXT,
-      "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My public name will be shown on the listing. Panamerica is only hosting my ad and isn't the seller or part of any sale."
+      "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My public name will be shown on the listing. Panamerica is only hosting my listing and isn't the seller or part of any sale."
     );
     assert.equal(PUBLISH_ATTESTATIONS[PUBLISH_ATTESTATION_VERSION], PUBLISH_ATTESTATION_TEXT);
     assert.ok(Object.keys(PUBLISH_ATTESTATIONS).includes("2026-12-07.1"), "older wording stays readable");
@@ -412,6 +412,9 @@ describe("placement and migration hygiene", () => {
     const copy = readFileSync("lib/portal/sale-listing-ui.ts", "utf8");
     assert.match(copy, /Listed by the owner\. Panamerica is not the advertiser or the seller/);
     assert.match(copy, /public name will be shown on the listing/);
+    assert.match(copy, /only hosting my listing and isn't the seller/);
+    assert.ok(Object.keys(PUBLISH_ATTESTATIONS).includes("2026-12-07.3"), "the .3 wording stays readable");
+    assert.doesNotMatch(PUBLISH_ATTESTATION_TEXT, /\bads?\b/);
     assert.match(copy, /not the seller or a dealer/);
     assert.match(copy, /charges no fee/);
     assert.doesNotMatch(`${ui}${copy}`, /\bcall\b|schedule|50\/50|80\/20/i);
