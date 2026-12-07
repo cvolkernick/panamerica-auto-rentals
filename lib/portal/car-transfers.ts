@@ -448,7 +448,20 @@ function closeAssignmentStatement(db: PortalD1, assignment: OpenAssignment, date
     .bind(date, reason, actorId, assignment.id);
 }
 
-/** The atomic batch for an unblocked plan. Snapshots go in before the closes so the freeze applies at once. */
+/** True once migration 0013 (cars.purchase_price_cents) is applied, so the batch never names a missing column. */
+async function hasPurchasePriceColumn(db: PortalD1): Promise<boolean> {
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM pragma_table_info('cars') WHERE name = 'purchase_price_cents'`)
+    .first<{ n: number }>();
+  return Number(row?.n ?? 0) > 0;
+}
+
+/**
+ * The atomic batch for an unblocked plan. Snapshots go in before the closes so the freeze applies at once.
+ * An owner change or a retirement also clears the car's purchase price in the same batch: the price is the
+ * outgoing owner's own figure, so the new owner must not inherit it or the ROI built from it. A manager
+ * change leaves it alone (same owner).
+ */
 export async function transferStatements(db: PortalD1, plan: TransferPlan, actorId: number): Promise<D1Prepared[]> {
   const segment = plan.segment!;
   const reason = plan.reason;
@@ -486,6 +499,13 @@ export async function transferStatements(db: PortalD1, plan: TransferPlan, actor
           `UPDATE cars SET status = 'retired', retired_at = ?, retired_reason = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`
         )
         .bind(plan.date, reason, plan.carId)
+    );
+  }
+  if (plan.action !== "transfer-manager" && (await hasPurchasePriceColumn(db))) {
+    out.push(
+      db
+        .prepare(`UPDATE cars SET purchase_price_cents = NULL, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = ?`)
+        .bind(plan.carId)
     );
   }
   return out;
