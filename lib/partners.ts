@@ -3,6 +3,7 @@
  * The Partners page and the Marketplace card both call these helpers, so the name on a card always matches
  * the entry it links to. No server imports: safe for the page, the client card and the Pages Functions bundle.
  */
+import { isBlockedPartner, isBlockedPartnerSlug } from "./partners-blocklist";
 import { fleetPartners } from "./site";
 
 export type FleetPartner = (typeof fleetPartners)[number];
@@ -12,7 +13,10 @@ export const PARTNERS_PATH = "/partners/";
 
 export function findPartner(slug: unknown): FleetPartner | null {
   if (typeof slug !== "string" || slug === "") return null;
-  return fleetPartners.find((partner) => partner.slug === slug) ?? null;
+  if (isBlockedPartnerSlug(slug)) return null;
+  const partner = fleetPartners.find((entry) => entry.slug === slug);
+  if (!partner || isBlockedPartner(partner.slug, partner.name)) return null;
+  return partner;
 }
 
 export function isPartnerSlug(slug: unknown): slug is string {
@@ -39,5 +43,8 @@ export type ListedBy = { name: string; href: string };
 /** What a card shows for a partner slug, or null when the slug is not a Partners entry (so nothing can be shown). */
 export function listedByForSlug(slug: unknown): ListedBy | null {
   const partner = findPartner(slug);
-  return partner ? { name: partnerShortName(partner), href: partnerHref(partner) } : null;
+  if (!partner) return null;
+  const listedBy = { name: partnerShortName(partner), href: partnerHref(partner) };
+  if (isBlockedPartner(partner.slug, listedBy.name)) return null;
+  return listedBy;
 }

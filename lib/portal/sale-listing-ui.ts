@@ -31,6 +31,8 @@ export const MAKE_ME_SELL_PREVIEW_NOTE =
   "This is how your card will look on the Marketplace. The Marketplace page is not open yet, so nothing is public.";
 /** Publishing needs an admin-set Partners page entry (migration 0026). The API refuses and the checkbox is disabled. */
 export const PUBLISH_NEEDS_PARTNER_ERROR = "Your partner profile has to be set up before you can publish.";
+export const PUBLISH_BLOCKED_PARTNER_ERROR = "This listing can't be published.";
+export const PARTNER_SLUG_BLOCKED_ERROR = "That partner can't be linked.";
 export const PUBLISH_NEEDS_PARTNER_NOTE = "Publishing needs a Partners page entry. Panamerica sets that up.";
 /**
  * The "Publish my listing" consent checkbox (Chris 2026-12-07 2:07 AM ET). Unchecked by default; the listing is
