@@ -17,6 +17,8 @@ import { formatMonthLabel } from "@/lib/portal/ledger";
 import type { OwnerOverviewJson, OwnerVehicleDetailJson } from "@/lib/portal/owner-analytics-json";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
+import { MakeMeSell } from "./make-me-sell";
+
 /**
  * Vehicle detail (mockup 05). No guest names (Chris 12/6 #4): trips show dates, length, platform,
  * reservation id, revenue and status. Upcoming reservations show dates and platform only.
@@ -169,6 +171,8 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
           </dl>
         </Panel>
       </div>
+
+      <MakeMeSell car={data.car} />
 
       <Panel id="trips" title="Trips this month" subtitle={`${data.trips.length} trip${data.trips.length === 1 ? "" : "s"} counted on the ${monthName} statement`} accent="royal" className="mt-6">
         {data.trips.length === 0 ? (
