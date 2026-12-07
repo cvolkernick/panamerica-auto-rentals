@@ -42,6 +42,7 @@ import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
+import { routeOwnerListing } from "./sale-listing";
 import { routeCarArchiveAdmin } from "./car-archive";
 import { routeCarTransfers } from "./car-transfers";
 import { routeOwnerRepayments } from "./owner-repayments";
@@ -236,6 +237,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     if (method !== "GET") return methodNotAllowed("GET");
     return json({ cars: await listOwnerCars(ownerDb, auth.owner.id) });
   }
+
+  const ownerListing = await routeOwnerListing(request, db, path, method, auth.owner.id);
+  if (ownerListing) return ownerListing;
 
   const ownerMoney = await routeOwnerMoney(request, ownerDb, path, method, auth.owner.id);
   if (ownerMoney) return ownerMoney;
