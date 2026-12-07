@@ -43,6 +43,9 @@ import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
 import { routeOwnerListing } from "./sale-listing";
+import { parsePartnerBody, readOwnerPartnerSlug, setOwnerPartnerSlug } from "./owner-partner";
+import { fleetPartners } from "../site";
+import { partnerHeading } from "../partners";
 import { routeCarArchiveAdmin } from "./car-archive";
 import { routeCarTransfers } from "./car-transfers";
 import { routeOwnerRepayments } from "./owner-repayments";
@@ -491,6 +494,32 @@ async function routeAdmin(
     }
     const roles = (await accountRoleMap(db)).get(id) ?? { owner: true, manager: false };
     return json({ owner: { ...ownerJson(row, env), roles } });
+  }
+
+  // Which Partners-page entry this owner is (migration 0026). Admin only: the Marketplace shows "Listed by <short name>"
+  // from it, and an owner without one cannot publish. The slug must be an entry on the Partners page.
+  const partnerMatch = path.match(/^\/api\/portal\/admin\/owners\/([1-9]\d*)\/partner$/);
+  if (partnerMatch) {
+    const id = parsePathId(partnerMatch[1]);
+    if (id === null) return notFound();
+    if (method !== "GET" && method !== "POST") return methodNotAllowed("GET, POST");
+    if (!(await getOwnerById(db, id))) return notFound();
+    if (method === "GET") {
+      return json({
+        partnerSlug: await readOwnerPartnerSlug(db, id),
+        partners: fleetPartners.map((partner) => ({ slug: partner.slug, heading: partnerHeading(partner) })),
+      });
+    }
+    const body = await readJson(request);
+    if (!body.ok) return body.response;
+    const parsed = parsePartnerBody(body.value);
+    if (!parsed.ok) return validationError(parsed.fields);
+    const saved = await setOwnerPartnerSlug(db, id, parsed.slug);
+    if (!saved.ok) {
+      if (saved.reason === "not_found") return notFound();
+      return json({ error: "conflict", reason: saved.reason }, 409);
+    }
+    return json({ partnerSlug: saved.partnerSlug });
   }
 
   const ownerMatch = path.match(/^\/api\/portal\/admin\/owners\/([1-9]\d*)$/);

@@ -26,10 +26,13 @@ import { getOwnedCar } from "./db";
 import { json, readJson, validationError } from "./http";
 import { formatUsdFromCents } from "./ledger";
 import { ownerCarWindow } from "./owner-car-windows";
+import { readOwnerPartnerSlug } from "./owner-partner";
+import { listedByForSlug, type ListedBy } from "../partners";
 import {
   PUBLISH_ATTESTATION_ERROR,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
+  PUBLISH_NEEDS_PARTNER_ERROR,
   SALE_ASK_ERROR, SALE_ASK_MAX_CENTS, SALE_ASK_MIN_CENTS,
 } from "./sale-listing-ui";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
@@ -207,6 +210,10 @@ export type OwnerListingView = {
   preview: SaleListingPreview | null;
   /** True once the public Marketplace page is live. Always false until that page ships. */
   publicLive: boolean;
+  /** The owner's Partners-page entry as a card shows it ("Listed by Vivek", linked), or null when an admin has not set one. */
+  listedBy: ListedBy | null;
+  /** True when the box may be ticked: a writable window and a Partners entry. Unticking is always allowed. */
+  publishable: boolean;
 };
 
 type CarIdentity = { id: number; year: number | string; make: string; model: string };
@@ -252,9 +259,20 @@ function unpublishEventInsert(db: PortalD1, carId: number, ownerId: number): D1P
 /** An owner's view of one car's listing. A past owner never sees the current owner's listing. */
 export async function ownerListingView(db: PortalD1, car: CarIdentity, ownerId: number, readOnly: boolean): Promise<OwnerListingView> {
   const row = await readListing(db, car.id);
-  if (row === "missing_table") return { available: false, readOnly, listing: null, preview: null, publicLive: false };
+  if (row === "missing_table") {
+    return { available: false, readOnly, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false };
+  }
   const mine = row && Number(row.owner_id) === ownerId ? listingJson(row) : null;
-  return { available: true, readOnly, listing: mine, preview: mine ? listingPreview(mine, car) : null, publicLive: false };
+  const listedBy = listedByForSlug(await readOwnerPartnerSlug(db, ownerId));
+  return {
+    available: true,
+    readOnly,
+    listing: mine,
+    preview: mine ? listingPreview(mine, car) : null,
+    publicLive: false,
+    listedBy,
+    publishable: listedBy !== null && !readOnly,
+  };
 }
 
 export type SetListingResult =
@@ -440,6 +458,11 @@ export async function routeOwnerListing(
   if (!body.ok) return body.response;
   const parsed = parseSaleListing(body.value);
   if (!parsed.ok) return validationError(parsed.fields);
+  // Ticking the box needs a Partners-page entry (set by an admin): the card says "Listed by <short name>" and links to it.
+  // Unticking, setting a price and clearing never need one, so an owner can always take an ad down.
+  if (parsed.value.published === true && (await readOwnerPartnerSlug(db, ownerId)) === null) {
+    return validationError({ published: PUBLISH_NEEDS_PARTNER_ERROR });
+  }
   const saved = await setSaleListing(db, carId, ownerId, parsed.value);
   if (!saved.ok) {
     return json({ error: "conflict", reason: saved.reason }, 409);

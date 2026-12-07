@@ -16,10 +16,22 @@ export const MAKE_ME_SELL_INTRO =
   "The price you would accept if someone offered to buy this car. It is an asking price, not a binding offer.";
 export const MAKE_ME_SELL_PRIVATE =
   "Your price is private until you tick the box below. It then shows on the Marketplace as your own ad, under your partner name from the Partners page and linked to your entry there. Your contact details stay private. Unticking takes it down, and the price stays saved either way.";
-export const MAKE_ME_SELL_DISCLAIMER =
-  "Listed by owner. Panamerica is not the seller or a dealer, charges no fee, and is not a party to the sale.";
+/** The card disclaimer (Grok FL research 2:20 AM ET, final). The same words render on the public card and the owner preview. */
+export const MARKETPLACE_CARD_DISCLAIMER =
+  "Listed by the owner. Panamerica is not the advertiser or the seller, charges no fee, and is not a party to the sale. This is not Panamerica inventory.";
+export const MAKE_ME_SELL_DISCLAIMER = MARKETPLACE_CARD_DISCLAIMER;
+export const MARKETPLACE_TERMS_LINE = "Buyers sign Panamerica's standard Fleet Management agreement.";
+export const MARKETPLACE_CONTACT_LABEL = "Contact the owner";
+export const MARKETPLACE_EMPTY = "No cars listed right now.";
+export const MARKETPLACE_INTRO =
+  "Asking prices are not offers. Each listing is the owner's own ad. Panamerica only hosts the page and introduces interested people to the owner; Panamerica is not the advertiser or the seller, takes no fee, and these cars are not Panamerica inventory. Figures, when shown, come from Panamerica's records for the current owner's period and exclude financing, taxes and depreciation; they are not a guarantee. Buyers who want the car to stay in the fleet sign Panamerica's standard Fleet Management agreement.";
+export const MARKETPLACE_INQUIRY_INTRO =
+  "This message goes to Panamerica, which will introduce you to the owner of this listing. The owner's email and phone are not shown here.";
 export const MAKE_ME_SELL_PREVIEW_NOTE =
   "This is how your card will look on the Marketplace. The Marketplace page is not open yet, so nothing is public.";
+/** Publishing needs an admin-set Partners page entry (migration 0026). The API refuses and the checkbox is disabled. */
+export const PUBLISH_NEEDS_PARTNER_ERROR = "Your partner profile has to be set up before you can publish.";
+export const PUBLISH_NEEDS_PARTNER_NOTE = "Publishing needs a Partners page entry. Panamerica sets that up.";
 /**
  * The "Publish my listing" consent checkbox (Chris 2026-12-07 2:07 AM ET). Unchecked by default; the listing is
  * public only while it is checked. The server logs the exact text and version in car_sale_listing_events when it
