@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
-import { PortalCarPhoto } from "@/components/portal/car-photo";
+import { ListingCard } from "@/components/marketplace/listing-card";
 import { Panel } from "@/components/portal/owner-ui";
 import { PortalField, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
@@ -12,12 +12,12 @@ import type { OwnerListingView } from "@/lib/portal/sale-listing";
 import {
   askInputToCents,
   centsToAskInput,
-  MAKE_ME_SELL_DISCLAIMER,
   MAKE_ME_SELL_INTRO,
   MAKE_ME_SELL_PREVIEW_NOTE,
   MAKE_ME_SELL_PRIVATE,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
+  PUBLISH_NEEDS_PARTNER_NOTE,
   SALE_ASK_ERROR,
 } from "@/lib/portal/sale-listing-ui";
 
@@ -125,6 +125,8 @@ export function MakeMeSell({ car }: { car: Car }) {
   }
 
   const preview = view.preview;
+  // Ticking needs a Partners-page entry (an admin sets it). Unticking is always possible, so a published ad can be taken down.
+  const needsPartner = !view.publishable && !listing?.published;
   return (
     <Panel
       id="make-me-sell"
@@ -175,12 +177,17 @@ export function MakeMeSell({ car }: { car: Car }) {
               type="checkbox"
               data-publish-consent
               checked={listing ? listing.published : consent}
-              disabled={saving}
+              disabled={saving || needsPartner}
               onChange={(event) => void onConsent(event.target.checked)}
               className="mt-1 size-4 shrink-0 accent-red"
             />
             <span>{PUBLISH_ATTESTATION_TEXT}</span>
           </label>
+          {needsPartner ? (
+            <p className="mt-2 max-w-2xl text-sm text-white/65" data-publish-needs-partner role="status">
+              {PUBLISH_NEEDS_PARTNER_NOTE}
+            </p>
+          ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
             <Button type="submit" className={primaryButton} disabled={saving}>
               {saving ? "Saving" : listing ? "Update price" : "Save price"}
@@ -200,19 +207,19 @@ export function MakeMeSell({ car }: { car: Car }) {
       )}
 
       {preview ? (
-        <div className="mt-6 grid gap-5 sm:grid-cols-[16rem_minmax(0,1fr)]" data-listing-preview>
-          <div className="overflow-hidden rounded-lg bg-navy ring-1 ring-white/15">
-            <PortalCarPhoto year={preview.year} make={preview.make} model={preview.model} size="card" />
-            <div className="p-4">
-              <p className="font-heading text-xs tracking-[0.24em] text-gold">{preview.year}</p>
-              <p className="mt-1 text-lg font-bold text-white">
-                {preview.make} {preview.model}
-              </p>
-              <p className="mt-2 text-2xl font-bold text-white tabular-nums">{preview.askLabel}</p>
-              <p className="mt-1 text-xs tracking-[0.12em] text-white/50 uppercase">Asking · Listed by your partner name</p>
-              <p className="mt-3 border-t border-white/10 pt-2 text-xs text-white/45">{MAKE_ME_SELL_DISCLAIMER}</p>
-            </div>
-          </div>
+        <div className="mt-6 grid gap-5 sm:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]" data-listing-preview>
+          <ListingCard
+            preview
+            listing={{
+              ref: preview.publicRef,
+              year: preview.year,
+              make: preview.make,
+              model: preview.model,
+              askLabel: preview.askLabel,
+              state: preview.state,
+              listedBy: view.listedBy,
+            }}
+          />
           <div className="text-sm leading-relaxed text-white/65">
             <p className="text-white/85">{MAKE_ME_SELL_PREVIEW_NOTE}</p>
             <p className="mt-3 font-semibold text-white">Never shown:</p>
