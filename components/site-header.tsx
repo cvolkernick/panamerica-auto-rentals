@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button";
 import { cyberfleetNav, nav, signInNav } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
+// The full nav (nine links, Contact, Cyber Fleet, Sign in) is nowrap and shrink-0. Link padding is px-2 and tracking is 0.10em so the row fits in the max-w-6xl bar with at least the pre-Marketplace logo gap. It collapses to the Menu button below 1180px.
 export function SiteHeader() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -18,7 +19,7 @@ export function SiteHeader() {
       <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-4 px-4 sm:px-6">
         <Link
           href="/"
-          className="flex items-center gap-3 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
+          className="flex shrink-0 items-center gap-3 rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold"
           onClick={() => setOpen(false)}
         >
           <Image
@@ -39,7 +40,7 @@ export function SiteHeader() {
 
         <nav
           aria-label="Primary"
-          className="hidden items-center gap-1 md:flex"
+          className="hidden shrink-0 items-center gap-0.5 min-[1180px]:flex"
         >
           {nav.map((item) => {
             const active =
@@ -51,7 +52,7 @@ export function SiteHeader() {
                 key={item.href}
                 href={item.href}
                 className={cn(
-                  "rounded-md px-3 py-2 font-heading text-sm tracking-[0.14em] uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold",
+                  "whitespace-nowrap rounded-md px-2 py-2 font-heading text-sm tracking-[0.10em] uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold",
                   active
                     ? "text-white"
                     : "text-white/65 hover:text-white"
@@ -63,14 +64,14 @@ export function SiteHeader() {
           })}
           <Button
             asChild
-            className="ml-2 h-9 bg-red px-4 font-heading tracking-[0.16em] text-white uppercase hover:bg-red/90"
+            className="ml-2 h-9 shrink-0 whitespace-nowrap bg-red px-4 font-heading tracking-[0.16em] text-white uppercase hover:bg-red/90"
           >
             <Link href="/contact">Contact</Link>
           </Button>
           <Link
             href={cyberfleetNav.href}
             className={cn(
-              "ml-1 rounded-md px-2 py-2 font-heading text-[0.65rem] tracking-[0.16em] uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold",
+              "ml-1 shrink-0 whitespace-nowrap rounded-md px-2 py-2 font-heading text-[0.65rem] tracking-[0.16em] uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold",
               pathname.startsWith(cyberfleetNav.href)
                 ? "text-white/70"
                 : "text-white/40 hover:text-white/65"
@@ -81,7 +82,7 @@ export function SiteHeader() {
           <Link
             href={signInNav.href}
             className={cn(
-              "rounded-md px-2 py-2 font-heading text-[0.65rem] tracking-[0.16em] uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold",
+              "shrink-0 whitespace-nowrap rounded-md px-2 py-2 font-heading text-[0.65rem] tracking-[0.16em] uppercase transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold",
               pathname.startsWith(signInNav.match)
                 ? "text-white"
                 : "text-white/65 hover:text-white"
@@ -95,7 +96,7 @@ export function SiteHeader() {
           type="button"
           variant="outline"
           size="sm"
-          className="h-9 min-w-[4.5rem] border-white/20 bg-transparent px-3 font-heading tracking-[0.14em] text-white uppercase hover:bg-white/10 md:hidden"
+          className="h-9 min-w-[4.5rem] border-white/20 bg-transparent px-3 font-heading tracking-[0.14em] text-white uppercase hover:bg-white/10 min-[1180px]:hidden"
           aria-expanded={open}
           aria-controls="mobile-nav"
           onClick={() => setOpen((value) => !value)}
@@ -108,7 +109,7 @@ export function SiteHeader() {
         <nav
           id="mobile-nav"
           aria-label="Mobile"
-          className="border-t border-white/10 bg-navy px-4 py-3 md:hidden"
+          className="border-t border-white/10 bg-navy px-4 py-3 min-[1180px]:hidden"
         >
           <ul className="flex flex-col gap-1">
             {nav.map((item) => (

@@ -11,6 +11,7 @@ const PUBLIC_PATHS = [
   "/drivers",
   "/fleet",
   "/partners",
+  "/marketplace",
   "/management",
   "/services",
 ] as const;

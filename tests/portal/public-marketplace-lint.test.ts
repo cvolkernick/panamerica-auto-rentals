@@ -128,30 +128,39 @@ describe("public code never reads private columns", () => {
   });
 });
 
-describe("hidden until go-live", () => {
-  test("not in the sitemap, nav, header or footer", () => {
-    assert.doesNotMatch(readFileSync("app/sitemap.ts", "utf8"), /marketplace/i);
-    assert.equal(nav.some((item) => /marketplace/i.test(item.href) || /marketplace/i.test(item.label)), false);
-    for (const path of ["components/site-header.tsx", "components/site-footer.tsx", "app/robots.ts"]) {
-      assert.doesNotMatch(readFileSync(path, "utf8"), /marketplace/i, path);
+describe("live since go-live (PR5)", () => {
+  test("in the sitemap and the shared nav (header and footer both render it), and robots does not block it", () => {
+    assert.match(readFileSync("app/sitemap.ts", "utf8"), /"\/marketplace"/);
+    assert.deepEqual(nav.filter((item) => /marketplace/i.test(item.href)), [{ href: "/marketplace", label: "Marketplace" }]);
+    assert.ok(nav.findIndex((item) => item.href === "/marketplace") > nav.findIndex((item) => item.href === "/partners"));
+    for (const path of ["components/site-header.tsx", "components/site-footer.tsx"]) {
+      assert.match(readFileSync(path, "utf8"), /nav\.map\(/, path);
     }
+    const robots = readFileSync("app/robots.ts", "utf8");
+    assert.doesNotMatch(robots, /marketplace/i);
+    assert.match(robots, /allow:\s*"\/"/);
   });
 
-  test("nothing outside the Marketplace pages links to /marketplace (the card's inquiry link lives in the Marketplace components)", () => {
+  test("outside the Marketplace pages, only the shared nav source and the sitemap link to /marketplace", () => {
     const linkers: string[] = [];
     for (const path of [...files("app"), ...files("components"), ...files("lib")]) {
       if (/^(app\/marketplace|components\/marketplace)\//.test(path)) continue;
       if (/["'`]\/marketplace[/"'`?#]/.test(readFileSync(path, "utf8"))) linkers.push(path);
     }
-    assert.deepEqual(linkers, []);
+    assert.deepEqual(linkers.sort(), ["app/sitemap.ts", "lib/site.ts"]);
   });
 
-  test("both pages are noindex, the headers say so, and the feed is routed to its Function", () => {
-    assert.match(readFileSync("app/marketplace/page.tsx", "utf8"), /robots: \{ index: false, follow: false \}/);
+  test("the Marketplace page is indexable with OG metadata; only the inquiry page stays noindex; the feed is routed to its Function", () => {
+    const page = readFileSync("app/marketplace/page.tsx", "utf8");
+    assert.doesNotMatch(page, /noindex|index: false|robots:/);
+    assert.match(page, /\.\.\.socialMetadata\(\{/);
+    assert.match(page, /path: "\/marketplace"/);
     assert.match(readFileSync("app/marketplace/inquire/page.tsx", "utf8"), /robots: \{ index: false, follow: false \}/);
     const headers = readFileSync("public/_headers", "utf8");
-    assert.match(headers, /\/marketplace\/\n\s+X-Robots-Tag: noindex, nofollow/);
-    assert.match(headers, /\/marketplace\/\*\n\s+X-Robots-Tag: noindex, nofollow/);
+    assert.doesNotMatch(headers, /^\/marketplace\/\n/m);
+    assert.doesNotMatch(headers, /^\/marketplace\/\*\n/m);
+    assert.match(headers, /^\/marketplace\/inquire\/\n\s+X-Robots-Tag: noindex, nofollow/m);
+    assert.match(headers, /^\/marketplace\/inquire\/\*\n\s+X-Robots-Tag: noindex, nofollow/m);
     const routes = JSON.parse(readFileSync("public/_routes.json", "utf8")) as FunctionRoutes;
     assert.equal(functionsInvokedFor("/api/public/marketplace", routes), true);
     assert.equal(functionsInvokedFor("/marketplace/", routes), false, "pages stay static");

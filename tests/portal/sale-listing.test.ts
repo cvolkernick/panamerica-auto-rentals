@@ -400,7 +400,8 @@ describe("placement and migration hygiene", () => {
     assert.match(vehicle, /<MakeMeSell car=\{data\.car\} \/>/);
     assert.doesNotMatch(readFileSync("app/owner/owner-portal.tsx", "utf8"), /MakeMeSell|make-me-sell/);
     for (const path of ["app/sitemap.ts", "lib/site.ts", "components/site-header.tsx", "components/site-footer.tsx"]) {
-      assert.doesNotMatch(readFileSync(path, "utf8"), /marketplace|car_sale_listing|sale-listing/i, path);
+      // The Marketplace link itself is allowed since go-live (PR5); the sale-listing tables and modules stay out of these files.
+      assert.doesNotMatch(readFileSync(path, "utf8"), /car_sale_listing|sale-listing/i, path);
     }
   });
 

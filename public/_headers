@@ -32,12 +32,13 @@
   X-Robots-Tag: noindex
   X-Content-Type-Options: nosniff
 
-# Marketplace: noindex, unlinked and absent from the sitemap until go-live. The Pages Function
-# for /api/public/marketplace sets its own X-Robots-Tag, because _headers does not apply to Function responses.
-/marketplace/
+# Marketplace: /marketplace/ is live and indexable (sitemap, nav, footer). Only the per-listing inquiry page stays
+# noindex. The Pages Function for /api/public/marketplace sets its own X-Robots-Tag, because _headers does not apply
+# to Function responses.
+/marketplace/inquire/
   X-Robots-Tag: noindex, nofollow
 
-/marketplace/*
+/marketplace/inquire/*
   X-Robots-Tag: noindex, nofollow
 
 # Installable app. sw.js must never be cached long, or updates (and the
