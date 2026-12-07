@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { Button } from "@/components/ui/button";
+import { partnerHeading } from "@/lib/partners";
 import { SITE_NAME, socialMetadata } from "@/lib/seo";
 import {
   fleetPartners,
@@ -36,8 +37,9 @@ export default function PartnersPage() {
         {fleetPartners.map((partner) => (
           <li key={partner.slug}>
             <article
+              id={partner.slug}
               className={cn(
-                "rounded-xl border-l-4 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8",
+                "scroll-mt-24 rounded-xl border-l-4 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8",
                 planAccentBorder[partner.accent]
               )}
             >
@@ -55,10 +57,7 @@ export default function PartnersPage() {
                   : null}
               </p>
               <h2 className="mt-2 text-2xl font-bold text-white">
-                {partner.name}
-                {"shortName" in partner && partner.shortName
-                  ? ` (${partner.shortName})`
-                  : null}
+                {partnerHeading(partner)}
               </h2>
               {partner.note ? (
                 <p className="mt-4 text-base leading-relaxed text-white/75">

@@ -9,17 +9,19 @@ import { Textarea } from "@/components/ui/textarea";
 
 type ContactFormProps = {
   email: string;
+  /** Replaces the default mail subject (for example a Marketplace inquiry about one listing). */
+  subject?: string;
 };
 
-export function ContactForm({ email }: ContactFormProps) {
+export function ContactForm({ email, subject: fixedSubject }: ContactFormProps) {
   const [name, setName] = useState("");
   const [fromEmail, setFromEmail] = useState("");
   const [message, setMessage] = useState("");
 
   const mailto = useMemo(() => {
-    const subject = name.trim()
-      ? `Inquiry from ${name.trim()}`
-      : "Inquiry from the Panamerica site";
+    const subject =
+      fixedSubject ??
+      (name.trim() ? `Inquiry from ${name.trim()}` : "Inquiry from the Panamerica site");
     const body = [
       name.trim() ? `Name: ${name.trim()}` : null,
       fromEmail.trim() ? `Email: ${fromEmail.trim()}` : null,
@@ -30,7 +32,7 @@ export function ContactForm({ email }: ContactFormProps) {
       .join("\n");
 
     return `mailto:${email}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
-  }, [email, fromEmail, message, name]);
+  }, [email, fixedSubject, fromEmail, message, name]);
 
   return (
     <form
