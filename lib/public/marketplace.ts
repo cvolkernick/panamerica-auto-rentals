@@ -9,6 +9,7 @@
  * This file never touches identifiers or private owner data, and a CI check keeps it that way (tests/portal/public-marketplace-lint.test.ts).
  */
 import { listedByForSlug, type ListedBy } from "../partners";
+import { isBlockedListedBy, isBlockedPartner } from "../partners-blocklist";
 
 /** The most cards one response carries. */
 export const MARKETPLACE_MAX_LISTINGS = 60;
@@ -57,8 +58,9 @@ export function formatAsk(askCents: number): string {
 
 /** One card, or null when the row cannot be shown (bad ref, unknown state, no Partners entry, odd price). */
 export function buildMarketplaceListing(row: MarketplaceRow): MarketplaceListing | null {
+  if (isBlockedPartner(row.partner_slug)) return null;
   const listedBy = listedByForSlug(row.partner_slug);
-  if (!listedBy) return null;
+  if (!listedBy || isBlockedListedBy(listedBy)) return null;
   if (!isMarketplaceRef(row.public_ref)) return null;
   if (row.state !== "ok" && row.state !== "pending") return null;
   const askCents = Number(row.ask_cents);

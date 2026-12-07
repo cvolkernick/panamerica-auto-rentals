@@ -46,6 +46,7 @@ import { routeOwnerListing } from "./sale-listing";
 import { parsePartnerBody, readOwnerPartnerSlug, setOwnerPartnerSlug } from "./owner-partner";
 import { fleetPartners } from "../site";
 import { partnerHeading } from "../partners";
+import { isBlockedPartnerSlug } from "../partners-blocklist";
 import { routeCarArchiveAdmin } from "./car-archive";
 import { routeCarTransfers } from "./car-transfers";
 import { routeOwnerRepayments } from "./owner-repayments";
@@ -507,7 +508,7 @@ async function routeAdmin(
     if (method === "GET") {
       return json({
         partnerSlug: await readOwnerPartnerSlug(db, id),
-        partners: fleetPartners.map((partner) => ({ slug: partner.slug, heading: partnerHeading(partner) })),
+        partners: fleetPartners.filter((partner) => !isBlockedPartnerSlug(partner.slug)).map((partner) => ({ slug: partner.slug, heading: partnerHeading(partner) })),
       });
     }
     const body = await readJson(request);

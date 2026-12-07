@@ -26,12 +26,13 @@ import { getOwnedCar } from "./db";
 import { json, readJson, validationError } from "./http";
 import { formatUsdFromCents } from "./ledger";
 import { ownerCarWindow } from "./owner-car-windows";
-import { readOwnerPartnerSlug } from "./owner-partner";
+import { ownerPublishBlock, readOwnerPartnerSlug } from "./owner-partner";
 import { listedByForSlug, type ListedBy } from "../partners";
 import {
   PUBLISH_ATTESTATION_ERROR,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
+  PUBLISH_BLOCKED_PARTNER_ERROR,
   PUBLISH_NEEDS_PARTNER_ERROR,
   SALE_ASK_ERROR, SALE_ASK_MAX_CENTS, SALE_ASK_MIN_CENTS,
 } from "./sale-listing-ui";
@@ -460,8 +461,11 @@ export async function routeOwnerListing(
   if (!parsed.ok) return validationError(parsed.fields);
   // Ticking the box needs a Partners-page entry (set by an admin): the card says "Listed by <short name>" and links to it.
   // Unticking, setting a price and clearing never need one, so an owner can always take an ad down.
-  if (parsed.value.published === true && (await readOwnerPartnerSlug(db, ownerId)) === null) {
-    return validationError({ published: PUBLISH_NEEDS_PARTNER_ERROR });
+  // A blocked partner (slug or name) is refused even if a row already has a slug.
+  if (parsed.value.published === true) {
+    const block = await ownerPublishBlock(db, ownerId);
+    if (block === "blocked") return validationError({ published: PUBLISH_BLOCKED_PARTNER_ERROR });
+    if (block === "needs_partner") return validationError({ published: PUBLISH_NEEDS_PARTNER_ERROR });
   }
   const saved = await setSaleListing(db, carId, ownerId, parsed.value);
   if (!saved.ok) {

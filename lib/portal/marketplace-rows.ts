@@ -8,9 +8,13 @@
  */
 import type { PortalD1 } from "./d1";
 import type { MarketplaceRow } from "../public/marketplace";
+import { isBlockedPartner } from "../partners-blocklist";
+
+type MarketplaceQueryRow = MarketplaceRow & { owner_name: string };
 
 const MARKETPLACE_SQL = `SELECT l.public_ref AS public_ref, l.ask_cents AS ask_cents, l.state AS state,
-       c.year AS year, c.make AS make, c.model AS model, o.partner_slug AS partner_slug
+       c.year AS year, c.make AS make, c.model AS model, o.partner_slug AS partner_slug,
+       o.name AS owner_name
   FROM car_sale_listings l
   JOIN cars c ON c.id = l.car_id AND c.owner_id = l.owner_id
   JOIN owners o ON o.id = l.owner_id
@@ -26,7 +30,10 @@ const MARKETPLACE_SQL = `SELECT l.public_ref AS public_ref, l.ask_cents AS ask_c
 /** Rows for the public page. Empty before migrations 0025 and 0026 are applied (a missing table or column is not an error). */
 export async function loadMarketplaceRows(db: PortalD1): Promise<MarketplaceRow[]> {
   try {
-    return (await db.prepare(MARKETPLACE_SQL).all<MarketplaceRow>()).results;
+    const rows = (await db.prepare(MARKETPLACE_SQL).all<MarketplaceQueryRow>()).results;
+    return rows
+      .filter((row) => !isBlockedPartner(row.partner_slug, row.owner_name))
+      .map(({ owner_name: _ownerName, ...row }) => row);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/no such (table|column)/i.test(message)) return [];
