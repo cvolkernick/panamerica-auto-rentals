@@ -81,7 +81,7 @@ describe("Marketplace copy and surface lint", () => {
     );
     assert.equal(MARKETPLACE_TERMS_LINE, "Buyers sign Panamerica's standard Fleet Management agreement.");
     assert.equal(MARKETPLACE_CONTACT_LABEL, "Contact the owner");
-    assert.equal(MARKETPLACE_EMPTY, "No cars listed right now.");
+    assert.equal(MARKETPLACE_EMPTY, "No cars listed right now. Check back soon for new listings.");
     assert.equal(
       MARKETPLACE_INQUIRY_INTRO,
       "This message goes to Panamerica, which will introduce you to the owner of this listing. The owner's email and phone are not shown here."

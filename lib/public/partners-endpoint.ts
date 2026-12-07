@@ -1,0 +1,70 @@
+/**
+ * GET /api/public/partners: the public names behind the Partners page. Unauthenticated, GET and HEAD only, no query
+ * parameters read. Not gated by MARKETPLACE_PUBLIC (the Partners page is already public), but it exposes only the owners
+ * who are on /partners/ today, plus, while MARKETPLACE_PUBLIC is "1", owners with a live Marketplace listing so the
+ * card's "Listed by" link has an anchor to land on. Body: { owners: [{ slug, name, partner }] }. Noindex, cached for a
+ * minute at the edge so a rename shows up quickly.
+ */
+import type { PortalD1 } from "../portal/d1";
+import {
+  loadPartnerOwnerRows,
+  PARTNER_ACCOUNTS,
+} from "../portal/partner-owner-rows";
+import {
+  buildPartnerOwners,
+  type PartnerOwnerKey,
+  type PartnerOwnersResponse,
+} from "./partner-owners";
+
+export type PartnersEnv = { DB?: PortalD1; MARKETPLACE_PUBLIC?: string };
+
+const BASE_HEADERS = {
+  "content-type": "application/json; charset=utf-8",
+  "x-robots-tag": "noindex",
+  "x-content-type-options": "nosniff",
+};
+
+function reply(
+  body: unknown,
+  status: number,
+  cache: string,
+  extra: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...BASE_HEADERS, "cache-control": cache, ...extra },
+  });
+}
+
+export async function handlePartners(
+  request: Request,
+  env: PartnersEnv,
+  accounts: Readonly<Record<PartnerOwnerKey, number>> = PARTNER_ACCOUNTS,
+): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return reply({ error: "method_not_allowed" }, 405, "no-store", {
+      allow: "GET, HEAD",
+    });
+  }
+  if (!env.DB)
+    return reply(
+      { owners: [] } satisfies PartnersResponseShape,
+      200,
+      "public, s-maxage=60",
+    );
+  try {
+    const rows = await loadPartnerOwnerRows(env.DB, {
+      includeListings: env.MARKETPLACE_PUBLIC === "1",
+      accounts,
+    });
+    return reply(
+      { owners: buildPartnerOwners(rows) } satisfies PartnersResponseShape,
+      200,
+      "public, s-maxage=60",
+    );
+  } catch {
+    return reply({ error: "server_error" }, 500, "no-store");
+  }
+}
+
+type PartnersResponseShape = PartnerOwnersResponse;

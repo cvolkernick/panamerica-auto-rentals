@@ -22,7 +22,7 @@ export const MARKETPLACE_CARD_DISCLAIMER =
 export const MAKE_ME_SELL_DISCLAIMER = MARKETPLACE_CARD_DISCLAIMER;
 export const MARKETPLACE_TERMS_LINE = "Buyers sign Panamerica's standard Fleet Management agreement.";
 export const MARKETPLACE_CONTACT_LABEL = "Contact the owner";
-export const MARKETPLACE_EMPTY = "No cars listed right now.";
+export const MARKETPLACE_EMPTY = "No cars listed right now. Check back soon for new listings.";
 export const MARKETPLACE_INTRO =
   "Asking prices are not offers. Each listing is posted by the owner. Panamerica only hosts the page and introduces interested people to the owner; Panamerica is not the advertiser or the seller, takes no fee, and these cars are not Panamerica inventory. Figures, when shown, come from Panamerica's records for the current owner's period and exclude financing, taxes and depreciation; they are not a guarantee. Buyers who want the car to stay in the fleet sign Panamerica's standard Fleet Management agreement.";
 export const MARKETPLACE_INQUIRY_INTRO =
