@@ -35,6 +35,7 @@ import {
   tripsForCars,
 } from "./managers";
 import { ownerCarWindow } from "./owner-car-windows";
+import { saleListingClearStatements } from "./sale-listing";
 import { listOwnerRepayments } from "./owner-repayments";
 import { listOwnerVisibleCars } from "./owner-visible-cars";
 import { carStatementTotals, fleetStatement } from "./statement-store";
@@ -469,6 +470,8 @@ export async function transferStatements(db: PortalD1, plan: TransferPlan, actor
   if (plan.action !== "transfer-manager") {
     // Legacy payouts with no owner_id stay with the outgoing owner (before the freeze lands).
     out.push(db.prepare(`UPDATE payouts SET owner_id = ? WHERE car_id = ? AND owner_id IS NULL`).bind(segment.owner_id, plan.carId));
+    // The seller's Marketplace ad ends with their ownership (or the car's retirement): event row, then delete.
+    out.push(...(await saleListingClearStatements(db, plan.carId, plan.action, actorId)));
   }
   for (const snap of plan.snapshots) out.push(await snapshotStatement(db, plan.carId, snap, reason, actorId));
   if (plan.action === "transfer-owner") {
