@@ -31,10 +31,8 @@ export const MAKE_ME_SELL_PREVIEW_NOTE =
   "This is how your card will look on the Marketplace. The Marketplace page is not open yet, so nothing is public.";
 /** Publishing needs a usable public name (set on the Account page, or the first-name-and-initial default) and migration 0026. */
 export const PUBLISH_NEEDS_NAME_ERROR = "Set a public name on your Account page before you can publish.";
-export const PUBLISH_BLOCKED_ERROR = "This listing can't be published.";
 export const PUBLISH_UNAVAILABLE_ERROR = "Publishing isn't open yet.";
 export const PUBLISH_NEEDS_NAME_NOTE = "Set a public name on your Account page to publish. It is the name shown on your card.";
-export const PUBLISH_BLOCKED_NOTE = "Publishing isn't available for this account.";
 export const PUBLISH_UNAVAILABLE_NOTE = "Publishing isn't open yet.";
 export const MAKE_ME_SELL_NAME_NOTE = "Shown as your public name. Change it on your Account page.";
 /**

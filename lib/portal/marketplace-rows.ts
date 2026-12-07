@@ -3,11 +3,10 @@
  * owner and the car. A listing is shown only when ALL of these hold: the owner ticked "Publish my listing"
  * (published_at and attested_at set), the row is not hidden, the car is active and still belongs to the listing's owner
  * (a transfer or retire deletes the row in the same batch, this is the second lock), the owner has a stable public slug
- * (migration 0026), the owner has an effective public display name that is valid and not on the blocklist, and the row
+ * (migration 0026), the owner has an effective public display name that is valid, and the row
  * is the named kind (show_owner_name = 1). Ordered newest published first; the cap is applied after the name check.
  *
- * The owner's legal name is read here ONLY to derive the default ("Mike V.") and to apply the blocklist to the owner
- * record. It is dropped before the row leaves this file, so nothing downstream can publish it.
+ * The owner's legal name is read here ONLY to derive the default ("Mike V."). It is dropped before the row leaves this file, so nothing downstream can publish it.
  */
 import type { PortalD1 } from "./d1";
 import type { MarketplaceRow } from "../public/marketplace";
@@ -40,7 +39,7 @@ export async function loadMarketplaceRows(db: PortalD1): Promise<MarketplaceRow[
     const out: MarketplaceRow[] = [];
     for (const { owner_name, display_name, ...row } of rows) {
       const effective = effectiveDisplayName(owner_name, display_name);
-      if (effective.blocked || !effective.name) continue;
+      if (!effective.name) continue;
       out.push({ ...row, listed_by_name: effective.name });
     }
     return out;

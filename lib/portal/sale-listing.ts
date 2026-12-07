@@ -32,7 +32,6 @@ import {
   PUBLISH_ATTESTATION_ERROR,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
-  PUBLISH_BLOCKED_ERROR,
   PUBLISH_NEEDS_NAME_ERROR,
   PUBLISH_UNAVAILABLE_ERROR,
   SALE_ASK_ERROR, SALE_ASK_MAX_CENTS, SALE_ASK_MIN_CENTS,
@@ -268,7 +267,7 @@ export async function ownerListingView(db: PortalD1, car: CarIdentity, ownerId: 
   }
   const mine = row && Number(row.owner_id) === ownerId ? listingJson(row) : null;
   const name = await readOwnerPublicName(db, ownerId);
-  const publishBlock: OwnerPublishBlock = !name.available ? "unavailable" : name.blocked ? "blocked" : name.effectiveName ? null : "no_name";
+  const publishBlock: OwnerPublishBlock = !name.available ? "unavailable" : name.effectiveName ? null : "no_name";
   const listedBy: ListedBy | null = name.effectiveName ? { name: name.effectiveName, href: name.href ?? PARTNERS_PATH } : null;
   return {
     available: true,
@@ -466,11 +465,9 @@ export async function routeOwnerListing(
   const parsed = parseSaleListing(body.value);
   if (!parsed.ok) return validationError(parsed.fields);
   // Ticking the box needs a usable public name (the owner's own, or the first-name-and-initial default) that is not on
-  // the blocklist, and migration 0026. Unticking, setting a price and clearing never need one, so an owner can always
-  // take an ad down. A blocked owner record or name is refused whatever the display name says.
+  // migration 0026. Unticking, setting a price and clearing never need one, so an owner can always take an ad down.
   if (parsed.value.published === true) {
     const block = await ownerPublishBlock(db, ownerId);
-    if (block === "blocked") return validationError({ published: PUBLISH_BLOCKED_ERROR });
     if (block === "no_name") return validationError({ published: PUBLISH_NEEDS_NAME_ERROR });
     if (block === "unavailable") return validationError({ published: PUBLISH_UNAVAILABLE_ERROR });
     await ensureOwnerPublicSlug(db, ownerId);

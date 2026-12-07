@@ -8,7 +8,6 @@
  * the seller, charges no fee, and these are not Panamerica inventory. No contact details of any kind are published.
  * This file never touches identifiers or private owner data, and a CI check keeps it that way (tests/portal/public-marketplace-lint.test.ts).
  */
-import { isBlockedListedBy } from "../partners-blocklist";
 import { isPublicSlug, partnersHref, validateDisplayName, type ListedBy } from "../portal/public-name";
 
 /** The most cards one response carries. */
@@ -65,11 +64,10 @@ export function formatAsk(askCents: number): string {
 /** One card, or null when the row cannot be shown (bad ref, unknown state, no usable public name, odd price). */
 export function buildMarketplaceListing(row: MarketplaceRow): MarketplaceListing | null {
   if (!isPublicSlug(row.public_slug)) return null;
-  // Re-validated here: a name that fails today's rules (or is blocked) never reaches a card, whatever the table holds.
+  // Re-validated here: a name that fails today's rules never reaches a card, whatever the table holds.
   const name = validateDisplayName(row.listed_by_name);
   if (!name.ok) return null;
   const listedBy: ListedBy = { name: name.value, href: partnersHref(row.public_slug) };
-  if (isBlockedListedBy(listedBy)) return null;
   if (!isMarketplaceRef(row.public_ref)) return null;
   if (row.state !== "ok" && row.state !== "pending") return null;
   const askCents = Number(row.ask_cents);
