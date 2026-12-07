@@ -1,5 +1,6 @@
 "use client";
 
+import { isBlockedListedBy } from "@/lib/partners-blocklist";
 import { MARKETPLACE_EMPTY } from "@/lib/portal/sale-listing-ui";
 
 import { ListingCard } from "./listing-card";
@@ -21,7 +22,8 @@ export function MarketplaceList() {
       </p>
     );
   }
-  if (state.listings.length === 0) {
+  const listings = state.listings.filter((listing) => !isBlockedListedBy(listing.listedBy));
+  if (listings.length === 0) {
     return (
       <p className="mt-10 text-base text-white/70" role="status" data-marketplace-empty="">
         {MARKETPLACE_EMPTY}
@@ -30,7 +32,7 @@ export function MarketplaceList() {
   }
   return (
     <ul className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-      {state.listings.map((listing) => (
+      {listings.map((listing) => (
         <li key={listing.ref}>
           <ListingCard listing={listing} />
         </li>

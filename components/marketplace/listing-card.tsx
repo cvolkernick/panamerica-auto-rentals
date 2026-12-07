@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { fleetPhotoForCar } from "@/lib/portal/fleet-photo";
+import { isBlockedListedBy } from "@/lib/partners-blocklist";
 import {
   MARKETPLACE_CARD_DISCLAIMER,
   MARKETPLACE_CONTACT_LABEL,
@@ -31,6 +32,7 @@ const contactDisabledClass =
  * Panamerica is not the advertiser or the seller. No phone, no plate, no VIN, no owner contact: nothing here can be one.
  */
 export function ListingCard({ listing, preview = false }: { listing: ListingCardData; preview?: boolean }) {
+  if (isBlockedListedBy(listing.listedBy)) return null;
   const photo = fleetPhotoForCar({ year: listing.year, make: listing.make, model: listing.model });
   const pending = listing.state === "pending";
   return (
