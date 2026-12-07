@@ -158,7 +158,7 @@ test("old plans URLs redirect exactly and stay outside Functions", () => {
 
 test("functions are not invoked for public routes", () => {
   const routes = JSON.parse(source("public/_routes.json")) as FunctionRoutes;
-  assert.deepEqual(routes.include, ["/owner", "/owner/*", "/manager", "/manager/*", "/admin", "/admin/*", "/api/portal/*", "/sign-in", "/sign-in/*"]);
+  assert.deepEqual(routes.include, ["/owner", "/owner/*", "/manager", "/manager/*", "/admin", "/admin/*", "/api/portal/*", "/api/public/*", "/sign-in", "/sign-in/*"]);
   assert.deepEqual(routes.exclude, ["/admin/cars/*", "/admin/imports/*", "/admin/managers/*"]);
   assert.equal(functionsInvokedFor("/admin/cars/ABC1234", routes), false);
   assert.equal(functionsInvokedFor("/admin/cars/ABC1234/", routes), false);
@@ -168,6 +168,10 @@ test("functions are not invoked for public routes", () => {
   assert.equal(functionsInvokedFor("/admin/managers/12/", routes), false);
   assert.equal(functionsInvokedFor("/admin/managers/", routes), false);
   assert.equal(functionsInvokedFor("/api/portal/admin/cars/by-plate/ABC1234", routes), true);
+  // The Marketplace feed is a Function; the Marketplace pages themselves are static.
+  assert.equal(functionsInvokedFor("/api/public/marketplace", routes), true);
+  assert.equal(functionsInvokedFor("/marketplace/", routes), false);
+  assert.equal(functionsInvokedFor("/marketplace/inquire/", routes), false);
   for (const path of ["/", "/fleet", "/fleet/", "/plans", "/plans/", "/management", "/management/", "/about", "/contact/", "/sitemap.xml", "/robots.txt"]) {
     assert.equal(functionsInvokedFor(path, routes), false, path);
   }

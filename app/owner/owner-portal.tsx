@@ -11,6 +11,7 @@ import {
   PortalNotice,
 } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { PublicNameSection } from "@/components/portal/public-name-section";
 import { W9Section } from "@/components/portal/w9-section";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { currentSignInHref } from "@/lib/portal/sign-in-next";
@@ -144,7 +145,7 @@ export function OwnerPortal() {
       footer={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
     >
       <p className="mt-6 text-sm text-white/70">
-        Signed in as {gate.session.email}. W-9, purchase price, VIN, lifetime utilization and monthly statement history.
+        Signed in as {gate.session.email}. Public name, W-9, purchase price, VIN, lifetime utilization and monthly statement history.
       </p>
       {gate.cars.length === 0 ? (
         <p className="mt-10 text-base leading-relaxed text-white/70">No cars yet.</p>
@@ -202,6 +203,7 @@ export function OwnerPortal() {
           )}
         </>
       )}
+      <PublicNameSection />
       <W9Section />
     </OwnerAppShell>
   );

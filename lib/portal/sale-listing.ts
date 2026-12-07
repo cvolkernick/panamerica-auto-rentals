@@ -4,7 +4,7 @@
  * Framing (Chris 2026-12-07): Marketplace is owner ad space plus introductions, and the owner who publishes is the
  * one advertising. The price is the amount the owner would accept if someone offered to buy the car. It is an
  * asking price, not a binding offer. Saving it is PRIVATE. The owner publishes by ticking a consent checkbox
- * ("Publish my listing. I'm the titled owner ... Panamerica is only hosting my ad", a versioned constant): that
+ * ("Publish my listing. I'm the titled owner ... Panamerica is only hosting my listing", a versioned constant): that
  * sets published_at, attested_at and attestation_version on the row and logs the exact text and version in a
  * 'publish' event. Unticking logs 'unpublish'. Clearing the price deletes the row, which unpublishes it. The
  * public Marketplace page does not exist yet, so a published row is not shown anywhere in this slice.
@@ -26,10 +26,14 @@ import { getOwnedCar } from "./db";
 import { json, readJson, validationError } from "./http";
 import { formatUsdFromCents } from "./ledger";
 import { ownerCarWindow } from "./owner-car-windows";
+import { ensureOwnerPublicSlug, ownerPublishBlock, readOwnerPublicName, type OwnerPublishBlock } from "./owner-public-name";
+import { PARTNERS_PATH, type ListedBy } from "./public-name";
 import {
   PUBLISH_ATTESTATION_ERROR,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
+  PUBLISH_NEEDS_NAME_ERROR,
+  PUBLISH_UNAVAILABLE_ERROR,
   SALE_ASK_ERROR, SALE_ASK_MAX_CENTS, SALE_ASK_MIN_CENTS,
 } from "./sale-listing-ui";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
@@ -207,6 +211,12 @@ export type OwnerListingView = {
   preview: SaleListingPreview | null;
   /** True once the public Marketplace page is live. Always false until that page ships. */
   publicLive: boolean;
+  /** The owner's public display name as a card shows it ("Listed by Sam R.", linked), or null when there is none to show. */
+  listedBy: ListedBy | null;
+  /** True when the box may be ticked: a writable window and a usable public name. Unticking is always allowed. */
+  publishable: boolean;
+  /** Why the box cannot be ticked, for the note under it (null when it can, or when the window is read-only). */
+  publishBlock: OwnerPublishBlock;
 };
 
 type CarIdentity = { id: number; year: number | string; make: string; model: string };
@@ -252,9 +262,23 @@ function unpublishEventInsert(db: PortalD1, carId: number, ownerId: number): D1P
 /** An owner's view of one car's listing. A past owner never sees the current owner's listing. */
 export async function ownerListingView(db: PortalD1, car: CarIdentity, ownerId: number, readOnly: boolean): Promise<OwnerListingView> {
   const row = await readListing(db, car.id);
-  if (row === "missing_table") return { available: false, readOnly, listing: null, preview: null, publicLive: false };
+  if (row === "missing_table") {
+    return { available: false, readOnly, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false, publishBlock: null };
+  }
   const mine = row && Number(row.owner_id) === ownerId ? listingJson(row) : null;
-  return { available: true, readOnly, listing: mine, preview: mine ? listingPreview(mine, car) : null, publicLive: false };
+  const name = await readOwnerPublicName(db, ownerId);
+  const publishBlock: OwnerPublishBlock = !name.available ? "unavailable" : name.effectiveName ? null : "no_name";
+  const listedBy: ListedBy | null = name.effectiveName ? { name: name.effectiveName, href: name.href ?? PARTNERS_PATH } : null;
+  return {
+    available: true,
+    readOnly,
+    listing: mine,
+    preview: mine ? listingPreview(mine, car) : null,
+    publicLive: false,
+    listedBy,
+    publishable: publishBlock === null && !readOnly,
+    publishBlock,
+  };
 }
 
 export type SetListingResult =
@@ -440,6 +464,14 @@ export async function routeOwnerListing(
   if (!body.ok) return body.response;
   const parsed = parseSaleListing(body.value);
   if (!parsed.ok) return validationError(parsed.fields);
+  // Ticking the box needs a usable public name (the owner's own, or the first-name-and-initial default) that is not on
+  // migration 0026. Unticking, setting a price and clearing never need one, so an owner can always take an ad down.
+  if (parsed.value.published === true) {
+    const block = await ownerPublishBlock(db, ownerId);
+    if (block === "no_name") return validationError({ published: PUBLISH_NEEDS_NAME_ERROR });
+    if (block === "unavailable") return validationError({ published: PUBLISH_UNAVAILABLE_ERROR });
+    await ensureOwnerPublicSlug(db, ownerId);
+  }
   const saved = await setSaleListing(db, carId, ownerId, parsed.value);
   if (!saved.ok) {
     return json({ error: "conflict", reason: saved.reason }, 409);

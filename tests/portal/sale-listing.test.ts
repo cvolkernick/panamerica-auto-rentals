@@ -30,6 +30,7 @@ async function count(fx: Fx, sql: string, ...binds: unknown[]): Promise<number> 
   return Number((await fx.db.prepare(sql).bind(...binds).first<{ n: number }>())?.n);
 }
 
+
 const list = (fx: Fx, email: string, carId: number, body: unknown = { askCents: ASK }) =>
   call(as(fx, email), "PUT", `/api/portal/cars/${carId}/listing`, body);
 
@@ -100,7 +101,9 @@ describe("owner listing API", () => {
     const car = fx.ids.carA1;
     const empty = await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${car}/listing`);
     assert.equal(empty.status, 200, empty.text);
-    assert.deepEqual({ ...(empty.data as View) }, { available: true, readOnly: false, listing: null, preview: null, publicLive: false });
+    assert.deepEqual({ ...(empty.data as View) }, {
+      available: true, readOnly: false, listing: null, preview: null, publicLive: false, listedBy: { name: "Sentinel N.", href: "/partners/" }, publishable: true, publishBlock: null,
+    });
 
     const made = await list(fx, OWNER_A, car);
     assert.equal(made.status, 200, made.text);
@@ -207,7 +210,7 @@ describe("publish my listing (consent checkbox)", () => {
   test("the consent wording is the versioned constant Chris approved", () => {
     assert.equal(
       PUBLISH_ATTESTATION_TEXT,
-      "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My partner name will be shown on the listing. Panamerica is only hosting my ad and isn't the seller or part of any sale."
+      "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My public name will be shown on the listing. Panamerica is only hosting my listing and isn't the seller or part of any sale."
     );
     assert.equal(PUBLISH_ATTESTATIONS[PUBLISH_ATTESTATION_VERSION], PUBLISH_ATTESTATION_TEXT);
     assert.ok(Object.keys(PUBLISH_ATTESTATIONS).includes("2026-12-07.1"), "older wording stays readable");
@@ -377,7 +380,9 @@ describe("before migration 0025", () => {
     const car = fx.ids.carA1;
     const get = await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${car}/listing`);
     assert.equal(get.status, 200, get.text);
-    assert.deepEqual({ ...(get.data as View) }, { available: false, readOnly: false, listing: null, preview: null, publicLive: false });
+    assert.deepEqual({ ...(get.data as View) }, {
+      available: false, readOnly: false, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false, publishBlock: null,
+    });
     const put = await list(fx, OWNER_A, car);
     assert.equal(put.status, 409);
     assert.equal((put.data as { reason: string }).reason, "migration_pending");
@@ -405,8 +410,11 @@ describe("placement and migration hygiene", () => {
     assert.match(ui, /data-publish-consent/);
     assert.match(ui, /checked=\{listing \? listing\.published : consent\}/, "unchecked by default");
     const copy = readFileSync("lib/portal/sale-listing-ui.ts", "utf8");
-    assert.match(copy, /Listed by owner/);
-    assert.match(copy, /partner name will be shown on the listing/);
+    assert.match(copy, /Listed by the owner\. Panamerica is not the advertiser or the seller/);
+    assert.match(copy, /public name will be shown on the listing/);
+    assert.match(copy, /only hosting my listing and isn't the seller/);
+    assert.ok(Object.keys(PUBLISH_ATTESTATIONS).includes("2026-12-07.3"), "the .3 wording stays readable");
+    assert.doesNotMatch(PUBLISH_ATTESTATION_TEXT, /\bads?\b/);
     assert.match(copy, /not the seller or a dealer/);
     assert.match(copy, /charges no fee/);
     assert.doesNotMatch(`${ui}${copy}`, /\bcall\b|schedule|50\/50|80\/20/i);
