@@ -30,10 +30,6 @@ async function count(fx: Fx, sql: string, ...binds: unknown[]): Promise<number> 
   return Number((await fx.db.prepare(sql).bind(...binds).first<{ n: number }>())?.n);
 }
 
-/** An admin-set Partners-page entry (migration 0026): the owner may publish once it is set. */
-async function mapPartner(fx: Fx, ownerId: number, slug = "vivek") {
-  await fx.db.prepare(`UPDATE owners SET partner_slug = ? WHERE id = ?`).bind(slug, ownerId).run();
-}
 
 const list = (fx: Fx, email: string, carId: number, body: unknown = { askCents: ASK }) =>
   call(as(fx, email), "PUT", `/api/portal/cars/${carId}/listing`, body);
@@ -106,7 +102,7 @@ describe("owner listing API", () => {
     const empty = await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${car}/listing`);
     assert.equal(empty.status, 200, empty.text);
     assert.deepEqual({ ...(empty.data as View) }, {
-      available: true, readOnly: false, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false,
+      available: true, readOnly: false, listing: null, preview: null, publicLive: false, listedBy: { name: "Sentinel N.", href: "/partners/" }, publishable: true, publishBlock: null,
     });
 
     const made = await list(fx, OWNER_A, car);
@@ -214,7 +210,7 @@ describe("publish my listing (consent checkbox)", () => {
   test("the consent wording is the versioned constant Chris approved", () => {
     assert.equal(
       PUBLISH_ATTESTATION_TEXT,
-      "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My partner name will be shown on the listing. Panamerica is only hosting my ad and isn't the seller or part of any sale."
+      "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My public name will be shown on the listing. Panamerica is only hosting my ad and isn't the seller or part of any sale."
     );
     assert.equal(PUBLISH_ATTESTATIONS[PUBLISH_ATTESTATION_VERSION], PUBLISH_ATTESTATION_TEXT);
     assert.ok(Object.keys(PUBLISH_ATTESTATIONS).includes("2026-12-07.1"), "older wording stays readable");
@@ -222,7 +218,6 @@ describe("publish my listing (consent checkbox)", () => {
 
   test("saving a price is private; ticking publishes and logs the exact text and version; unticking unpublishes and keeps the price", async () => {
     const fx = await seed();
-    await mapPartner(fx, fx.ids.a);
     const car = fx.ids.carA1;
     const saved = (await list(fx, OWNER_A, car)).data as View;
     assert.equal(saved.listing?.published, false);
@@ -256,7 +251,6 @@ describe("publish my listing (consent checkbox)", () => {
 
   test("a new listing can be created already ticked; a stale or missing wording version is refused and nothing is written", async () => {
     const fx = await seed();
-    await mapPartner(fx, fx.ids.a);
     const car = fx.ids.carA1;
     for (const extra of [{ attestationVersion: "2026-12-07.1" }, { attestationVersion: "nope" }, { attestationVersion: undefined }]) {
       const res = await publish(fx, OWNER_A, car, true, extra);
@@ -273,7 +267,6 @@ describe("publish my listing (consent checkbox)", () => {
 
   test("clearing the price unpublishes and logs it; relisting starts unticked", async () => {
     const fx = await seed();
-    await mapPartner(fx, fx.ids.a);
     const car = fx.ids.carA1;
     await publish(fx, OWNER_A, car, true);
     await call(as(fx, OWNER_A), "DELETE", `/api/portal/cars/${car}/listing`);
@@ -285,7 +278,6 @@ describe("publish my listing (consent checkbox)", () => {
 
   test("a price edit keeps the box as it is; read-only owners cannot tick; other owners get 404", async () => {
     const fx = await seed();
-    await mapPartner(fx, fx.ids.a);
     const car = fx.ids.carA1;
     await publish(fx, OWNER_A, car, true);
     const edit = await list(fx, OWNER_A, car, { askCents: 1_850_000 });
@@ -302,7 +294,6 @@ describe("publish my listing (consent checkbox)", () => {
 
   test("table guard: the three publish columns are all set or all null", async () => {
     const fx = await seed();
-    await mapPartner(fx, fx.ids.a);
     const car = fx.ids.carA1;
     const ins = (cols: string, vals: string) =>
       fx.db.prepare(`INSERT INTO car_sale_listings (car_id, owner_id, ask_cents, public_ref${cols}) VALUES (?, ?, ?, 'MK-ABC234'${vals})`).bind(car, fx.ids.a, ASK).run();
@@ -390,7 +381,7 @@ describe("before migration 0025", () => {
     const get = await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${car}/listing`);
     assert.equal(get.status, 200, get.text);
     assert.deepEqual({ ...(get.data as View) }, {
-      available: false, readOnly: false, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false,
+      available: false, readOnly: false, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false, publishBlock: null,
     });
     const put = await list(fx, OWNER_A, car);
     assert.equal(put.status, 409);
@@ -420,7 +411,7 @@ describe("placement and migration hygiene", () => {
     assert.match(ui, /checked=\{listing \? listing\.published : consent\}/, "unchecked by default");
     const copy = readFileSync("lib/portal/sale-listing-ui.ts", "utf8");
     assert.match(copy, /Listed by the owner\. Panamerica is not the advertiser or the seller/);
-    assert.match(copy, /partner name will be shown on the listing/);
+    assert.match(copy, /public name will be shown on the listing/);
     assert.match(copy, /not the seller or a dealer/);
     assert.match(copy, /charges no fee/);
     assert.doesNotMatch(`${ui}${copy}`, /\bcall\b|schedule|50\/50|80\/20/i);

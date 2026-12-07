@@ -3,8 +3,8 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 
-import { fleetPartners, nav } from "../../lib/site";
-import { BLOCKED_NAME_NEEDLES, BLOCKED_PARTNER_SLUGS, isBlockedPartnerSlug } from "../../lib/partners-blocklist";
+import { nav } from "../../lib/site";
+import { BLOCKED_NAME_NEEDLES, BLOCKED_PARTNER_SLUGS } from "../../lib/partners-blocklist";
 import {
   MAKE_ME_SELL_DISCLAIMER,
   MARKETPLACE_CARD_DISCLAIMER,
@@ -95,7 +95,7 @@ describe("Marketplace copy and surface lint", () => {
     assert.match(code("app/marketplace/inquire/page.tsx"), />Contact the owner<\/h1>/);
   });
 
-  test("the card label links to the partner's anchor and the inquiry page reuses the existing contact form", () => {
+  test("the card label links to the owner's anchor and the inquiry page reuses the existing contact form", () => {
     assert.match(code("components/marketplace/listing-card.tsx"), /href=\{listing\.listedBy\.href\}/);
     const inquire = code("components/marketplace/inquire-view.tsx");
     assert.match(inquire, /<ContactForm email=\{email\} subject=\{subject\} \/>/);
@@ -114,17 +114,18 @@ describe("public code never reads private columns", () => {
     }
   });
 
-  test("the one query selects exactly the seven allowlisted columns and never a wildcard", () => {
+  test("the one query selects exactly the allowlisted columns (plus the internal owner fields) and never a wildcard", () => {
     const query = readFileSync("lib/portal/marketplace-rows.ts", "utf8");
     const select = query.match(/SELECT([\s\S]*?)\n\s*FROM car_sale_listings/)?.[1] ?? "";
     assert.ok(select.length > 0, "select list found");
     assert.doesNotMatch(select, /\*/);
     const columns = [...select.matchAll(/\bAS (\w+)/g)].map((m) => m[1]).sort();
-    const publicColumns = columns.filter((name) => name !== "owner_name");
-    assert.deepEqual(publicColumns, ["ask_cents", "make", "model", "partner_slug", "public_ref", "state", "year"]);
-    assert.ok(columns.includes("owner_name"), "owner_name is selected only to apply the blocklist, then stripped");
+    const publicColumns = columns.filter((name) => name !== "owner_name" && name !== "display_name");
+    assert.deepEqual(publicColumns, ["ask_cents", "make", "model", "public_ref", "public_slug", "state", "year"]);
+    assert.ok(columns.includes("owner_name"), "owner_name is selected only to derive the default name and apply the blocklist, then stripped");
+    assert.ok(columns.includes("display_name"), "the saved display name is resolved in marketplace-rows.ts, then only the effective name leaves");
     assert.doesNotMatch(select, /license_plate|\bvin\b|email|owner_id|purchase_price|\bcolor\b/i);
-    assert.doesNotMatch(readFileSync("lib/public/marketplace.ts", "utf8"), /owner_name/);
+    assert.doesNotMatch(readFileSync("lib/public/marketplace.ts", "utf8"), /owner_name|display_name/);
   });
 });
 
@@ -158,10 +159,22 @@ describe("hidden until go-live", () => {
     assert.equal(functionsInvokedFor("/fleet/", routes), false);
     assert.equal(readFileSync("functions/api/public/marketplace.ts", "utf8").includes("MARKETPLACE_PUBLIC"), true);
   });
+});
 
-  test("the Partners entries the feed can name are the unblocked ones on the Partners page", () => {
-    const named = fleetPartners.filter((p) => !isBlockedPartnerSlug(p.slug)).map((p) => p.slug);
-    assert.deepEqual(named, ["mike-volkernick", "vivek", "atlasgo"]);
+describe("the blocklist touches marketplace code only", () => {
+  test("only marketplace and public-name code imports it: /partners/, /fleet/ and lib/site.ts are not among them", () => {
+    const importers: string[] = [];
+    for (const path of [...files("app"), ...files("components"), ...files("lib"), ...files("functions")]) {
+      if (path === "lib/partners-blocklist.ts") continue;
+      if (/partners-blocklist/.test(readFileSync(path, "utf8"))) importers.push(path);
+    }
+    assert.deepEqual(importers.sort(), [
+      "components/marketplace/inquire-view.tsx",
+      "components/marketplace/listing-card.tsx",
+      "components/marketplace/marketplace-list.tsx",
+      "lib/portal/public-name.ts",
+      "lib/public/marketplace.ts",
+    ]);
   });
 });
 
@@ -178,7 +191,10 @@ describe("blocked-partner names stay in the blocklist file", () => {
       "tests/portal/public-marketplace-lint.test.ts",
       "lib/portal/marketplace-rows.ts",
       "lib/portal/sale-listing-ui.ts",
-      "lib/partners.ts",
+      "lib/portal/public-name.ts",
+      "lib/portal/owner-public-name.ts",
+      "components/portal/public-name-section.tsx",
+      "migrations/0026_owner_public_name.sql",
     ];
     for (const path of roots) {
       if (allowed.has(path)) continue;
