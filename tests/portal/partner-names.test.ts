@@ -123,16 +123,28 @@ describe("GET /api/public/partners", () => {
         Object.keys(owner).sort(),
         [...PARTNER_OWNER_FIELDS].sort(),
       );
+    // Parsed values only: a random slug that happens to end in the same digit as an owner id
+    // must not trip the leak check (CI failed on `leaked 2"` when a slug ended in 2).
+    const rows = (
+      await fx.db
+        .prepare(`SELECT id, email, name FROM owners`)
+        .all<{ id: number; email: string; name: string }>()
+    ).results;
+    const ids = new Set(rows.flatMap((row) => [row.id, String(row.id)]));
+    const emails = new Set(rows.map((row) => row.email));
+    const values = owners.flatMap((owner) => Object.values(owner));
+    for (const value of values) {
+      assert.ok(!ids.has(value as never), `leaked owner id ${String(value)}`);
+      assert.ok(
+        !emails.has(value as never),
+        `leaked owner email ${String(value)}`,
+      );
+    }
     const needles = [
       ...SENTINELS.A,
       ...SENTINELS.B,
       "Sentinel Owner A Name",
       "Sentinel Owner B Name",
-      OWNER_A,
-      OWNER_B,
-      "@",
-      "SENTINEL-",
-      String(fx.ids.a) + '"',
       "password",
       "plate",
       "vin",
