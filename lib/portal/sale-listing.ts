@@ -4,7 +4,7 @@
  * Framing (Chris 2026-12-07): Marketplace is owner ad space plus introductions, and the owner who publishes is the
  * one advertising. The price is the amount the owner would accept if someone offered to buy the car. It is an
  * asking price, not a binding offer. Saving it is PRIVATE. The owner publishes by ticking a consent checkbox
- * ("Publish my listing. I'm the titled owner ... Panamerica is only hosting my ad", a versioned constant): that
+ * ("Publish my listing. I'm the titled owner ... Panamerica is only hosting my listing", a versioned constant): that
  * sets published_at, attested_at and attestation_version on the row and logs the exact text and version in a
  * 'publish' event. Unticking logs 'unpublish'. Clearing the price deletes the row, which unpublishes it. The
  * public Marketplace page does not exist yet, so a published row is not shown anywhere in this slice.

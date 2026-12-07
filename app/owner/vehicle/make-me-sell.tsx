@@ -107,7 +107,7 @@ export function MakeMeSell({ car }: { car: Car }) {
       return;
     }
     setView(result.data);
-    setNotice(checked ? "Published. Your ad is on the Marketplace when it opens." : "Unpublished. Your price stays saved privately.");
+    setNotice(checked ? "Published. Your listing is on the Marketplace when it opens." : "Unpublished. Your price stays saved privately.");
   }
 
   async function onRemove() {

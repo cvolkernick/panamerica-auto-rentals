@@ -15,7 +15,7 @@ export const SALE_ASK_ERROR = "Enter a whole-dollar asking price from $1,000 to 
 export const MAKE_ME_SELL_INTRO =
   "The price you would accept if someone offered to buy this car. It is an asking price, not a binding offer.";
 export const MAKE_ME_SELL_PRIVATE =
-  "Your price is private until you tick the box below. It then shows on the Marketplace as your own ad, under your public name, which you set on your Account page. Your contact details stay private. Unticking takes it down, and the price stays saved either way.";
+  "Your price is private until you tick the box below. It then shows on the Marketplace as your own listing, under your public name, which you set on your Account page. Your contact details stay private. Unticking takes it down, and the price stays saved either way.";
 /** The card disclaimer (Grok FL research 2:20 AM ET, final). The same words render on the public card and the owner preview. */
 export const MARKETPLACE_CARD_DISCLAIMER =
   "Listed by the owner. Panamerica is not the advertiser or the seller, charges no fee, and is not a party to the sale. This is not Panamerica inventory.";
@@ -24,7 +24,7 @@ export const MARKETPLACE_TERMS_LINE = "Buyers sign Panamerica's standard Fleet M
 export const MARKETPLACE_CONTACT_LABEL = "Contact the owner";
 export const MARKETPLACE_EMPTY = "No cars listed right now.";
 export const MARKETPLACE_INTRO =
-  "Asking prices are not offers. Each listing is the owner's own ad. Panamerica only hosts the page and introduces interested people to the owner; Panamerica is not the advertiser or the seller, takes no fee, and these cars are not Panamerica inventory. Figures, when shown, come from Panamerica's records for the current owner's period and exclude financing, taxes and depreciation; they are not a guarantee. Buyers who want the car to stay in the fleet sign Panamerica's standard Fleet Management agreement.";
+  "Asking prices are not offers. Each listing is posted by the owner. Panamerica only hosts the page and introduces interested people to the owner; Panamerica is not the advertiser or the seller, takes no fee, and these cars are not Panamerica inventory. Figures, when shown, come from Panamerica's records for the current owner's period and exclude financing, taxes and depreciation; they are not a guarantee. Buyers who want the car to stay in the fleet sign Panamerica's standard Fleet Management agreement.";
 export const MARKETPLACE_INQUIRY_INTRO =
   "This message goes to Panamerica, which will introduce you to the owner of this listing. The owner's email and phone are not shown here.";
 export const MAKE_ME_SELL_PREVIEW_NOTE =
@@ -51,8 +51,11 @@ export const PUBLISH_ATTESTATIONS: Record<string, string> = {
   // Chris 2026-12-07 3:27 AM ET: owners choose their own public display name, so the line names it as that.
   "2026-12-07.3":
     "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My public name will be shown on the listing. Panamerica is only hosting my ad and isn't the seller or part of any sale.",
+  // Chris 2026-12-07 4:02 AM ET: "listing" instead of "ad".
+  "2026-12-07.4":
+    "Publish my listing. I'm the titled owner of this vehicle and I'm advertising it for sale myself. My public name will be shown on the listing. Panamerica is only hosting my listing and isn't the seller or part of any sale.",
 };
-export const PUBLISH_ATTESTATION_VERSION = "2026-12-07.3";
+export const PUBLISH_ATTESTATION_VERSION = "2026-12-07.4";
 export const PUBLISH_ATTESTATION_TEXT = PUBLISH_ATTESTATIONS[PUBLISH_ATTESTATION_VERSION];
 export const PUBLISH_ATTESTATION_ERROR = "The wording changed. Reload the page and review it before you publish.";
 export const PUBLISH_NEEDS_PRICE_ERROR = "Enter an asking price first. Clearing the price unpublishes the listing.";
