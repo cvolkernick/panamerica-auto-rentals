@@ -7,7 +7,6 @@
  * Effective name = the owner's saved display name, else a safe default derived from the owner record: first name plus
  * last initial ("Mike V."). The full legal name is never the default.
  */
-import { isBlockedPartnerName } from "../partners-blocklist";
 
 export const DISPLAY_NAME_MIN = 2;
 export const DISPLAY_NAME_MAX = 40;
@@ -15,7 +14,6 @@ export const DISPLAY_NAME_MAX = 40;
 export const DISPLAY_NAME_LENGTH_ERROR = `Use ${DISPLAY_NAME_MIN} to ${DISPLAY_NAME_MAX} characters.`;
 export const DISPLAY_NAME_CONTACT_ERROR = "Leave out email addresses, phone numbers and web addresses.";
 export const DISPLAY_NAME_CHARS_ERROR = "Use letters, numbers and ordinary punctuation.";
-export const DISPLAY_NAME_BLOCKED_ERROR = "That name can't be used.";
 
 /** The public link target for a card's "Listed by" name. */
 export const PARTNERS_PATH = "/partners/";
@@ -42,7 +40,7 @@ const PHONE_RUN = /\+?\d[\d\s().\-]{5,}\d/;
 
 export type DisplayNameResult = { ok: true; value: string } | { ok: false; error: string };
 
-/** Trim, collapse inner whitespace, then check length, contact details, web addresses, odd characters and the blocklist. */
+/** Trim, collapse inner whitespace, then check length, contact details, web addresses, and odd characters. */
 export function validateDisplayName(raw: unknown): DisplayNameResult {
   if (typeof raw !== "string") return { ok: false, error: DISPLAY_NAME_LENGTH_ERROR };
   const value = raw.normalize("NFKC").trim().replace(/\s+/g, " ");
@@ -60,7 +58,6 @@ export function validateDisplayName(raw: unknown): DisplayNameResult {
   ) {
     return { ok: false, error: DISPLAY_NAME_CONTACT_ERROR };
   }
-  if (isBlockedPartnerName(value)) return { ok: false, error: DISPLAY_NAME_BLOCKED_ERROR };
   return { ok: true, value };
 }
 
@@ -79,19 +76,12 @@ export function defaultDisplayName(ownerName: unknown): string | null {
   return result.ok ? result.value : null;
 }
 
-export type EffectiveName = { name: string | null; set: string | null; defaultName: string | null; blocked: boolean };
+export type EffectiveName = { name: string | null; set: string | null; defaultName: string | null };
 
-/**
- * What an owner shows publicly. The blocklist is checked against the saved name AND the owner record, so a blocked owner
- * stays blocked even if they type an innocent display name.
- */
+/** What an owner shows publicly: the saved name if it is valid, else the first-name-and-initial default. */
 export function effectiveDisplayName(ownerName: unknown, savedName: unknown): EffectiveName {
   const defaultName = defaultDisplayName(ownerName);
   const saved = typeof savedName === "string" && savedName.trim() !== "" ? validateDisplayName(savedName) : null;
   const set = saved && saved.ok ? saved.value : null;
-  const blocked =
-    isBlockedPartnerName(ownerName) ||
-    (typeof savedName === "string" && isBlockedPartnerName(savedName)) ||
-    (saved !== null && !saved.ok && saved.error === DISPLAY_NAME_BLOCKED_ERROR);
-  return { name: blocked ? null : (set ?? defaultName), set, defaultName, blocked };
+  return { name: set ?? defaultName, set, defaultName };
 }

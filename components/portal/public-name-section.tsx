@@ -13,7 +13,6 @@ type NameJson = {
   name: string | null;
   defaultName: string | null;
   effectiveName: string | null;
-  blocked: boolean;
 };
 
 const primaryButton = "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";

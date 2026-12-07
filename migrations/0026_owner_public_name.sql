@@ -10,7 +10,7 @@
 --
 --   owners.public_display_name   the name the owner chose, trimmed, 2-40 characters. NULL = use the default. Validated
 --                                by lib/portal/public-name.ts on the server and in the browser (no emails, phone
---                                numbers or web addresses; the Marketplace blocklist applies).
+--                                numbers or web addresses).
 --   owners.public_slug           a random, stable anchor ('o' + 10 hex) used for links such as /partners/#o1a2b3c4d5e.
 --                                It never changes when the name changes and carries no owner id. Backfilled below for
 --                                existing owners; the code assigns one lazily to owners created later, at the first

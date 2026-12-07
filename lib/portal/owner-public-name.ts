@@ -1,7 +1,7 @@
 /**
  * An owner's public display name (migration 0026): store, change log and the Account-page route.
  *
- *   GET /api/portal/account/public-name   { available, name, defaultName, effectiveName, blocked, href }
+ *   GET /api/portal/account/public-name   { available, name, defaultName, effectiveName, href }
  *   PUT /api/portal/account/public-name   { name: string | null }  save a name, or null/"" to go back to the default
  *
  * Signed-in owner only, and always the session's own account. Validation is lib/portal/public-name.ts, the same function
@@ -12,7 +12,7 @@
 import { runBatch } from "./car-history";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
-import { DISPLAY_NAME_BLOCKED_ERROR, effectiveDisplayName, isPublicSlug, partnersHref, validateDisplayName } from "./public-name";
+import { effectiveDisplayName, isPublicSlug, partnersHref, validateDisplayName } from "./public-name";
 
 export function isMissingPublicNameSchema(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -28,14 +28,13 @@ export type OwnerPublicNameView = {
   name: string | null;
   /** What shows when nothing is saved: first name plus last initial. Null when the owner record gives no usable one. */
   defaultName: string | null;
-  /** What shows publicly now, or null when nothing can (no usable name, or blocked). */
+  /** What shows publicly now, or null when nothing can (no usable name). */
   effectiveName: string | null;
-  blocked: boolean;
   /** /partners/#<stable slug> once the owner has a slug, else null. */
   href: string | null;
 };
 
-const UNAVAILABLE: OwnerPublicNameView = { available: false, name: null, defaultName: null, effectiveName: null, blocked: false, href: null };
+const UNAVAILABLE: OwnerPublicNameView = { available: false, name: null, defaultName: null, effectiveName: null, href: null };
 
 export async function readOwnerPublicName(db: PortalD1, ownerId: number): Promise<OwnerPublicNameView> {
   try {
@@ -43,14 +42,13 @@ export async function readOwnerPublicName(db: PortalD1, ownerId: number): Promis
       .prepare(`SELECT name, public_display_name, public_slug FROM owners WHERE id = ?`)
       .bind(ownerId)
       .first<{ name: string; public_display_name: string | null; public_slug: string | null }>();
-    if (!row) return { ...UNAVAILABLE, available: true, blocked: true };
+    if (!row) return { ...UNAVAILABLE, available: true };
     const effective = effectiveDisplayName(row.name, row.public_display_name);
     return {
       available: true,
       name: effective.set,
       defaultName: effective.defaultName,
       effectiveName: effective.name,
-      blocked: effective.blocked,
       href: effective.name && isPublicSlug(row.public_slug) ? partnersHref(row.public_slug) : null,
     };
   } catch (error) {
@@ -106,8 +104,6 @@ export async function setOwnerPublicName(db: PortalD1, ownerId: number, raw: str
       .bind(ownerId)
       .first<{ name: string; public_display_name: string | null }>();
     if (!row) return { ok: false, reason: "not_found" };
-    // The owner record is on the blocklist: no name can be saved, however innocent it looks.
-    if (effectiveDisplayName(row.name, next).blocked) return { ok: false, reason: "invalid", error: DISPLAY_NAME_BLOCKED_ERROR };
     const old = row.public_display_name && row.public_display_name.trim() !== "" ? row.public_display_name : null;
     if (old === next) return { ok: true, view: await readOwnerPublicName(db, ownerId), changed: false };
     await ensureOwnerPublicSlug(db, ownerId);
@@ -124,16 +120,15 @@ export async function setOwnerPublicName(db: PortalD1, ownerId: number, raw: str
   }
 }
 
-export type OwnerPublishBlock = "blocked" | "no_name" | "unavailable" | null;
+export type OwnerPublishBlock = "no_name" | "unavailable" | null;
 
 /**
- * Why this owner cannot publish, or null when they can: an effective public name (saved or default) that is not on the
- * blocklist, and migration 0026 applied. A blocked owner record or name always wins.
+ * Why this owner cannot publish, or null when they can: an effective public name (saved or default) and migration 0026
+ * applied.
  */
 export async function ownerPublishBlock(db: PortalD1, ownerId: number): Promise<OwnerPublishBlock> {
   const view = await readOwnerPublicName(db, ownerId);
   if (!view.available) return "unavailable";
-  if (view.blocked) return "blocked";
   if (!view.effectiveName) return "no_name";
   return null;
 }
