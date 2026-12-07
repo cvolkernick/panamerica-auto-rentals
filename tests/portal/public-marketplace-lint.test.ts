@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, test } from "node:test";
 
 import { fleetPartners, nav } from "../../lib/site";
+import { BLOCKED_NAME_NEEDLES, BLOCKED_PARTNER_SLUGS, isBlockedPartnerSlug } from "../../lib/partners-blocklist";
 import {
   MAKE_ME_SELL_DISCLAIMER,
   MARKETPLACE_CARD_DISCLAIMER,
@@ -119,8 +120,11 @@ describe("public code never reads private columns", () => {
     assert.ok(select.length > 0, "select list found");
     assert.doesNotMatch(select, /\*/);
     const columns = [...select.matchAll(/\bAS (\w+)/g)].map((m) => m[1]).sort();
-    assert.deepEqual(columns, ["ask_cents", "make", "model", "partner_slug", "public_ref", "state", "year"]);
-    assert.doesNotMatch(select, /license_plate|\bvin\b|email|owner_id|purchase_price|\bname\b|\bcolor\b/i);
+    const publicColumns = columns.filter((name) => name !== "owner_name");
+    assert.deepEqual(publicColumns, ["ask_cents", "make", "model", "partner_slug", "public_ref", "state", "year"]);
+    assert.ok(columns.includes("owner_name"), "owner_name is selected only to apply the blocklist, then stripped");
+    assert.doesNotMatch(select, /license_plate|\bvin\b|email|owner_id|purchase_price|\bcolor\b/i);
+    assert.doesNotMatch(readFileSync("lib/public/marketplace.ts", "utf8"), /owner_name/);
   });
 });
 
@@ -155,7 +159,42 @@ describe("hidden until go-live", () => {
     assert.equal(readFileSync("functions/api/public/marketplace.ts", "utf8").includes("MARKETPLACE_PUBLIC"), true);
   });
 
-  test("the Partners entries the feed can name are the ones on the Partners page", () => {
-    assert.deepEqual(fleetPartners.map((p) => p.slug), ["mike-volkernick", "vivek", "safewheels", "atlasgo"]);
+  test("the Partners entries the feed can name are the unblocked ones on the Partners page", () => {
+    const named = fleetPartners.filter((p) => !isBlockedPartnerSlug(p.slug)).map((p) => p.slug);
+    assert.deepEqual(named, ["mike-volkernick", "vivek", "atlasgo"]);
   });
 });
+
+describe("blocked-partner names stay in the blocklist file", () => {
+  test("marketplace pages, components, public code and fixtures never spell the blocked names", () => {
+    const pattern = new RegExp([...BLOCKED_PARTNER_SLUGS, ...BLOCKED_NAME_NEEDLES].join("|"), "i");
+    const allowed = new Set(["lib/partners-blocklist.ts"]);
+    const roots = [
+      ...files("app/marketplace"),
+      ...files("components/marketplace"),
+      ...files("lib/public"),
+      ...files("functions/api/public"),
+      "tests/portal/public-marketplace.test.ts",
+      "tests/portal/public-marketplace-lint.test.ts",
+      "lib/portal/marketplace-rows.ts",
+      "lib/portal/sale-listing-ui.ts",
+      "lib/partners.ts",
+    ];
+    for (const path of roots) {
+      if (allowed.has(path)) continue;
+      assert.doesNotMatch(readFileSync(path, "utf8"), pattern, path);
+    }
+    const blocklist = readFileSync("lib/partners-blocklist.ts", "utf8");
+    for (const needle of [...BLOCKED_PARTNER_SLUGS, ...BLOCKED_NAME_NEEDLES]) {
+      assert.match(blocklist, new RegExp(needle, "i"));
+    }
+  });
+
+  test("the listing card and list refuse to render a blocked listedBy", () => {
+    const card = code("components/marketplace/listing-card.tsx");
+    assert.match(card, /if \(isBlockedListedBy\(listing\.listedBy\)\) return null;/);
+    const list = code("components/marketplace/marketplace-list.tsx");
+    assert.match(list, /filter\(\(listing\) => !isBlockedListedBy/);
+  });
+});
+

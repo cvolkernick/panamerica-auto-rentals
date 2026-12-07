@@ -5,6 +5,15 @@ import { describe, test } from "node:test";
 import { call } from "./support";
 import { ADMIN, as, OWNER_A, OWNER_B, SENTINELS, seed } from "./owner-analytics-fixture";
 import { fleetPartners } from "../../lib/site";
+import {
+  BLOCKED_OWNER_NAME_FIXTURE,
+  BLOCKED_PARTNER_SLUGS,
+  isBlockedListedBy,
+  isBlockedPartner,
+  isBlockedPartnerSlug,
+} from "../../lib/partners-blocklist";
+import { setOwnerPartnerSlug } from "../../lib/portal/owner-partner";
+import { PUBLISH_BLOCKED_PARTNER_ERROR, PARTNER_SLUG_BLOCKED_ERROR } from "../../lib/portal/sale-listing-ui";
 import { findPartner, listedByForSlug, partnerHeading, partnerShortName } from "../../lib/partners";
 import { PUBLISH_ATTESTATION_VERSION, PUBLISH_NEEDS_PARTNER_ERROR } from "../../lib/portal/sale-listing-ui";
 import {
@@ -214,6 +223,11 @@ describe("public feed: who is excluded", () => {
 describe("Partners mapping", () => {
   test("the card name and the Partners page heading come from the same helpers", () => {
     for (const partner of fleetPartners) {
+      if (isBlockedPartnerSlug(partner.slug) || isBlockedPartner(partner.slug, partner.name)) {
+        assert.equal(listedByForSlug(partner.slug), null, partner.slug);
+        assert.equal(findPartner(partner.slug), null, partner.slug);
+        continue;
+      }
       const card = listedByForSlug(partner.slug);
       assert.ok(card, partner.slug);
       assert.equal(card.name, partnerShortName(partner));
@@ -302,7 +316,11 @@ describe("admin sets the Partners entry", () => {
     assert.equal(got.status, 200, got.text);
     const body = got.data as { partnerSlug: string | null; partners: Array<{ slug: string; heading: string }> };
     assert.equal(body.partnerSlug, null);
-    assert.deepEqual(body.partners.map((p) => p.slug), fleetPartners.map((p) => p.slug));
+    assert.deepEqual(
+      body.partners.map((p) => p.slug),
+      fleetPartners.filter((p) => !isBlockedPartnerSlug(p.slug)).map((p) => p.slug),
+    );
+    assert.equal(body.partners.some((p) => isBlockedPartnerSlug(p.slug)), false);
     assert.equal(body.partners.find((p) => p.slug === "vivek")?.heading, "Vivekanandhan Vijayachandran (Vivek)");
 
     const set = await call(admin, "POST", path(fx.ids.a), { partnerSlug: "vivek" });
@@ -317,7 +335,7 @@ describe("admin sets the Partners entry", () => {
     const taken = await call(admin, "POST", path(fx.ids.b), { partnerSlug: "vivek" });
     assert.equal(taken.status, 409, taken.text);
     assert.equal((taken.data as { reason: string }).reason, "taken");
-    assert.equal((await call(admin, "POST", path(fx.ids.c), { partnerSlug: "safewheels" })).status, 200);
+    assert.equal((await call(admin, "POST", path(fx.ids.c), { partnerSlug: "atlasgo" })).status, 200);
     assert.equal((await call(admin, "POST", path(999999), { partnerSlug: "atlasgo" })).status, 404);
 
     const cleared = await call(admin, "POST", path(fx.ids.a), { partnerSlug: null });
@@ -381,3 +399,120 @@ describe("migration 0026 file", () => {
     assert.doesNotMatch(sql.replace(/^--.*$/gm, ""), /DROP|DELETE|UPDATE/i);
   });
 });
+
+describe("blocked partners never publish or appear", () => {
+  const blockedSlug = BLOCKED_PARTNER_SLUGS[0];
+
+  test("the blocklist matches only the blocked slug and name, not a normal partner", () => {
+    assert.equal(isBlockedPartnerSlug(blockedSlug), true);
+    assert.equal(isBlockedPartnerSlug(blockedSlug.toUpperCase()), true);
+    assert.equal(isBlockedPartnerSlug("vivek"), false);
+    assert.equal(isBlockedPartnerSlug("atlasgo"), false);
+    assert.equal(isBlockedPartnerSlug("mike-volkernick"), false);
+    assert.equal(isBlockedPartner(undefined, BLOCKED_OWNER_NAME_FIXTURE), true);
+    assert.equal(isBlockedPartner("vivek", "Sentinel Owner A Name"), false);
+    assert.equal(findPartner(blockedSlug), null);
+    assert.equal(listedByForSlug(blockedSlug), null);
+    assert.equal(isBlockedListedBy({ name: BLOCKED_OWNER_NAME_FIXTURE, href: "/partners/#vivek" }), true);
+    assert.equal(isBlockedListedBy({ name: "Vivek", href: `/partners/#${blockedSlug}` }), true);
+    assert.equal(isBlockedListedBy({ name: "Vivek", href: "/partners/#vivek" }), false);
+  });
+
+  test("the publish API refuses a blocked slug, and nothing is written", async () => {
+    const fx = await seed();
+    await fx.db.prepare(`UPDATE owners SET partner_slug = ? WHERE id = ?`).bind(blockedSlug, fx.ids.a).run();
+    const view = await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${fx.ids.carA1}/listing`);
+    assert.equal((view.data as { publishable: boolean; listedBy: unknown }).publishable, false);
+    assert.equal((view.data as { listedBy: unknown }).listedBy, null);
+    const refused = await call(as(fx, OWNER_A), "PUT", `/api/portal/cars/${fx.ids.carA1}/listing`, publish);
+    assert.equal(refused.status, 400, refused.text);
+    assert.equal(((refused.data as { fields: Record<string, string> }).fields).published, PUBLISH_BLOCKED_PARTNER_ERROR);
+    assert.equal(Number((await fx.db.prepare(`SELECT COUNT(*) AS n FROM car_sale_listings`).first<{ n: number }>())?.n), 0);
+    const priv = await call(as(fx, OWNER_A), "PUT", `/api/portal/cars/${fx.ids.carA1}/listing`, { askCents: ASK });
+    assert.equal(priv.status, 200, priv.text);
+    assert.equal((await call(as(fx, OWNER_A), "PUT", `/api/portal/cars/${fx.ids.carA1}/listing`, publish)).status, 400);
+  });
+
+  test("the publish API refuses when the owner's name matches, even with a valid slug", async () => {
+    const fx = await seed();
+    await mapPartner(fx, fx.ids.a, "vivek");
+    await fx.db.prepare(`UPDATE owners SET name = ? WHERE id = ?`).bind(BLOCKED_OWNER_NAME_FIXTURE, fx.ids.a).run();
+    const refused = await call(as(fx, OWNER_A), "PUT", `/api/portal/cars/${fx.ids.carA1}/listing`, publish);
+    assert.equal(refused.status, 400, refused.text);
+    assert.equal(((refused.data as { fields: Record<string, string> }).fields).published, PUBLISH_BLOCKED_PARTNER_ERROR);
+    assert.equal((await call(as(fx, OWNER_A), "GET", `/api/portal/cars/${fx.ids.carA1}/listing`)).data?.publishable, false);
+  });
+
+  test("the admin endpoint refuses to set a blocked slug, and the setter itself refuses too", async () => {
+    const fx = await seed();
+    const path = `/api/portal/admin/owners/${fx.ids.a}/partner`;
+    const res = await call(as(fx, ADMIN), "POST", path, { partnerSlug: blockedSlug });
+    assert.equal(res.status, 400, res.text);
+    assert.equal(((res.data as { fields: Record<string, string> }).fields).partnerSlug, PARTNER_SLUG_BLOCKED_ERROR);
+    const row = await fx.db.prepare(`SELECT partner_slug FROM owners WHERE id = ?`).bind(fx.ids.a).first<{ partner_slug: string | null }>();
+    assert.equal(row?.partner_slug, null);
+    const direct = await setOwnerPartnerSlug(fx.db, fx.ids.a, blockedSlug);
+    assert.deepEqual(direct, { ok: false, reason: "blocked" });
+  });
+
+  test("the public feed never returns a blocked-slug or blocked-name listing, even if the row says published", async () => {
+    const fx = await seed();
+    const { refA, refB } = await twoPublished(fx);
+    assert.equal((await feed(fx)).data!.listings.length, 2);
+
+    await fx.db.prepare(`UPDATE owners SET partner_slug = ? WHERE id = ?`).bind(blockedSlug, fx.ids.a).run();
+    const afterSlug = await feed(fx);
+    assert.deepEqual(afterSlug.data!.listings.map((l) => l.ref), [refB]);
+    assert.ok(!afterSlug.text.includes(refA) || afterSlug.data!.listings.every((l) => l.ref !== refA));
+    for (const listing of afterSlug.data!.listings) {
+      assert.equal(isBlockedListedBy(listing.listedBy), false);
+      assert.equal(isBlockedPartnerSlug(String(listing.listedBy.href).split("#")[1]), false);
+    }
+
+    await mapPartner(fx, fx.ids.a, "vivek");
+    await fx.db.prepare(`UPDATE owners SET name = ? WHERE id = ?`).bind(BLOCKED_OWNER_NAME_FIXTURE, fx.ids.a).run();
+    // Re-publish is refused, so plant a published row the way a stale mapping would look.
+    const planted = await fx.db
+      .prepare(`SELECT public_ref FROM car_sale_listings WHERE car_id = ?`)
+      .bind(fx.ids.carA1)
+      .first<{ public_ref: string }>();
+    if (!planted) {
+      await fx.db
+        .prepare(
+          `INSERT INTO car_sale_listings (car_id, owner_id, ask_cents, public_ref, published_at, attested_at, attestation_version)
+           VALUES (?, ?, ?, ?, '2026-12-07T00:00:00.000Z', '2026-12-07T00:00:00.000Z', '2026-12-07.2')`
+        )
+        .bind(fx.ids.carA1, fx.ids.a, ASK, refA)
+        .run();
+    }
+    const afterName = await feed(fx);
+    assert.deepEqual(afterName.data!.listings.map((l) => l.ref), [refB]);
+    assert.ok(!JSON.stringify(afterName.data).includes(BLOCKED_OWNER_NAME_FIXTURE));
+  });
+
+  test("listedByForSlug and buildMarketplaceListings drop a blocked slug", () => {
+    assert.equal(listedByForSlug(blockedSlug), null);
+    const rows = [
+      {
+        public_ref: "MK-000001",
+        ask_cents: 1_000_000,
+        state: "ok",
+        year: 2022,
+        make: "Toyota",
+        model: "Corolla",
+        partner_slug: blockedSlug,
+      },
+      {
+        public_ref: "MK-000002",
+        ask_cents: 1_000_000,
+        state: "ok",
+        year: 2022,
+        make: "Toyota",
+        model: "Corolla",
+        partner_slug: "vivek",
+      },
+    ];
+    assert.deepEqual(buildMarketplaceListings(rows).map((l) => l.ref), ["MK-000002"]);
+  });
+});
+
