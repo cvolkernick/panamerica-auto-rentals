@@ -13,11 +13,14 @@ import {
   askInputToCents,
   centsToAskInput,
   MAKE_ME_SELL_INTRO,
+  MAKE_ME_SELL_NAME_NOTE,
   MAKE_ME_SELL_PREVIEW_NOTE,
   MAKE_ME_SELL_PRIVATE,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
-  PUBLISH_NEEDS_PARTNER_NOTE,
+  PUBLISH_BLOCKED_NOTE,
+  PUBLISH_NEEDS_NAME_NOTE,
+  PUBLISH_UNAVAILABLE_NOTE,
   SALE_ASK_ERROR,
 } from "@/lib/portal/sale-listing-ui";
 
@@ -125,8 +128,17 @@ export function MakeMeSell({ car }: { car: Car }) {
   }
 
   const preview = view.preview;
-  // Ticking needs a Partners-page entry (an admin sets it). Unticking is always possible, so a published ad can be taken down.
-  const needsPartner = !view.publishable && !listing?.published;
+  // Ticking needs a usable public name (set on the Account page, or the default) and migration 0026. Unticking is always
+  // possible, so a published ad can be taken down.
+  const cannotPublish = !view.publishable && !listing?.published;
+  const publishNote =
+    view.publishBlock === "no_name"
+      ? PUBLISH_NEEDS_NAME_NOTE
+      : view.publishBlock === "blocked"
+        ? PUBLISH_BLOCKED_NOTE
+        : view.publishBlock === "unavailable"
+          ? PUBLISH_UNAVAILABLE_NOTE
+          : null;
   return (
     <Panel
       id="make-me-sell"
@@ -177,15 +189,15 @@ export function MakeMeSell({ car }: { car: Car }) {
               type="checkbox"
               data-publish-consent
               checked={listing ? listing.published : consent}
-              disabled={saving || needsPartner}
+              disabled={saving || cannotPublish}
               onChange={(event) => void onConsent(event.target.checked)}
               className="mt-1 size-4 shrink-0 accent-red"
             />
             <span>{PUBLISH_ATTESTATION_TEXT}</span>
           </label>
-          {needsPartner ? (
-            <p className="mt-2 max-w-2xl text-sm text-white/65" data-publish-needs-partner role="status">
-              {PUBLISH_NEEDS_PARTNER_NOTE}
+          {cannotPublish && publishNote ? (
+            <p className="mt-2 max-w-2xl text-sm text-white/65" data-publish-needs-name role="status">
+              {publishNote}
             </p>
           ) : null}
           <div className="mt-4 flex flex-wrap gap-2">
@@ -222,6 +234,12 @@ export function MakeMeSell({ car }: { car: Car }) {
           />
           <div className="text-sm leading-relaxed text-white/65">
             <p className="text-white/85">{MAKE_ME_SELL_PREVIEW_NOTE}</p>
+            <p className="mt-2" data-public-name-note>
+              {MAKE_ME_SELL_NAME_NOTE}{" "}
+              <a href="/owner/account/" className="text-gold underline-offset-4 hover:underline">
+                Account page
+              </a>
+            </p>
             <p className="mt-3 font-semibold text-white">Never shown:</p>
             <ul className="mt-1 list-disc pl-5">
               <li>Your email or phone</li>
