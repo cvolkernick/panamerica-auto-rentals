@@ -26,14 +26,15 @@ import { getOwnedCar } from "./db";
 import { json, readJson, validationError } from "./http";
 import { formatUsdFromCents } from "./ledger";
 import { ownerCarWindow } from "./owner-car-windows";
-import { ownerPublishBlock, readOwnerPartnerSlug } from "./owner-partner";
-import { listedByForSlug, type ListedBy } from "../partners";
+import { ensureOwnerPublicSlug, ownerPublishBlock, readOwnerPublicName, type OwnerPublishBlock } from "./owner-public-name";
+import { PARTNERS_PATH, type ListedBy } from "./public-name";
 import {
   PUBLISH_ATTESTATION_ERROR,
   PUBLISH_ATTESTATION_TEXT,
   PUBLISH_ATTESTATION_VERSION,
-  PUBLISH_BLOCKED_PARTNER_ERROR,
-  PUBLISH_NEEDS_PARTNER_ERROR,
+  PUBLISH_BLOCKED_ERROR,
+  PUBLISH_NEEDS_NAME_ERROR,
+  PUBLISH_UNAVAILABLE_ERROR,
   SALE_ASK_ERROR, SALE_ASK_MAX_CENTS, SALE_ASK_MIN_CENTS,
 } from "./sale-listing-ui";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
@@ -211,10 +212,12 @@ export type OwnerListingView = {
   preview: SaleListingPreview | null;
   /** True once the public Marketplace page is live. Always false until that page ships. */
   publicLive: boolean;
-  /** The owner's Partners-page entry as a card shows it ("Listed by Vivek", linked), or null when an admin has not set one. */
+  /** The owner's public display name as a card shows it ("Listed by Sam R.", linked), or null when there is none to show. */
   listedBy: ListedBy | null;
-  /** True when the box may be ticked: a writable window and a Partners entry. Unticking is always allowed. */
+  /** True when the box may be ticked: a writable window and a usable public name. Unticking is always allowed. */
   publishable: boolean;
+  /** Why the box cannot be ticked, for the note under it (null when it can, or when the window is read-only). */
+  publishBlock: OwnerPublishBlock;
 };
 
 type CarIdentity = { id: number; year: number | string; make: string; model: string };
@@ -261,10 +264,12 @@ function unpublishEventInsert(db: PortalD1, carId: number, ownerId: number): D1P
 export async function ownerListingView(db: PortalD1, car: CarIdentity, ownerId: number, readOnly: boolean): Promise<OwnerListingView> {
   const row = await readListing(db, car.id);
   if (row === "missing_table") {
-    return { available: false, readOnly, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false };
+    return { available: false, readOnly, listing: null, preview: null, publicLive: false, listedBy: null, publishable: false, publishBlock: null };
   }
   const mine = row && Number(row.owner_id) === ownerId ? listingJson(row) : null;
-  const listedBy = listedByForSlug(await readOwnerPartnerSlug(db, ownerId));
+  const name = await readOwnerPublicName(db, ownerId);
+  const publishBlock: OwnerPublishBlock = !name.available ? "unavailable" : name.blocked ? "blocked" : name.effectiveName ? null : "no_name";
+  const listedBy: ListedBy | null = name.effectiveName ? { name: name.effectiveName, href: name.href ?? PARTNERS_PATH } : null;
   return {
     available: true,
     readOnly,
@@ -272,7 +277,8 @@ export async function ownerListingView(db: PortalD1, car: CarIdentity, ownerId: 
     preview: mine ? listingPreview(mine, car) : null,
     publicLive: false,
     listedBy,
-    publishable: listedBy !== null && !readOnly,
+    publishable: publishBlock === null && !readOnly,
+    publishBlock,
   };
 }
 
@@ -459,13 +465,15 @@ export async function routeOwnerListing(
   if (!body.ok) return body.response;
   const parsed = parseSaleListing(body.value);
   if (!parsed.ok) return validationError(parsed.fields);
-  // Ticking the box needs a Partners-page entry (set by an admin): the card says "Listed by <short name>" and links to it.
-  // Unticking, setting a price and clearing never need one, so an owner can always take an ad down.
-  // A blocked partner (slug or name) is refused even if a row already has a slug.
+  // Ticking the box needs a usable public name (the owner's own, or the first-name-and-initial default) that is not on
+  // the blocklist, and migration 0026. Unticking, setting a price and clearing never need one, so an owner can always
+  // take an ad down. A blocked owner record or name is refused whatever the display name says.
   if (parsed.value.published === true) {
     const block = await ownerPublishBlock(db, ownerId);
-    if (block === "blocked") return validationError({ published: PUBLISH_BLOCKED_PARTNER_ERROR });
-    if (block === "needs_partner") return validationError({ published: PUBLISH_NEEDS_PARTNER_ERROR });
+    if (block === "blocked") return validationError({ published: PUBLISH_BLOCKED_ERROR });
+    if (block === "no_name") return validationError({ published: PUBLISH_NEEDS_NAME_ERROR });
+    if (block === "unavailable") return validationError({ published: PUBLISH_UNAVAILABLE_ERROR });
+    await ensureOwnerPublicSlug(db, ownerId);
   }
   const saved = await setSaleListing(db, carId, ownerId, parsed.value);
   if (!saved.ok) {
