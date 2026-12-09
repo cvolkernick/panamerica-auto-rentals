@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { OwnerGuideSections } from "@/components/owner-guide-sections";
+
 import { PlanAgreementLinks } from "@/components/plan-agreement-links";
 import { Button } from "@/components/ui/button";
 import { planDisclaimer } from "@/lib/agreements";
@@ -44,6 +46,8 @@ export default function ManagementPage() {
         This owner plan is an operations service — not an investment, security,
         or offer to sell a security.
       </p>
+
+      <OwnerGuideSections />
 
       <aside
         className="mt-8 rounded-xl border border-gold/30 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8"
