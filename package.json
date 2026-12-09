@@ -7,6 +7,8 @@
     "prebuild": "node scripts/build-pwa-icons.mjs && node scripts/decode-owner-guide.mjs && node scripts/decode-renter-insurance-guide.mjs",
     "pretest": "node scripts/decode-owner-guide.mjs && node scripts/decode-renter-insurance-guide.mjs",
     "build": "next build",
+    "predeploy": "bash scripts/pages-deploy-check.sh",
+    "deploy": "wrangler pages deploy out --project-name panamerica-site --branch main",
     "start": "next start --port 43147",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
