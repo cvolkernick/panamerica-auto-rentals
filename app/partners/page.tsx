@@ -4,14 +4,8 @@ import Link from "next/link";
 import { Fragment } from "react";
 
 import { DynamicOwnerCards } from "@/components/partners/owner-cards";
-import { PartnerCarList } from "@/components/partners/partner-car-list";
 import { Button } from "@/components/ui/button";
 import { SITE_NAME, socialMetadata } from "@/lib/seo";
-import {
-  publicFleetCarsForBrand,
-  publicFleetCarsForLabels,
-  type PublicPartnerCar,
-} from "@/lib/public/partner-cars";
 import { fleetPartners, planAccentBar, planAccentBorder } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
@@ -27,20 +21,6 @@ export const metadata: Metadata = {
     path: "/partners",
   }),
 };
-
-/**
- * Cars for a static Partners entry (SafeWheels, AtlasGO), from the public fleet catalog with the /fleet/ visibility
- * rule. A brand the fleet page labels on its cards (SafeWheels) gets every public fleet car with that brand. Otherwise
- * the entry's existing "Vehicles" labels (AtlasGO: the two Kias) are matched to public fleet cars. Nothing extra when
- * none match.
- */
-function staticPartnerCars(partner: (typeof fleetPartners)[number]): PublicPartnerCar[] {
-  if ("brand" in partner && partner.brand) {
-    const byBrand = publicFleetCarsForBrand(partner.brand.replace(/\s+Rentals$/i, ""));
-    if (byBrand.length > 0) return byBrand;
-  }
-  return publicFleetCarsForLabels(partner.vehicles);
-}
 
 export default function PartnersPage() {
   return (
@@ -87,7 +67,9 @@ export default function PartnersPage() {
                   {partner.note}
                 </p>
               ) : null}
-              <PartnerCarList cars={staticPartnerCars(partner)} />
+              {/* No car list on the static partner cards (SafeWheels, AtlasGO). Grok review of PR #120 (2026-12-09
+                  7:01 AM ET): a car shows under exactly one partner, its owner of record. Neither static entry is a
+                  portal owner account; AtlasGO's two Kias belong to Justin, who is listed above. */}
               <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
                 {partner.links.map((link) =>
                   "href" in link ? (
