@@ -321,8 +321,8 @@ describe("GET /api/public/partners", () => {
       },
     ];
     assert.deepEqual(buildPartnerOwners(rows), [
-      { slug: "o0123456789", name: "Sam R.", partner: "vivek" },
-      { slug: "oabcdefabce", name: "Harbor Auto", partner: null },
+      { slug: "o0123456789", name: "Sam R.", partner: "vivek", cars: [] },
+      { slug: "oabcdefabce", name: "Harbor Auto", partner: null, cars: [] },
     ]);
   });
 });

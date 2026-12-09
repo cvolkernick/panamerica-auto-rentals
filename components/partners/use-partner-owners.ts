@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 
+import { isFleetSlug } from "@/lib/public/partner-cars";
 import type { PartnerOwner } from "@/lib/public/partner-owners";
 
 let cached: Promise<PartnerOwner[]> | null = null;
@@ -15,7 +16,12 @@ function loadPartnerOwners(): Promise<PartnerOwner[]> {
       .then(async (response) => {
         if (!response.ok) return [];
         const body = (await response.json()) as { owners?: PartnerOwner[] };
-        return Array.isArray(body.owners) ? body.owners : [];
+        if (!Array.isArray(body.owners)) return [];
+        // Older responses (or a failed car lookup) have no cars: treat them as no cars.
+        return body.owners.map((owner) => ({
+          ...owner,
+          cars: Array.isArray(owner.cars) ? owner.cars.filter(isFleetSlug) : [],
+        }));
       })
       .catch(() => []);
   }

@@ -4,8 +4,14 @@ import Link from "next/link";
 import { Fragment } from "react";
 
 import { DynamicOwnerCards } from "@/components/partners/owner-cards";
+import { PartnerCarList } from "@/components/partners/partner-car-list";
 import { Button } from "@/components/ui/button";
 import { SITE_NAME, socialMetadata } from "@/lib/seo";
+import {
+  publicFleetCarsForBrand,
+  publicFleetCarsForLabels,
+  type PublicPartnerCar,
+} from "@/lib/public/partner-cars";
 import { fleetPartners, planAccentBar, planAccentBorder } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
@@ -21,6 +27,20 @@ export const metadata: Metadata = {
     path: "/partners",
   }),
 };
+
+/**
+ * Cars for a static Partners entry (SafeWheels, AtlasGO), from the public fleet catalog with the /fleet/ visibility
+ * rule. A brand the fleet page labels on its cards (SafeWheels) gets every public fleet car with that brand. Otherwise
+ * the entry's existing "Vehicles" labels (AtlasGO: the two Kias) are matched to public fleet cars. Nothing extra when
+ * none match.
+ */
+function staticPartnerCars(partner: (typeof fleetPartners)[number]): PublicPartnerCar[] {
+  if ("brand" in partner && partner.brand) {
+    const byBrand = publicFleetCarsForBrand(partner.brand.replace(/\s+Rentals$/i, ""));
+    if (byBrand.length > 0) return byBrand;
+  }
+  return publicFleetCarsForLabels(partner.vehicles);
+}
 
 export default function PartnersPage() {
   return (
@@ -67,23 +87,7 @@ export default function PartnersPage() {
                   {partner.note}
                 </p>
               ) : null}
-              {partner.vehicles.length > 0 ? (
-                <div className="mt-5">
-                  <p className="font-heading text-[0.7rem] tracking-[0.22em] text-white/50 uppercase">
-                    Vehicles
-                  </p>
-                  <ul className="mt-2 flex flex-wrap gap-2">
-                    {partner.vehicles.map((vehicle) => (
-                      <li
-                        key={vehicle}
-                        className="rounded-full bg-navy px-3 py-1.5 font-heading text-xs tracking-[0.14em] text-white/80 uppercase ring-1 ring-white/10"
-                      >
-                        {vehicle}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
+              <PartnerCarList cars={staticPartnerCars(partner)} />
               <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
                 {partner.links.map((link) =>
                   "href" in link ? (

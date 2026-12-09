@@ -2,7 +2,10 @@
 
 import { useEffect } from "react";
 
+import { publicFleetCarsBySlug } from "@/lib/public/partner-cars";
 import { fleetPartners, planAccentBar, planAccentBorder } from "@/lib/site";
+
+import { PartnerCarList } from "./partner-car-list";
 import { cn } from "@/lib/utils";
 
 import { usePartnerOwners } from "./use-partner-owners";
@@ -14,6 +17,10 @@ type StaticOwnerEntry = Extract<(typeof fleetPartners)[number], { ownerKey: stri
  * cards). The card id is the owner's public slug, the target of the Marketplace "Listed by" link. An owner whose account
  * used to have a static entry (Mike, Vivek) keeps that entry's accent, vehicles, note and links on their dynamic card.
  * Nothing renders until the list loads, and nothing renders if it fails.
+ *
+ * Under the name, the owner's cars that are on the public fleet (owner.cars from the same endpoint: fleet slugs of
+ * active cars that /fleet/ shows), each linking to its card on /fleet/. The old hand-written vehicles list on the
+ * static owner entries is no longer shown here, so a car hidden from /fleet never appears under an owner.
  */
 export function DynamicOwnerCards() {
   const owners = usePartnerOwners();
@@ -60,23 +67,7 @@ export function DynamicOwnerCards() {
                   {entry.note}
                 </p>
               ) : null}
-              {entry && entry.vehicles.length > 0 ? (
-                <div className="mt-5">
-                  <p className="font-heading text-[0.7rem] tracking-[0.22em] text-white/50 uppercase">
-                    Vehicles
-                  </p>
-                  <ul className="mt-2 flex flex-wrap gap-2">
-                    {entry.vehicles.map((vehicle) => (
-                      <li
-                        key={vehicle}
-                        className="rounded-full bg-navy px-3 py-1.5 font-heading text-xs tracking-[0.14em] text-white/80 uppercase ring-1 ring-white/10"
-                      >
-                        {vehicle}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
+              <PartnerCarList cars={publicFleetCarsBySlug(owner.cars ?? [])} />
               {entry && (entry.links.length > 0 || entry.profileStatus === "coming") ? (
                 <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
                   {entry.links.map((link) => (
