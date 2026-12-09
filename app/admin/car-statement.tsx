@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { PortalNotice } from "@/components/portal/ui";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { utilizationDetail } from "@/lib/portal/utilization";
 import type { CarStatementJson } from "@/lib/portal/types";
 
@@ -109,7 +110,7 @@ export function CarStatement({
                   <td className="px-3 py-2">{formatUsdFromCents(row.incomeCents)}</td>
                   <td className="px-3 py-2">{signed(-row.expenseCents)}</td>
                   <td className="px-3 py-2">{signed(-row.managementFeeCents)}</td>
-                  <td className="px-3 py-2">{signed(row.closingBalanceCents)}</td>
+                  <td className={`px-3 py-2 ${moneyToneClass(row.closingBalanceCents)}`}>{signed(row.closingBalanceCents)}</td>
                 </tr>
               ))}
             </tbody>

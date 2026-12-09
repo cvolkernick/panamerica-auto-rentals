@@ -448,7 +448,10 @@ export function ImportsAdmin() {
       lede={
         <>
           Signed in as {email}. Upload a Turo trip earnings CSV, or both Wheelbase files. Guest
-          names are not stored.
+          names are not stored.{" "}
+          <Link href="/admin/reconciliation/" className="text-gold hover:underline">
+            Wheelbase reconciliation
+          </Link>
         </>
       }
       actions={<AdminNav current="imports" onLogout={() => setReloadToken((value) => value + 1)} />}

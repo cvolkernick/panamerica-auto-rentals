@@ -2,6 +2,8 @@ import type { PortalD1 } from "../d1";
 import { matchMappedTrip } from "./match";
 import { DEFAULT_MAPPERS, selectMapper } from "./registry";
 import type { ImportUpload, PlatformMapper } from "./types";
+import { tripLengthDays } from "../statement";
+import { insertImportPayments } from "../wheelbase-payments";
 import {
   importFilename,
   importReviewPayload,
@@ -42,6 +44,7 @@ export async function createImportPreview(
     parsed.value.trips.length,
     actorId
   );
+  let paymentsTable = true;
   for (const trip of parsed.value.trips) {
     const hit = await matchMappedTrip(db, selected.mapper.platform, trip);
     await insertTripImportRow(db, importId, {
@@ -67,6 +70,11 @@ export async function createImportPreview(
       carId: hit.carId,
       error: hit.error,
     });
+    // FE-76: stage this trip's Wheelbase payments with the preview. Skipped before migration 0027.
+    if (paymentsTable && trip.payments && trip.payments.length > 0 && trip.externalTripId) {
+      const days = trip.startDate && trip.endDate ? tripLengthDays(trip.startDate, trip.endDate) : null;
+      paymentsTable = await insertImportPayments(db, importId, trip.externalTripId, days, trip.payments);
+    }
   }
   for (const item of parsed.value.reviewItems) {
     await insertReviewItem(db, importId, item);

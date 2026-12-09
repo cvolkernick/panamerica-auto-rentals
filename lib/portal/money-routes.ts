@@ -6,7 +6,7 @@ import { releaseReceiptForEnv } from "./receipt-cleanup";
 import { ownerExpenseView, ownerFleetStatementView, ownerReportView, ownerStatementView } from "./owner-redact";
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
-import { currentMonthEastern, monthBounds } from "./ledger";
+import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
 import { beforeLedgerStartMessage, carLedgerStart, ledgerStartGuard } from "./ledger-start";
 import {
   assignImportLine,
@@ -41,6 +41,8 @@ import {
 } from "./receipts";
 import { createImportPreview } from "./import/service";
 import { reapplyParkedWheelbase } from "./import-reapply";
+import { parseLockRequest, planOrApplyLock } from "./statement-lock-admin";
+import { SHORT_BALANCE_FLAG_DAYS, wheelbaseReconciliation } from "./reconcile";
 import type { CsvFile, ImportUpload } from "./import/types";
 import {
   carStatement,
@@ -516,6 +518,39 @@ export async function routeAdminMoney(
       return json(created.payload, 201);
     }
     return methodNotAllowed("GET, POST");
+  }
+
+  // FE-76: Wheelbase trips tied to their deposited payouts (Open / Settled / Flagged). Read-only.
+  if (path === "/api/portal/admin/wheelbase-reconciliation") {
+    if (method !== "GET") return methodNotAllowed("GET");
+    try {
+      const result = await wheelbaseReconciliation(db, todayEastern());
+      return json({ ...result, flagAfterDays: SHORT_BALANCE_FLAG_DAYS });
+    } catch {
+      return json({ error: "server_error" }, 500);
+    }
+  }
+
+  // FE-76: lock a closed month for a manager or car at the amount paid. Dry run unless {"apply": true}.
+  if (path === "/api/portal/admin/statement-locks") {
+    if (method !== "POST") return methodNotAllowed("POST");
+    let parsedBody: unknown = null;
+    const raw = (await request.text()).trim();
+    if (raw) {
+      try {
+        parsedBody = JSON.parse(raw);
+      } catch {
+        return validationError({ body: "Send JSON with kind, subjectId and month." });
+      }
+    }
+    const parsedLock = parseLockRequest(parsedBody, currentMonthEastern());
+    if (!parsedLock.ok) return validationError(parsedLock.fields);
+    try {
+      const outcome = await planOrApplyLock(db, parsedLock.value, actorId, currentMonthEastern());
+      return json(outcome.body, outcome.status);
+    } catch {
+      return json({ error: "server_error" }, 500);
+    }
   }
 
   // Re-apply parked review rows whose type is now mapped. Dry run unless the body is {"apply": true}.

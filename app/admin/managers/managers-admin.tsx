@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { carAdminHref } from "@/lib/portal/car-path";
 import { formatMonthLabel, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { isApexHost } from "@/lib/portal/hosts";
 import { managerLedgerHref, managerPathTarget, type ManagerPathTarget } from "@/lib/portal/manager-path";
 import {
@@ -524,9 +525,9 @@ export function ManagersAdmin() {
                     </td>
                     <td className={td}>{m.tripCount}</td>
                     <td className={td}>{usd(m.feeCents)}</td>
-                    <td className={`${td} font-bold text-white`}>{usd(m.accruedCents)}</td>
-                    <td className={`${td} font-bold text-white`}>{usd(m.monthShareCents)}</td>
-                    <td className={`${td} font-bold text-white`}>
+                    <td className={`py-2 pr-4 align-top font-bold ${moneyToneClass(m.accruedCents)}`}>{usd(m.accruedCents)}</td>
+                    <td className={`py-2 pr-4 align-top font-bold ${moneyToneClass(m.monthShareCents)}`}>{usd(m.monthShareCents)}</td>
+                    <td className={`py-2 pr-4 align-top font-bold ${moneyToneClass(m.balanceOwedCents)}`}>
                       {usd(m.balanceOwedCents)}
                       {m.overpaidCents > 0 ? (
                         <span className="block text-xs font-normal text-white/55">Overpaid {usd(m.overpaidCents)}</span>
@@ -943,14 +944,14 @@ export function ManagersAdmin() {
                         <td className={td}>{formatMonthLabel(m.month)}</td>
                         <td className={td}>{m.tripCount}</td>
                         <td className={td}>{usd(m.feeCents)}</td>
-                        <td className={td}>{usd(m.shareCents)}</td>
+                        <td className={`py-2 pr-4 align-top ${moneyToneClass(m.shareCents, "text-white/90")}`}>{usd(m.shareCents)}</td>
                       </tr>
                     ))}
                     <tr className="border-t border-white/25 font-bold">
                       <td className={td}>Total</td>
                       <td className={td}>{detail.accrual.tripCount}</td>
                       <td className={td}>{usd(detail.accrual.feeCents)}</td>
-                      <td className={td}>{usd(detail.accrual.accruedCents)}</td>
+                      <td className={`py-2 pr-4 align-top ${moneyToneClass(detail.accrual.accruedCents, "text-white/90")}`}>{usd(detail.accrual.accruedCents)}</td>
                     </tr>
                   </tbody>
                 </table>
@@ -1108,7 +1109,7 @@ export function ManagersAdmin() {
                         <td className={td}>{t.days}</td>
                         <td className={td}>{usd(t.feeCents)}</td>
                         <td className={td}>{bpsToPercentLabel(t.shareBps)}</td>
-                        <td className={td}>{usd(t.shareCents)}</td>
+                        <td className={`py-2 pr-4 align-top ${moneyToneClass(t.shareCents, "text-white/90")}`}>{usd(t.shareCents)}</td>
                       </tr>
                     );
                   })}
