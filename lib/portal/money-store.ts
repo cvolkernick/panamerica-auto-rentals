@@ -534,6 +534,7 @@ export async function importReviewPayload(db: PortalD1, id: number) {
   if (!header) return null;
   const lines = await listImportLines(db, id);
   const reviews = await listReviewItems(db, id);
+  const reviewItems = reviews.map(reviewJson);
   const mapped = lines.map(lineJson);
   const count = (status: MatchStatus) => mapped.filter((line) => line.matchStatus === status).length;
   return {
@@ -557,8 +558,18 @@ export async function importReviewPayload(db: PortalD1, id: number) {
     unmatched: mapped.filter((line) => line.matchStatus === "unmatched"),
     ambiguous: mapped.filter((line) => line.matchStatus === "ambiguous"),
     invalid: mapped.filter((line) => line.matchStatus === "invalid"),
-    reviewItems: reviews.map(reviewJson),
+    // Rows the re-apply stamped resolved (detail.resolved_at) are listed apart, so the page's
+    // "Needs a mapping" section only shows rows that still need one.
+    reviewItems: reviewItems.filter((item) => !isResolvedReviewItem(item)),
+    resolvedReviewItems: reviewItems.filter((item) => isResolvedReviewItem(item)),
+    resolvedCount: reviewItems.filter((item) => isResolvedReviewItem(item)).length,
   };
+}
+
+/** True when the re-apply stamped this review row resolved (detail.resolved_at is a non-empty string). */
+function isResolvedReviewItem(item: { detail: Record<string, string> }): boolean {
+  const stamp = item.detail.resolved_at;
+  return typeof stamp === "string" && stamp.trim() !== "";
 }
 
 export async function insertExpense(
