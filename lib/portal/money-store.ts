@@ -5,6 +5,7 @@ import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
 import { closedPeriodLines, type SkippedImportLine } from "./import-closed-periods";
 import { isMissingSchema, receiptJson } from "./receipts";
+import { commitImportPayments } from "./wheelbase-payments";
 
 export type ImportStatus = "preview" | "committed" | "discarded";
 export type MatchStatus = "matched" | "unmatched" | "ambiguous" | "invalid";
@@ -414,7 +415,8 @@ export async function commitTripImport(
   // Car history (A2): leave out lines that would hit a closed window or a retired car, before any write.
   const skippedClosedPeriod = await closedPeriodLines(db, header.platform, ready);
   const skippedIds = new Set(skippedClosedPeriod.map((line) => line.lineId));
-  for (const line of ready.filter((row) => !skippedIds.has(Number(row.id)))) {
+  const written = ready.filter((row) => !skippedIds.has(Number(row.id)));
+  for (const line of written) {
     await db
       .prepare(
         `INSERT INTO trips (
@@ -467,6 +469,14 @@ export async function commitTripImport(
     if (line.external_vehicle_id && line.car_id !== null) {
       await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
     }
+  }
+  // FE-76: keep the payments of the Wheelbase trips this commit wrote. Never deletes or zeroes stored rows.
+  if (header.platform === "wheelbase") {
+    await commitImportPayments(
+      db,
+      importId,
+      written.map((line) => line.external_trip_id).filter((id): id is string => !!id)
+    );
   }
   await db
     .prepare(
