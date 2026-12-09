@@ -21,7 +21,8 @@
  *     must each fall in one of this owner's windows on the car, and so must any date the correction or the
  *     amount change introduces. Otherwise 409 outside_ownership. A change amount on an open-ended past entry
  *     ends the new entry on the last day of that ownership period, so it never runs into the next owner's time.
- *   - Retired cars: their last owner is read-only for every write, as elsewhere in the portal.
+ *   - Retired cars: the last owner has the same rights as a past owner (Correct and Change amount on their own
+ *     entries inside their ownership period; no Add or Remove).
  */
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
@@ -138,18 +139,6 @@ export function entryInOwnership(windows: readonly OwnershipWindow[], entry: Pic
   return entry.endDate === null || dateInOwnership(windows, entry.endDate);
 }
 
-/** Retired cars are read-only for every write. With no history table, cars.status does not exist: not retired. */
-async function carRetired(db: PortalD1, carId: number): Promise<boolean> {
-  try {
-    const row = await db.prepare("SELECT status FROM cars WHERE id = ?").bind(carId).first<{ status: string | null }>();
-    return row?.status === "retired";
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/no such (column|table)/i.test(message)) return false;
-    throw error;
-  }
-}
-
 /** The last day of the ownership period containing date (inclusive), or null when that period is open. */
 function ownershipEndFor(windows: readonly OwnershipWindow[], date: string): { found: boolean; lastDay: string | null } {
   const w = windows.find((window) => inWindow(window, date));
@@ -236,7 +225,6 @@ export async function ownerCostsSummary(
   const entries = await listOwnerCosts(db, ownerId, carId);
   const windowsOnCar = await ownerWindowsOnCar(db, ownerId, carId);
   const windows = windowsOnCar.map((w) => ({ start: w.start, end: w.end }));
-  const retired = window.readOnly ? await carRetired(db, carId) : false;
   const monthRange = monthCostRange(month, today, window);
   const monthLines = monthRange ? occurrencesInRange(entries, monthRange.from, monthRange.to) : [];
 
@@ -262,7 +250,7 @@ export async function ownerCostsSummary(
     /** Every ownership period this owner has on this car. */
     windows,
     entries: entries.map((entry) =>
-      entryJson(entry, (e) => !retired && (!window.readOnly || entryInOwnership(windowsOnCar, e)))
+      entryJson(entry, (e) => !window.readOnly || entryInOwnership(windowsOnCar, e))
     ),
     notes: {
       insuranceOverlap: hasOverlappingInsurance(entries) ? INSURANCE_OVERLAP_NOTE : null,
@@ -349,16 +337,14 @@ export async function routeOwnerCosts(
     if (!existing) return notFound();
     const id = existing.id;
 
-    // Past owners may correct or change the amount of their own entries inside their ownership periods.
+    // Past owners, and the last owner of a retired car (Chris 2026-12-09 7:36 AM ET), may correct or change the
+    // amount of their own entries inside their ownership periods. Add and Remove stay closed for them.
     const windowsOnCar = await ownerWindowsOnCar(db, ownerId, carId);
-    const retired = window.readOnly ? await carRetired(db, carId) : false;
-    const canEditPast = !retired && entryInOwnership(windowsOnCar, existing);
+    const canEditPast = entryInOwnership(windowsOnCar, existing);
 
     if (match[3]) {
       if (method !== "POST") return notFound();
-      if (retired || (window.readOnly && !canEditPast)) {
-        return retired ? json({ error: "conflict", reason: "read_only" }, 409) : outsideOwnership({});
-      }
+      if (window.readOnly && !canEditPast) return outsideOwnership({});
       if (existing.frequency === "once") {
         return validationError({ effectiveDate: "A one-time cost has no later amount. Correct the entry instead." });
       }
@@ -412,9 +398,7 @@ export async function routeOwnerCosts(
     }
 
     if (method === "PATCH") {
-      if (retired || (window.readOnly && !canEditPast)) {
-        return retired ? json({ error: "conflict", reason: "read_only" }, 409) : outsideOwnership({});
-      }
+      if (window.readOnly && !canEditPast) return outsideOwnership({});
       const body = await readJson(request);
       if (!body.ok) return body.response;
       const raw = body.value && typeof body.value === "object" && !Array.isArray(body.value) ? (body.value as Record<string, unknown>) : null;

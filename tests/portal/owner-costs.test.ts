@@ -352,3 +352,86 @@ describe("past owner: entries dated outside their ownership period", () => {
     assert.equal(change.status, 409, change.text);
   });
 });
+
+describe("retired car: the last owner has the same rights as a past owner", () => {
+  async function retire(fx: Awaited<ReturnType<typeof seed>>, car: number, ownerId: number) {
+    const admin = as(fx, ADMIN);
+    const plan = (await call(admin, "GET", "/api/portal/admin/cars/" + car + "/reconcile?action=retire&date=2026-12-01")).data as unknown as {
+      blockers: { code: string; balanceCents?: number }[];
+    };
+    const balance = plan.blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
+    if (balance > 0) {
+      const paid = await call(admin, "POST", "/api/portal/admin/owners/" + ownerId + "/payouts", {
+        periodMonth: "2026-11",
+        paidDate: "2026-11-30",
+        amountCents: balance,
+        note: "settle",
+      });
+      assert.equal(paid.status, 201, paid.text);
+    }
+    const done = await call(admin, "POST", "/api/portal/admin/cars/" + car + "/retire", { date: "2026-12-01", reason: "test retire" });
+    assert.equal(done.status, 200, done.text);
+  }
+
+  test("last owner can Correct and Change amount in period; out of period is 409 outside_ownership; Add and Remove stay 409", async () => {
+    const fx = await seed();
+    const a = as(fx, OWNER_A);
+    const car = fx.ids.carA2; // one trip and one expense in November, nothing after
+    const base = "/api/portal/cars/" + car + "/my-costs";
+    const id = await addCost(a, car, { name: "GPS tracker", amountCents: 2000, startDate: "2026-11-05", frequency: "monthly" });
+    await retire(fx, car, fx.ids.a);
+
+    const list = (await call(a, "GET", base + "?month=2026-11")).data as unknown as Summary & { windows: { start: string; end: string | null }[] };
+    assert.equal(list.readOnly, true);
+    assert.deepEqual(list.windows, [{ start: "2026-11-01", end: "2026-12-01" }]);
+    assert.equal(list.entries.find((e) => e.id === id)?.correctable, true);
+
+    // Correct in period.
+    const fixed = await call(a, "PATCH", base + "/" + id, { amountCents: 2200 });
+    assert.equal(fixed.status, 200, fixed.text);
+    // Change amount in period: history kept, new segment ends on the last day of the ownership period.
+    const changed = await call(a, "POST", base + "/" + id + "/change-amount", { amountCents: 2500, effectiveDate: "2026-11-20" });
+    assert.equal(changed.status, 201, changed.text);
+    const c = changed.data as unknown as { ended: { endDate: string }; entry: { id: number; startDate: string; endDate: string | null } };
+    assert.equal(c.ended.endDate, "2026-11-19");
+    assert.deepEqual({ start: c.entry.startDate, end: c.entry.endDate }, { start: "2026-11-20", end: "2026-11-30" });
+
+    // Out of period: 409 outside_ownership.
+    const late = await call(a, "POST", base + "/" + c.entry.id + "/change-amount", { amountCents: 2600, effectiveDate: "2026-12-05" });
+    assert.equal(late.status, 409, late.text);
+    assert.equal((late.data as { reason: string }).reason, "outside_ownership");
+    const moved = await call(a, "PATCH", base + "/" + c.entry.id, { startDate: "2026-12-03" });
+    assert.equal(moved.status, 409, moved.text);
+    assert.equal((moved.data as { reason: string }).reason, "outside_ownership");
+
+    // Add and Remove stay closed.
+    const add = await call(a, "POST", base, { name: "New", amountCents: 100, startDate: "2026-11-05", frequency: "once" });
+    assert.equal(add.status, 409, add.text);
+    assert.equal((add.data as { reason: string }).reason, "read_only");
+    const del = await call(a, "DELETE", base + "/" + id);
+    assert.equal(del.status, 409, del.text);
+    assert.equal((del.data as { reason: string }).reason, "read_only");
+  });
+
+  test("other owners, admin and managers get 404 on the last owner's entries of a retired car", async () => {
+    const fx = await seed();
+    const a = as(fx, OWNER_A);
+    const car = fx.ids.carA2;
+    const base = "/api/portal/cars/" + car + "/my-costs";
+    const id = await addCost(a, car, { name: SECRET, amountCents: 2000, startDate: "2026-11-05", frequency: "monthly" });
+    await retire(fx, car, fx.ids.a);
+    for (const email of [OWNER_B, OWNER_C, ADMIN, MGR_ONLY, DUAL]) {
+      const env = as(fx, email);
+      for (const res of [
+        await call(env, "GET", base + "?month=2026-11"),
+        await call(env, "PATCH", base + "/" + id, { amountCents: 1 }),
+        await call(env, "POST", base + "/" + id + "/change-amount", { amountCents: 1, effectiveDate: "2026-11-20" }),
+        await call(env, "DELETE", base + "/" + id),
+        await call(env, "POST", base, { name: "x", amountCents: 1, startDate: "2026-11-05", frequency: "once" }),
+      ]) {
+        assert.equal(res.status, 404, email + " " + res.status + " " + res.text);
+        assert.ok(!res.text.includes(SECRET));
+      }
+    }
+  });
+});
