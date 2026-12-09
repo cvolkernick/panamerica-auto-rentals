@@ -347,6 +347,26 @@ describe("owner portal v1: rendering", () => {
     assert.ok(!out.includes(`car=${fx.ids.carB1}`));
     assert.match(html(createElement(VehicleNotFound)), /href="\/owner\/vehicle\/"/);
   });
+
+  test("vehicle picker cards: positive owner share is green (statement green), negative red, zero neutral", async () => {
+    const { overview } = await all();
+    const base = overview.vehicles[0];
+    const data: OwnerOverviewJson = {
+      ...overview,
+      vehicles: [
+        { ...base, carId: 9001, revenueCents: -50000, ownerNetCents: 27500 },
+        { ...base, carId: 9002, ownerNetCents: -21600 },
+        { ...base, carId: 9003, ownerNetCents: 0 },
+      ],
+    };
+    const out = html(createElement(VehiclePicker, { data }));
+    assert.match(out, /<dd class="mt-0.5 font-semibold text-green">\$275<\/dd>/);
+    assert.match(out, /<dd class="mt-0.5 font-semibold text-red">\$-216<\/dd>/);
+    assert.match(out, /<dd class="mt-0.5 font-semibold text-white">\$0<\/dd>/);
+    assert.doesNotMatch(out, /text-green">\$-/);
+    // Revenue is not colored by sign.
+    assert.match(out, /<dd class="mt-0.5 font-semibold text-white">\$-500<\/dd>/);
+  });
 });
 
 describe("owner portal v1: layout, routing and indexing", () => {

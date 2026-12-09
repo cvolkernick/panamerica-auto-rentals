@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { carAdminHref } from "@/lib/portal/car-path";
 import { dollarsToCents, formatMonthLabel, formatUsdFromCents, monthBounds, todayEastern } from "@/lib/portal/ledger";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { bpsToPercentLabel } from "@/lib/portal/managers";
 import type { ManagerLedgerJson, PortalErrorJson } from "@/lib/portal/types";
 
@@ -39,11 +40,11 @@ function defaultEntryDate(month: string, currentMonth: string): string {
   return prev > today ? today : prev;
 }
 
-function MoneyLine({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+function MoneyLine({ label, value, strong, toneClass }: { label: string; value: string; strong?: boolean; toneClass?: string }) {
   return (
     <div className={`flex justify-between gap-4 border-t border-white/10 py-2 ${strong ? "font-bold text-white" : ""}`}>
       <dt>{label}</dt>
-      <dd className="shrink-0 tabular-nums">{value}</dd>
+      <dd className={`shrink-0 tabular-nums ${toneClass ?? ""}`}>{value}</dd>
     </div>
   );
 }
@@ -269,12 +270,13 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
       {report && balance ? (
         <>
           <div className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Tile label="Share earned" value={formatUsdFromCents(report.summary.shareCents)} />
+            <Tile label="Share earned" value={formatUsdFromCents(report.summary.shareCents)} valueClassName={moneyToneClass(report.summary.shareCents)} />
             <Tile label="Approved reimbursements" value={formatUsdFromCents(report.summary.reimbursementCents)} />
             <Tile label="Payouts recorded" value={formatUsdFromCents(report.summary.payoutCents)} />
             <Tile
               label="Balance owed"
               value={formatUsdFromCents(report.summary.owedCents)}
+              valueClassName={moneyToneClass(report.summary.owedCents)}
               note={report.summary.overpaidCents > 0 ? `Overpaid ${formatUsdFromCents(report.summary.overpaidCents)}` : undefined}
             />
           </div>
@@ -317,7 +319,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                       <td className={td}>{car.tripCount}</td>
                       <td className={td}>{formatUsdFromCents(car.incomeCents)}</td>
                       <td className={td}>{formatUsdFromCents(car.feeCents)}</td>
-                      <td className={td}>{formatUsdFromCents(car.shareCents)}</td>
+                      <td className={`px-3 py-2 align-top ${moneyToneClass(car.shareCents, "text-white/90")}`}>{formatUsdFromCents(car.shareCents)}</td>
                     </tr>
                   ))}
                   {carTotal && report.earningsByCar.length > 0 ? (
@@ -326,7 +328,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                       <td className={td}>{carTotal.tripCount}</td>
                       <td className={td}>{formatUsdFromCents(carTotal.incomeCents)}</td>
                       <td className={td}>{formatUsdFromCents(carTotal.feeCents)}</td>
-                      <td className={td}>{formatUsdFromCents(carTotal.shareCents)}</td>
+                      <td className={`px-3 py-2 align-top ${moneyToneClass(carTotal.shareCents, "text-white/90")}`}>{formatUsdFromCents(carTotal.shareCents)}</td>
                     </tr>
                   ) : null}
                 </tbody>
@@ -371,7 +373,7 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                       <td className={td}>{formatUsdFromCents(trip.feeCents)}</td>
                       <td className={td}>{formatUsdFromCents(trip.deliveryCents)}</td>
                       <td className={td}>{bpsToPercentLabel(trip.shareBps)}</td>
-                      <td className={td}>{formatUsdFromCents(trip.shareCents)}</td>
+                      <td className={`px-3 py-2 align-top ${moneyToneClass(trip.shareCents, "text-white/90")}`}>{formatUsdFromCents(trip.shareCents)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -574,12 +576,12 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                 }
                 value={signed(balance.openingOwedCents)}
               />
-              <MoneyLine label="Share earned this month" value={formatUsdFromCents(balance.shareCents)} />
+              <MoneyLine label="Share earned this month" value={formatUsdFromCents(balance.shareCents)} toneClass={moneyToneClass(balance.shareCents, "")} />
               <MoneyLine label="Approved reimbursements this month" value={formatUsdFromCents(balance.reimbursementCents)} />
               <MoneyLine label="Closing" value={signed(balance.closingCents)} strong />
               <MoneyLine label="Payouts recorded this month" value={signed(-balance.payoutCents)} />
-              <MoneyLine label="Ending balance, carried to next month" value={signed(balance.endingOwedCents)} strong />
-              <MoneyLine label="Balance owed" value={formatUsdFromCents(balance.owedCents)} strong />
+              <MoneyLine label="Ending balance, carried to next month" value={signed(balance.endingOwedCents)} strong toneClass={moneyToneClass(balance.endingOwedCents, "")} />
+              <MoneyLine label="Balance owed" value={formatUsdFromCents(balance.owedCents)} strong toneClass={moneyToneClass(balance.owedCents, "")} />
             </dl>
             {balance.overpaidCents > 0 ? (
               <p className="mt-3 text-sm leading-relaxed text-white/70">
@@ -594,11 +596,11 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
   );
 }
 
-function Tile({ label, value, note }: { label: string; value: string; note?: string }) {
+function Tile({ label, value, note, valueClassName = "text-white" }: { label: string; value: string; note?: string; valueClassName?: string }) {
   return (
     <div className={card}>
       <p className="font-heading text-xs tracking-[0.16em] text-gold uppercase">{label}</p>
-      <p className="mt-2 text-2xl font-bold text-white tabular-nums">{value}</p>
+      <p className={`mt-2 text-2xl font-bold tabular-nums ${valueClassName}`}>{value}</p>
       {note ? <p className="mt-1 text-sm text-white/70">{note}</p> : null}
     </div>
   );

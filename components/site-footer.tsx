@@ -63,6 +63,14 @@ export function SiteFooter() {
                 </Link>
               </li>
               <li>
+                <Link
+                  href="/insurance"
+                  className="font-heading text-xs tracking-[0.16em] text-white/70 uppercase hover:text-white"
+                >
+                  Renter insurance guide
+                </Link>
+              </li>
+              <li>
                 <a
                   href={`tel:${CONTACT_PHONE_TEL}`}
                   className="font-heading text-xs tracking-[0.16em] text-gold uppercase hover:text-white"
