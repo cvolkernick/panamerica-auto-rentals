@@ -17,6 +17,22 @@ export type MapperInput = {
   transactions?: CsvFile | null;
 };
 
+/**
+ * One Wheelbase transaction that moves payout money (FE-76). Kept per payment so statements can count what
+ * Wheelbase actually deposited each month. The fingerprint dedupes re-imports; it leaves out the deposit
+ * date so a pending payment is updated in place when it is deposited.
+ */
+export type MappedPayment = {
+  fingerprint: string;
+  typeRaw: string;
+  txnDate: string | null;
+  /** null = pending (Deposit Date 0001-01-01). */
+  depositDate: string | null;
+  /** Credit - Debit after the importer's rules. Negative for a clawback. */
+  payoutCents: number;
+  platformFeesCents: number;
+};
+
 export type MappedTrip = {
   rowNumber: number;
   externalTripId: string | null;
@@ -39,6 +55,8 @@ export type MappedTrip = {
   hasPending: boolean;
   countsAsIncome: boolean;
   error: string | null;
+  /** Wheelbase only: the trip's payment rows (FE-76). Other platforms leave this out. */
+  payments?: MappedPayment[];
 };
 
 export type ReviewKind = "unknown_type" | "unmatched_booking" | "unparsed";

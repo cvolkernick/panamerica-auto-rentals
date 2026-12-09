@@ -2,7 +2,7 @@ import { normalizePlateKey } from "../car-path";
 import { missingHeaders, parseCsv, rowRecord } from "./csv";
 import { classifyDeposit, clockFromSeconds, isIsoDate } from "./dates";
 import { parseMoneyOrZero, parseMoneyToCents } from "./money";
-import type { MappedTrip, MapperInput, PlatformMapper, ReviewItem } from "./types";
+import type { MappedPayment, MappedTrip, MapperInput, PlatformMapper, ReviewItem } from "./types";
 
 export const WHEELBASE_RESERVATION_HEADERS = [
   "Booking ID",
@@ -294,6 +294,37 @@ export function wheelbaseCountsAsIncome(status: string, payoutCents: number): bo
   return payoutCents !== 0;
 }
 
+export type PaymentKeyParts = {
+  bookingId: string;
+  typeRaw: string;
+  txnDate: string;
+  amountCents: number;
+  ccFeeCents: number;
+  wheelbaseFeeCents: number;
+  creditCents: number;
+  debitCents: number;
+};
+
+/** Fingerprint base for one transaction row: its own values, not its deposit date. A copy number is appended. */
+export function paymentKeyBase(parts: PaymentKeyParts): string {
+  return [
+    "wb1",
+    parts.bookingId,
+    parts.typeRaw,
+    parts.txnDate,
+    parts.amountCents,
+    parts.ccFeeCents,
+    parts.wheelbaseFeeCents,
+    parts.creditCents,
+    parts.debitCents,
+  ].join("|");
+}
+
+/** Deposit Date text to a stored date: null when pending (0001-01-01) or not a usable date. */
+export function depositDateOrNull(raw: string): string | null {
+  return classifyDeposit(raw) === "deposited" ? raw.trim() : null;
+}
+
 function parseWheelbase(
   input: MapperInput
 ): { ok: true; value: { trips: MappedTrip[]; reviewItems: ReviewItem[] } } | { ok: false; error: string } {
@@ -324,6 +355,24 @@ function parseWheelbase(
   const knownByBooking = new Map<string, KnownTxn[]>();
   const bookingsWithRows = new Set<string>();
   const refundsByBooking = new Map<string, RefundTxn[]>();
+  const paymentsByBooking = new Map<string, MappedPayment[]>();
+  const copies = new Map<string, number>();
+  const addPayment = (parts: PaymentKeyParts, depositRaw: string, payoutCents: number, platformFeesCents: number) => {
+    if (payoutCents === 0) return;
+    const base = paymentKeyBase(parts);
+    const copy = copies.get(base) ?? 0;
+    copies.set(base, copy + 1);
+    const list = paymentsByBooking.get(parts.bookingId) ?? [];
+    list.push({
+      fingerprint: base + "|#" + copy,
+      typeRaw: parts.typeRaw.slice(0, 80),
+      txnDate: isIsoDate(parts.txnDate) ? parts.txnDate : null,
+      depositDate: depositDateOrNull(depositRaw),
+      payoutCents,
+      platformFeesCents,
+    });
+    paymentsByBooking.set(parts.bookingId, list);
+  };
 
   transactions.table.rows.forEach((cells, index) => {
     const record = rowRecord(transactions.table.headers, cells);
@@ -375,8 +424,19 @@ function parseWheelbase(
       });
       return;
     }
+    const keyParts: PaymentKeyParts = {
+      bookingId,
+      typeRaw,
+      txnDate: (record.Date ?? "").trim(),
+      amountCents: amount !== 0 ? amount : (parseMoneyOrZero(record.Amount ?? "") ?? 0),
+      ccFeeCents: ccFee,
+      wheelbaseFeeCents: wheelbaseFee,
+      creditCents: credit,
+      debitCents: debit,
+    };
     if (isOwnerRefundType(typeRaw)) {
       const movement = ownerRefundMovement(amount, credit, debit, ccFee, wheelbaseFee);
+      addPayment(keyParts, record["Deposit Date"] ?? "", movement.credit - movement.debit, movement.ccFee + movement.wheelbaseFee);
       const ownerBucket = knownByBooking.get(bookingId) ?? [];
       ownerBucket.push({
         bookingId,
@@ -403,6 +463,7 @@ function parseWheelbase(
       refundsByBooking.set(bookingId, refunds);
       return;
     }
+    addPayment(keyParts, record["Deposit Date"] ?? "", credit - debit, ccFee + wheelbaseFee);
     const bucket = knownByBooking.get(bookingId) ?? [];
     bucket.push({
       bookingId,
@@ -421,6 +482,24 @@ function parseWheelbase(
       const bucket = knownByBooking.get(bookingId) ?? [];
       for (const txn of paired.applied) bucket.push({ ...txn, bookingId });
       knownByBooking.set(bookingId, bucket);
+    }
+    // One payment per applied pair, taken from the clawback row (Reversal or Withdrawal).
+    for (const { reversal } of paired.appliedRows) {
+      addPayment(
+        {
+          bookingId,
+          typeRaw: reversal.typeRaw ?? reversal.type,
+          txnDate: reversal.detail.Date ?? "",
+          amountCents: -reversal.amountAbs,
+          ccFeeCents: reversal.ccFee,
+          wheelbaseFeeCents: reversal.wheelbaseFee,
+          creditCents: reversal.credit,
+          debitCents: reversal.debit,
+        },
+        reversal.detail["Deposit Date"] ?? "",
+        reversal.credit - reversal.debit,
+        -Math.abs(reversal.ccFee) - Math.abs(reversal.wheelbaseFee)
+      );
     }
     for (const { row, reason } of paired.review) {
       reviewItems.push({
@@ -525,6 +604,7 @@ function parseWheelbase(
       hasPending,
       countsAsIncome: error === null && status ? wheelbaseCountsAsIncome(status, payout) : false,
       error,
+      payments: paymentsByBooking.get(bookingId) ?? [],
     });
   });
 
