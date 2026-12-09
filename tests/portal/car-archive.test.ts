@@ -32,7 +32,6 @@ const BANNED_KEYS = [
   "pendingPayoutCents",
   "pendingTripCount",
   "hasPending",
-  "feeRateBps",
   "feeTiers",
   "feeRate",
   "bps",

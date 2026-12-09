@@ -40,6 +40,11 @@ export function StatementSheet({
   const accent = paper ? "text-neutral-900" : "text-gold";
   const monthLabel = formatMonthLabel(s.month);
   const tripRows = s.trips;
+  // FE-76: Wheelbase trips from Nov 1, 2026 count by deposit month. When any row does, show how each trip ties
+  // out: trip total = paid earlier + paid this month + still to come.
+  const byPayment = tripRows.some((trip) => trip.payment);
+  const adjustments = s.adjustments ?? [];
+  const adjustmentCents = adjustments.reduce((sum, line) => sum + line.cents, 0);
 
   return (
     <article className={frame} data-statement-sheet>
@@ -60,9 +65,13 @@ export function StatementSheet({
       </header>
 
       <section className="mt-6">
-        <h4 className={`font-heading text-xs tracking-[0.16em] uppercase ${muted}`}>Trips ending this month</h4>
+        <h4 className={`font-heading text-xs tracking-[0.16em] uppercase ${muted}`}>
+          {byPayment ? "Trips this month" : "Trips ending this month"}
+        </h4>
         {tripRows.length === 0 ? (
           <p className={`mt-2 text-sm ${muted}`}>No trips.</p>
+        ) : byPayment ? (
+          <PaymentTable trips={tripRows} owner={owner} muted={muted} rule={rule} />
         ) : (
           <table className="mt-2 w-full text-left text-sm">
             <thead className={muted}>
@@ -70,7 +79,7 @@ export function StatementSheet({
                 <th className="py-1 pr-2 font-normal">Trip</th>
                 <th className="py-1 pr-2 font-normal">Days</th>
                 <th className="py-1 pr-2 text-right font-normal">Income</th>
-                {owner ? null : <th className="py-1 pr-2 text-right font-normal">Fee rate</th>}
+                <th className="py-1 pr-2 text-right font-normal">Rate</th>
                 <th className="py-1 text-right font-normal">Fee</th>
               </tr>
             </thead>
@@ -89,11 +98,9 @@ export function StatementSheet({
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.incomeCents) : "—"}
                   </td>
-                  {owner ? null : (
-                    <td className="py-1.5 pr-2 text-right align-top">
-                      {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
-                    </td>
-                  )}
+                  <td className="py-1.5 pr-2 text-right align-top">
+                    {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
+                  </td>
                   <td className="py-1.5 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.feeCents) : "—"}
                   </td>
@@ -118,7 +125,10 @@ export function StatementSheet({
             value={signed(s.openingBalanceCents)}
             rule={rule}
           />
-          <Line label="Rental income" value={formatUsdFromCents(s.incomeCents)} rule={rule} />
+          <Line label="Rental income" value={formatUsdFromCents(s.incomeCents - adjustmentCents)} rule={rule} />
+          {adjustments.map((line) => (
+            <Line key={line.kind + line.forMonth} label={line.label} value={signed(line.cents)} rule={rule} />
+          ))}
           {s.expenses.map((expense) => (
             <Line
               key={expense.id}
@@ -155,6 +165,84 @@ export function StatementSheet({
         <p className="mt-1">{data.rules.attribution}</p>
       </footer>
     </article>
+  );
+}
+
+const STATUS_LABEL = { open: "Open", settled: "Settled", flagged: "Flagged" } as const;
+
+type SheetTrip = CarStatementJson["statement"]["trips"][number];
+
+function PaymentTable({ trips, owner, muted, rule }: { trips: SheetTrip[]; owner: boolean; muted: string; rule: string }) {
+  return (
+    <div className="mt-2 overflow-x-auto">
+      <table className="w-full text-left text-xs">
+        <thead className={muted}>
+          <tr>
+            <th className="py-1 pr-2 font-normal">Trip</th>
+            <th className="py-1 pr-1.5 text-right font-normal">Trip total</th>
+            <th className="py-1 pr-2 text-right font-normal">Paid earlier</th>
+            <th className="py-1 pr-2 text-right font-normal">Paid this month</th>
+            <th className="py-1 pr-2 text-right font-normal">Still to come</th>
+            <th className="py-1 pr-2 font-normal">Status</th>
+            <th className="py-1 pr-2 text-right font-normal">Rate</th>
+            <th className="py-1 text-right font-normal">Fee</th>
+          </tr>
+        </thead>
+        <tbody>
+          {trips.map((trip) => {
+            const p = trip.payment;
+            const counted = trip.countsAsIncome;
+            return (
+              <tr key={trip.id + ":" + (trip.statementDate ?? "")} className={`border-t ${rule}`}>
+                <td className="py-1.5 pr-2 align-top">
+                  <span className={owner ? "" : "uppercase"}>{owner ? platformGroup(trip.platform).label : trip.platform}</span>{" "}
+                  {trip.startDate}
+                  {trip.endDate ? ` – ${trip.endDate}` : ""} · {trip.status}
+                  <span className={`block text-xs ${muted}`}>{trip.days} days</span>
+                  {p && p.paidBeforeCutoverCents !== 0 ? (
+                    <span className={`block text-xs ${muted}`}>
+                      Includes {formatUsdFromCents(p.paidBeforeCutoverCents)} paid before Nov 1, 2026
+                    </span>
+                  ) : null}
+                  {p && p.feeTrueUpCents !== 0 ? (
+                    <span className={`block text-xs ${muted}`}>
+                      Fee includes a {signed(p.feeTrueUpCents)} true-up at trip end
+                    </span>
+                  ) : null}
+                  {counted ? null : <span className={`block text-xs ${muted}`}>Not counted yet</span>}
+                  {counted && !p ? <span className={`block text-xs ${muted}`}>Counts in the month it ends</span> : null}
+                </td>
+                <td className="py-1.5 pr-2 text-right align-top tabular-nums">
+                  {counted ? formatUsdFromCents(p ? p.tripIncomeTotalCents : trip.incomeCents) : "—"}
+                </td>
+                <td className="py-1.5 pr-2 text-right align-top tabular-nums">
+                  {counted ? formatUsdFromCents(p ? p.paidEarlierCents : 0) : "—"}
+                </td>
+                <td className="py-1.5 pr-2 text-right align-top tabular-nums">
+                  {counted ? formatUsdFromCents(trip.incomeCents) : "—"}
+                </td>
+                <td className="py-1.5 pr-2 text-right align-top tabular-nums">
+                  {counted ? formatUsdFromCents(p ? p.stillToComeCents : 0) : "—"}
+                </td>
+                <td className="py-1.5 pr-2 align-top">
+                  {p ? STATUS_LABEL[p.reconcile.status] : "—"}
+                  {p && !owner && p.reconcile.status !== "settled" ? (
+                    <span className={`block text-xs ${muted}`}>{p.reconcile.reason}</span>
+                  ) : null}
+                </td>
+                <td className="py-1.5 pr-2 text-right align-top tabular-nums">
+                  {counted ? pct(trip.feeRateBps) : "—"}
+                  {counted && p && p.previousRateBps ? (
+                    <span className={`block text-xs ${muted}`}>was {p.previousRateBps.map(pct).join(", ")}</span>
+                  ) : null}
+                </td>
+                <td className="py-1.5 text-right align-top tabular-nums">{counted ? signed(trip.feeCents) : "—"}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
