@@ -78,7 +78,7 @@ export function StatementSheet({
                 <th className="py-1 pr-2 font-normal">Trip</th>
                 <th className="py-1 pr-2 font-normal">Days</th>
                 <th className="py-1 pr-2 text-right font-normal">Income</th>
-                {owner ? null : <th className="py-1 pr-2 text-right font-normal">Fee rate</th>}
+                <th className="py-1 pr-2 text-right font-normal">Rate</th>
                 <th className="py-1 text-right font-normal">Fee</th>
               </tr>
             </thead>
@@ -97,11 +97,9 @@ export function StatementSheet({
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.incomeCents) : "—"}
                   </td>
-                  {owner ? null : (
-                    <td className="py-1.5 pr-2 text-right align-top">
-                      {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
-                    </td>
-                  )}
+                  <td className="py-1.5 pr-2 text-right align-top">
+                    {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
+                  </td>
                   <td className="py-1.5 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.feeCents) : "—"}
                   </td>
@@ -170,15 +168,16 @@ type SheetTrip = CarStatementJson["statement"]["trips"][number];
 function PaymentTable({ trips, owner, muted, rule }: { trips: SheetTrip[]; owner: boolean; muted: string; rule: string }) {
   return (
     <div className="mt-2 overflow-x-auto">
-      <table className="w-full min-w-[640px] text-left text-sm">
+      <table className="w-full text-left text-xs">
         <thead className={muted}>
           <tr>
             <th className="py-1 pr-2 font-normal">Trip</th>
-            <th className="py-1 pr-2 text-right font-normal">Trip total</th>
+            <th className="py-1 pr-1.5 text-right font-normal">Trip total</th>
             <th className="py-1 pr-2 text-right font-normal">Paid earlier</th>
             <th className="py-1 pr-2 text-right font-normal">Paid this month</th>
             <th className="py-1 pr-2 text-right font-normal">Still to come</th>
             <th className="py-1 pr-2 font-normal">Status</th>
+            <th className="py-1 pr-2 text-right font-normal">Rate</th>
             <th className="py-1 text-right font-normal">Fee</th>
           </tr>
         </thead>
@@ -222,6 +221,12 @@ function PaymentTable({ trips, owner, muted, rule }: { trips: SheetTrip[]; owner
                   {p ? STATUS_LABEL[p.reconcile.status] : "—"}
                   {p && !owner && p.reconcile.status !== "settled" ? (
                     <span className={`block text-xs ${muted}`}>{p.reconcile.reason}</span>
+                  ) : null}
+                </td>
+                <td className="py-1.5 pr-2 text-right align-top tabular-nums">
+                  {counted ? pct(trip.feeRateBps) : "—"}
+                  {counted && p && p.previousRateBps ? (
+                    <span className={`block text-xs ${muted}`}>was {p.previousRateBps.map(pct).join(", ")}</span>
                   ) : null}
                 </td>
                 <td className="py-1.5 text-right align-top tabular-nums">{counted ? signed(trip.feeCents) : "—"}</td>
