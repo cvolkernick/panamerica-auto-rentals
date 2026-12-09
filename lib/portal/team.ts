@@ -25,6 +25,9 @@
  * - PORTAL_TEAM_READ_TOKEN (read, optional): GET routes only. Any other method answers
  *   403 {"error":"read_only_token"} before touching D1 or the write log. Unset, empty or
  *   short never matches, so a blank Bearer can never pass as the read token.
+ * - PORTAL_TEAM_PAYOUT_TOKEN (payout, optional, its own secret): GET /whoami, GET /owners/:id/fleet-statement and
+ *   POST /owners/:id/payouts for the owner ids in team-payout-scope.ts, and nothing else (team-owner-payouts.ts).
+ *   Those two owner routes answer 403 payout_token_only to every other token.
  * - PORTAL_TEAM_EXPENSE_TOKEN (expense, optional, its own secret): GET, plus POST to propose an
  *   expense batch and commit an admin-approved one (team-expense-batches.ts). No direct expense
  *   write, no edit, no delete, no income, no car edits: all 403 before D1.
@@ -39,6 +42,7 @@ import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
 import { ledgerStartGuard } from "./ledger-start";
 import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-store";
 import { secretsEqual } from "./secrets";
+import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 export { noteLooksLikePii };
@@ -149,13 +153,14 @@ export function resetTeamRateLimit(): void {
   rateWindows.clear();
 }
 
-export type TeamScope = "full" | "read" | "expense";
+export type TeamScope = "full" | "read" | "expense" | "payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
   full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read",
   read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved",
+  payout: "owner_fleet_statement:read,owner_payouts:create",
 };
 
 /** Read-only token callers may use GET only. */
@@ -188,6 +193,13 @@ async function authorize(
   const expenseExpected = env.PORTAL_TEAM_EXPENSE_TOKEN?.trim() ?? "";
   const expenseEnabled =
     expenseExpected.length >= MIN_TEAM_TOKEN_LENGTH && expenseExpected !== expected && expenseExpected !== readExpected;
+  // The payout token must be its own secret too.
+  const payoutExpected = env.PORTAL_TEAM_PAYOUT_TOKEN?.trim() ?? "";
+  const payoutEnabled =
+    payoutExpected.length >= MIN_TEAM_TOKEN_LENGTH &&
+    payoutExpected !== expected &&
+    payoutExpected !== readExpected &&
+    payoutExpected !== expenseExpected;
   const window = rateWindow(clientIp(request), Date.now());
   if (window.failures >= TEAM_RATE_LIMIT.maxAuthFailures) return rateLimited();
   window.requests += 1;
@@ -197,12 +209,14 @@ async function authorize(
   let scope: TeamScope | null = null;
   if (match) {
     // Always run both compares so timing does not reveal which token (if any) matched.
-    const [isFull, isRead, isExpense] = await Promise.all([
+    const [isFull, isRead, isExpense, isPayout] = await Promise.all([
       secretsEqual(match[1], expected),
       secretsEqual(match[1], readEnabled ? readExpected : expected),
       secretsEqual(match[1], expenseEnabled ? expenseExpected : expected),
+      secretsEqual(match[1], payoutEnabled ? payoutExpected : expected),
     ]);
     if (isFull) scope = "full";
+    else if (payoutEnabled && isPayout) scope = "payout";
     else if (expenseEnabled && isExpense) scope = "expense";
     else if (readEnabled && isRead) scope = "read";
   }
@@ -212,6 +226,25 @@ async function authorize(
   }
   if (scope === "read" && !readTokenAllows(request.method)) {
     return json({ error: "read_only_token", reason: "This token is read-only. Only GET is allowed." }, 403);
+  }
+  if (scope === "payout") {
+    const method = request.method.toUpperCase();
+    if (!(method === "GET" && rest === "/whoami") && !payoutTokenAllows(method, rest)) {
+      return json(
+        {
+          error: "forbidden",
+          reason: "payout_token_scope",
+          detail:
+            "The payout token can read one owner's fleet statement and record that owner's payout. Nothing else.",
+        },
+        403
+      );
+    }
+  } else if (isOwnerPath(rest)) {
+    return json(
+      { error: "forbidden", reason: "payout_token_only", detail: "Owner payout routes need the payout token." },
+      403
+    );
   }
   if (scope === "expense") {
     const decision = expenseTokenDecision(request.method, rest);
@@ -396,7 +429,13 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   const agent = auth.agent;
   const method = request.method.toUpperCase();
 
-  if (isBatchPath(rest)) return handleTeamBatches(request, db, rest, auth.scope, agent);
+  if (isOwnerPath(rest)) return handleTeamOwnerRoute(request, db, rest, agent);
+
+  if (isBatchPath(rest)) {
+    // Unreachable for the payout token (refused in authorize); this narrows the type.
+    if (auth.scope === "payout") return notFound();
+    return handleTeamBatches(request, db, rest, auth.scope, agent);
+  }
 
   if (rest === "/whoami") {
     if (method !== "GET") return methodNotAllowed("GET");

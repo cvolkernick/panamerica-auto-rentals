@@ -12,6 +12,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
   constant time on every request. The full token is unchanged, and the API still needs
   `PORTAL_TEAM_TOKEN` set to be enabled at all. `/whoami` reports `tokenScope`
   (`full` or `read`) and the matching `scope` list.
+- Payout token (optional, Naka only, its own Pages secret `PORTAL_TEAM_PAYOUT_TOKEN`, 32+ chars, never equal to another team token): reads one allow-listed owner's fleet statement and records that owner's payout, and nothing else. `/whoami` reports `tokenScope: "payout"`. See [naka-owner-payouts.md](./naka-owner-payouts.md). The other three tokens get `403 payout_token_only` on those two routes.
 - Expense token (optional, **create-only**): `Authorization: Bearer <PORTAL_TEAM_EXPENSE_TOKEN>`
   (its own Pages secret, 32+ chars, never equal to another team token). See "Expense token and
   approval" below. `/whoami` reports `tokenScope: "expense"`.
@@ -54,7 +55,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
 
-There are no payout, period-close, owner, import, or car create/delete routes.
+There are no period-close, import, or car create/delete routes, and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids only; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
 
 ## Expense token and approval
 

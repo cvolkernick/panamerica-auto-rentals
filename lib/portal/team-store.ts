@@ -15,7 +15,8 @@ export type TeamAction =
   | "expense.delete"
   | "income.create"
   | "income.update"
-  | "income.delete";
+  | "income.delete"
+  | "owner_payout.create";
 
 export type WriteLogRow = {
   id: number;

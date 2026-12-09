@@ -110,7 +110,9 @@ def test_tool_registration_has_no_payout_or_car_delete_tools():
     server = pm.build_server()
     names = {t.name for t in asyncio.run(server.list_tools())}
     assert names == set(pm.TOOL_NAMES)
-    assert not any("payout" in n or n == "panam_delete_car" or "close" in n for n in names)
+    # The only payout tool is the owner-payout recorder (payout token, one allow-listed owner, unique reference).
+    assert {n for n in names if "payout" in n} == {"panam_record_owner_payout"}
+    assert not any(n == "panam_delete_car" or "close" in n for n in names)
 
 
 MANAGER_ITEM = {
@@ -281,3 +283,81 @@ def test_expense_token_scope_refusal_is_a_clean_error():
     with pytest.raises(pm.CarConnectorError) as ei:
         pm.delete_expense(2, 5, transport=_transport(403, body))
     assert "expense token" in str(ei.value) and "Nothing was saved" in str(ei.value)
+
+
+# ---- owner balance and payout (payout token) ----
+
+PAYOUT_BODY = {"periodMonth": "2026-12", "paidDate": "2026-12-14", "amountCents": 123456,
+               "reference": "XM-TXN-0001"}
+
+
+def test_get_owner_balance_is_a_get_with_the_month():
+    seen = []
+    body = {"ownerId": 6, "amountDueCents": 100, "balanceCents": 100, "payouts": [], "as_of": "2026-12-14"}
+    out = pm.get_owner_balance(6, "2026-12", transport=_transport(200, body, seen))
+    assert out == body
+    req = seen[0]
+    assert req.method == "GET" and req.url.path == "/api/portal/team/owners/6/fleet-statement"
+    assert req.url.params["month"] == "2026-12"
+    assert req.headers["x-agent-name"]
+    seen.clear()
+    pm.get_owner_balance(6, transport=_transport(200, body, seen))
+    assert "month" not in seen[0].url.params
+
+
+@pytest.mark.parametrize("call", [
+    lambda t: pm.get_owner_balance(0, transport=t),
+    lambda t: pm.get_owner_balance(6, "2026-13", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 0, "XM-1", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", True, "XM-1", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 10.5, "XM-1", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "has space", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "x" * 257, transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, None, transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-13", "2026-12-14", 100, "XM-1", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-02-30", 100, "XM-1", transport=t),
+    lambda t: pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "XM-1", note="n" * 81, transport=t),
+])
+def test_owner_payout_bad_input_is_refused_before_sending(call):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        call(_transport(201, {}, seen))
+    assert seen == []
+
+
+def test_record_owner_payout_sends_the_reference_and_accepts_long_numeric_ids():
+    seen = []
+    long_id = "1" * 256
+    pm.record_owner_payout(6, "2026-12", "2026-12-14", 123456, long_id, note="Monday sweep",
+                           transport=_transport(201, {"payout": {"id": 9}}, seen))
+    req = seen[0]
+    assert req.method == "POST" and req.url.path == "/api/portal/team/owners/6/payouts"
+    assert json.loads(req.content) == {"periodMonth": "2026-12", "paidDate": "2026-12-14", "amountCents": 123456,
+                                       "reference": long_id, "note": "Monday sweep"}
+
+
+def test_duplicate_reference_is_a_clean_error():
+    body = {"error": "conflict", "reason": "duplicate_reference", "existingPayoutId": 9}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "XM-1", transport=_transport(409, body))
+    assert "already exists" in str(ei.value) and "Nothing was saved" in str(ei.value)
+    assert TOKEN not in str(ei.value)
+
+
+@pytest.mark.parametrize("reason,needle", [("payout_token_only", "payout token"), ("payout_token_scope", "only read")])
+def test_payout_token_refusals_are_clean_errors(reason, needle):
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.get_owner_balance(6, transport=_transport(403, {"error": "forbidden", "reason": reason}))
+    assert needle in str(ei.value) and "Nothing was saved" in str(ei.value)
+
+
+def test_owner_tools_are_registered_with_the_right_inputs():
+    server = pm.build_server()
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert {"panam_get_owner_balance", "panam_record_owner_payout"} <= set(tools)
+    assert set(tools["panam_get_owner_balance"].inputSchema["properties"]) == {"owner_id", "month"}
+    assert set(tools["panam_record_owner_payout"].inputSchema["properties"]) == {
+        "owner_id", "period_month", "paid_date", "amount_cents", "reference", "note"}
+    assert set(tools["panam_record_owner_payout"].inputSchema["required"]) == {
+        "owner_id", "period_month", "paid_date", "amount_cents", "reference"}

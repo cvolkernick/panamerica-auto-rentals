@@ -33,6 +33,13 @@ export type PortalEnv = DriveEnv & {
    */
   PORTAL_TEAM_EXPENSE_TOKEN?: string;
   /**
+   * Payout token (Naka, optional, its own secret, 32+ chars, never equal to another team token): reads one
+   * owner's fleet statement and records that owner's payout, for the owner ids in team-payout-scope.ts only.
+   * Nothing else. Unset, short or equal to another team token means it never matches. The team API stays
+   * disabled unless PORTAL_TEAM_TOKEN is set.
+   */
+  PORTAL_TEAM_PAYOUT_TOKEN?: string;
+  /**
    * W-9 encryption key (docs/w9.md): 32 random bytes, base64 or base64url, set as an encrypted
    * Pages secret. Separate from PORTAL_PEPPER. Unset or malformed means W-9s cannot be saved or
    * read; nothing falls back to plaintext.

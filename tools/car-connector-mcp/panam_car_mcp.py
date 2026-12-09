@@ -12,7 +12,8 @@ caller before calling; this server only takes structured fields.
 
 Env:
   PANAM_TEAM_TOKEN       bearer token (else read from PANAM_TEAM_TOKEN_FILE)
-  PANAM_TEAM_TOKEN_FILE  default ~/.config/panam-car-connector/token (mode 600)
+  PANAM_TEAM_TOKEN_FILE  default ~/.config/panam-car-connector/token (mode 600). The owner balance and payout
+                         tools need the payout token (its own file, e.g. ~/.config/panam-car-connector/payout-token)
   PANAM_AGENT_NAME       required; the calling agent's name, e.g. "Forge"
   PANAM_API_BASE         default https://www.panamericafleet.com
   PANAM_TIMEOUT          seconds, default 20
@@ -146,6 +147,21 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(
             f"Portal refused {method} {path}: an admin has not approved this write. Nothing was saved. "
             "Expenses go through propose -> admin approval in the portal -> commit."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "payout_token_only":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the owner balance and payout routes need the payout token, "
+            "not this one. Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "payout_token_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the payout token can only read an owner's fleet statement and "
+            "record that owner's payout. Nothing was saved."
+        )
+    if resp.status_code == 409 and _error_reason(resp) == "duplicate_reference":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a payout with this reference already exists. Nothing was saved. "
+            f"Read the statement to see it. {resp.text[:200]}"
         )
     if resp.status_code == 403 and _error_reason(resp) == "expense_token_scope":
         raise CarConnectorError(
@@ -356,6 +372,34 @@ def get_write_log(car_id: int | None = None, limit: int = 50, transport=None):
     return request("GET", "/write-log", params=params, transport=transport)
 
 
+_REFERENCE = re.compile(r"^[\x21-\x7E]{1,256}$")  # keep equal to lib/portal/team-owner-payouts.ts
+
+
+def get_owner_balance(owner_id: int, month: str | None = None, transport=None):
+    """One owner's fleet statement: amountDueCents, balanceCents, payouts and as_of. Payout token only."""
+    return request("GET", f"/owners/{_id('owner_id', owner_id)}/fleet-statement",
+                   params=_check_month(month), transport=transport)
+
+
+def record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount_cents: int, reference: str,
+                        note: str | None = None, transport=None):
+    """Record one owner payout with the X Money transaction id as its unique reference. Payout token only."""
+    if not isinstance(period_month, str) or not _MONTH.match(period_month):
+        raise CarConnectorError(f"period_month must be YYYY-MM, got {period_month!r}")
+    _check_date("paid_date", paid_date)
+    if paid_date is None:
+        raise CarConnectorError("paid_date is required")
+    if isinstance(amount_cents, bool) or not isinstance(amount_cents, int) or amount_cents < 1:
+        raise CarConnectorError("amount_cents must be a positive whole number of cents")
+    if not isinstance(reference, str) or not _REFERENCE.match(reference.strip()):
+        raise CarConnectorError("reference must be the X Money transaction id: 1-256 printable characters, no spaces")
+    if note is not None and len(note) > 80:
+        raise CarConnectorError("note must be 80 characters or fewer")
+    body = _clean({"periodMonth": period_month, "paidDate": paid_date, "amountCents": amount_cents,
+                   "reference": reference.strip(), "note": note})
+    return request("POST", f"/owners/{_id('owner_id', owner_id)}/payouts", body=body, transport=transport)
+
+
 TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
@@ -363,6 +407,7 @@ TOOL_NAMES = (
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
+    "panam_get_owner_balance", "panam_record_owner_payout",
 )
 
 
@@ -510,6 +555,26 @@ def build_server():
         Same item shape as panam_get_car_manager. Use it to route a car question to the right person.
         """
         return list_car_managers()
+
+    @mcp.tool()
+    def panam_get_owner_balance(owner_id: int, month: str | None = None) -> dict:
+        """Read what one owner account is owed (payout token only; only the allowed owner id works).
+
+        Returns {ownerId, month, as_of, amountDueCents, balanceCents, payouts: [...]}. amountDueCents is
+        max(0, balanceCents): the exact amount to move. month is YYYY-MM, default the current month.
+        """
+        return get_owner_balance(owner_id, month)
+
+    @mcp.tool()
+    def panam_record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount_cents: int,
+                                  reference: str, note: str | None = None) -> dict:
+        """Record an owner payout AFTER the money has moved (payout token only; only the allowed owner id).
+
+        reference is the X Money transaction id and must be unique: a repeat is refused with 409 and nothing is
+        saved. period_month is YYYY-MM (this month or earlier), paid_date YYYY-MM-DD, amount_cents a positive
+        whole number. note is optional, 80 characters or fewer, with no account numbers.
+        """
+        return record_owner_payout(owner_id, period_month, paid_date, amount_cents, reference, note)
 
     return mcp
 
