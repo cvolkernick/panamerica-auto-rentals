@@ -19,6 +19,7 @@ import {
 } from "@/lib/portal/ledger";
 import type { CarJson, LedgerEntryJson, LedgerTotalsJson, PortalErrorJson } from "@/lib/portal/types";
 import { parseLedgerCreate } from "@/lib/portal/validate";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
@@ -354,7 +355,7 @@ export function CarLedger({ car, onClose }: { car: CarJson; onClose?: () => void
         ).map(([label, cents]) => (
           <div key={label} className="min-w-0">
             <dt className="font-heading text-xs tracking-[0.16em] text-white/55 uppercase">{label}</dt>
-            <dd className="mt-1 text-xl font-bold wrap-anywhere text-white">{formatUsdFromCents(cents)}</dd>
+            <dd className={`mt-1 text-xl font-bold wrap-anywhere ${label === "Net" ? moneyToneClass(cents) : "text-white"}`}>{formatUsdFromCents(cents)}</dd>
           </div>
         ))}
       </dl>
