@@ -78,6 +78,9 @@ type ImportPayload = {
   ambiguous: ImportLine[];
   invalid: ImportLine[];
   reviewItems: ReviewItem[];
+  /** Rows the re-apply marked resolved. Absent from older responses. */
+  resolvedReviewItems?: ReviewItem[];
+  resolvedCount?: number;
 };
 
 type ImportList = {
@@ -107,6 +110,52 @@ const REVIEW_FIELDS = [
   "Start",
   "End",
 ];
+
+/** A stored ISO timestamp as Eastern time, e.g. "Dec 8, 2026, 9:22 PM ET". Unparseable text is shown as is. */
+function formatResolvedAt(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  const text = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(date);
+  return text + " ET";
+}
+
+function ReviewItemList({ items, resolved }: { items: ReviewItem[]; resolved?: boolean }) {
+  return (
+    <ul className="mt-4 divide-y divide-white/10 rounded-xl bg-navy-mid px-5 ring-1 ring-white/10">
+      {items.map((item) => (
+        <li key={item.id} className="py-4 text-sm text-white/80">
+          <p className="text-white">
+            {item.kind}
+            {item.typeRaw ? " · " + item.typeRaw : ""}
+            {item.externalTripId ? " · booking " + item.externalTripId : ""}
+            {item.rowNumber ? " · row " + item.rowNumber : ""}
+          </p>
+          {resolved && item.detail.resolved_at ? (
+            <p className="mt-1 text-white/70">
+              Resolved {formatResolvedAt(item.detail.resolved_at)}
+              {item.detail.resolved_as === "renter_side_only" ? " · renter-side only, $0" : ""}
+            </p>
+          ) : null}
+          <dl className="mt-2 grid gap-1">
+            {REVIEW_FIELDS.filter((key) => item.detail[key]).map((key) => (
+              <div key={key} className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2">
+                <dt className="text-white/55">{key}</dt>
+                <dd className="wrap-anywhere">{item.detail[key]}</dd>
+              </div>
+            ))}
+          </dl>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 function redirectApexToWww(): boolean {
   if (!isApexHost(window.location.hostname)) return false;
@@ -535,27 +584,20 @@ export function ImportsAdmin() {
                 These rows were not guessed and were not dropped. The rest of the file can still
                 import. Unknown transaction types stay here until a mapping is added.
               </p>
-              <ul className="mt-4 divide-y divide-white/10 rounded-xl bg-navy-mid px-5 ring-1 ring-white/10">
-                {review.reviewItems.map((item) => (
-                  <li key={item.id} className="py-4 text-sm text-white/80">
-                    <p className="text-white">
-                      {item.kind}
-                      {item.typeRaw ? ` · ${item.typeRaw}` : ""}
-                      {item.externalTripId ? ` · booking ${item.externalTripId}` : ""}
-                      {item.rowNumber ? ` · row ${item.rowNumber}` : ""}
-                    </p>
-                    <dl className="mt-2 grid gap-1">
-                      {REVIEW_FIELDS.filter((key) => item.detail[key]).map((key) => (
-                        <div key={key} className="grid grid-cols-[10rem_minmax(0,1fr)] gap-2">
-                          <dt className="text-white/55">{key}</dt>
-                          <dd className="wrap-anywhere">{item.detail[key]}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </li>
-                ))}
-              </ul>
+              <ReviewItemList items={review.reviewItems} />
             </section>
+          ) : null}
+          {(review.resolvedReviewItems?.length ?? 0) > 0 ? (
+            <details className="mt-10 rounded-xl bg-navy-mid px-5 py-4 ring-1 ring-white/10">
+              <summary className="cursor-pointer text-2xl font-bold text-white">
+                Resolved ({review.resolvedReviewItems?.length ?? 0})
+              </summary>
+              <p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/70">
+                These rows were applied to their trips after their type was mapped. They no longer
+                need a mapping.
+              </p>
+              <ReviewItemList items={review.resolvedReviewItems ?? []} resolved />
+            </details>
           ) : null}
         </section>
       ) : null}
