@@ -12,6 +12,8 @@
  *   balance, net of every payout recorded so far, is above zero.
  */
 
+import type { MonthAdjustment, PaymentLineInfo } from "./payout-statements";
+
 /** Trip-length tiers of the one flagship plan, in basis points. */
 export const FEE_TIERS = [
   { label: "Under 7 days", minDays: 0, maxDays: 6, bps: 2000 },
@@ -75,6 +77,16 @@ export type StatementTripInput = {
   deliveryCents?: number;
   hasPending: boolean;
   pendingPayoutCents: number | null;
+  /** payout - incomeCents (tax and delivery). Used to split tax across Wheelbase payments. Missing = 0. */
+  passThroughCents?: number;
+  /** FE-76: the date this line counts on. Missing = end date (or start date). */
+  statementDate?: string;
+  /** FE-76: the fee already figured for this line (per payment, plus any true-up). Can be negative. */
+  feeCentsOverride?: number;
+  /** FE-76: the tier shown for this line. */
+  feeRateBpsOverride?: number;
+  /** FE-76: set on a payment-based Wheelbase line. */
+  payment?: PaymentLineInfo;
 };
 
 export type StatementExpenseInput = {
@@ -121,10 +133,16 @@ export type MonthStatement = {
   trips: StatementTrip[];
   expenses: StatementExpenseInput[];
   payouts: StatementPayoutInput[];
+  /** FE-76: month-lock lines in this month (already inside incomeCents). Absent when there are none. */
+  adjustments?: MonthAdjustment[];
 };
 
 export function feeForTrip(trip: StatementTripInput): StatementTrip {
   const days = tripLengthDays(trip.startDate, trip.endDate);
+  if (trip.feeCentsOverride !== undefined) {
+    const bps = trip.feeRateBpsOverride ?? feeRateBps(days);
+    return { ...trip, days, feeRateBps: bps, feeCents: trip.countsAsIncome ? trip.feeCentsOverride : 0 };
+  }
   const bps = feeRateBps(days);
   const feeCents = trip.countsAsIncome ? managementFeeCents(trip.incomeCents, bps) : 0;
   return { ...trip, days, feeRateBps: bps, feeCents };
@@ -145,11 +163,11 @@ function monthOf(date: string): string {
  * cancellation uses it too). A trip with no end date falls back to its start date so it is
  * never dropped. Fee tier length, utilization and manager assignment still use the start date.
  */
-export function tripStatementDate(trip: { startDate: string; endDate: string | null }): string {
-  return trip.endDate || trip.startDate;
+export function tripStatementDate(trip: { startDate: string; endDate: string | null; statementDate?: string }): string {
+  return trip.statementDate || trip.endDate || trip.startDate;
 }
 
-export function tripStatementMonth(trip: { startDate: string; endDate: string | null }): string {
+export function tripStatementMonth(trip: { startDate: string; endDate: string | null; statementDate?: string }): string {
   return monthOf(tripStatementDate(trip));
 }
 
@@ -175,6 +193,8 @@ export function buildStatements(input: {
   payouts: StatementPayoutInput[];
   lastMonth: string;
   currentMonth: string;
+  /** FE-76 month-lock lines. Each one is added to its month's income and listed on that month. */
+  adjustments?: readonly MonthAdjustment[];
 }): MonthStatement[] {
   const months = new Set<string>();
   // A trip that does not count as income (Booked, In-progress) never opens a month beyond the
@@ -185,6 +205,7 @@ export function buildStatements(input: {
   }
   for (const expense of input.expenses) months.add(monthOf(expense.entryDate));
   for (const payout of input.payouts) months.add(payout.periodMonth);
+  for (const adjustment of input.adjustments ?? []) months.add(adjustment.month);
   if (months.size === 0) return [];
   const sorted = [...months].sort();
   const first = sorted[0];
@@ -198,7 +219,10 @@ export function buildStatements(input: {
       .map(feeForTrip);
     const expenses = input.expenses.filter((expense) => monthOf(expense.entryDate) === month);
     const payouts = input.payouts.filter((payout) => payout.periodMonth === month);
-    const incomeCents = trips.reduce((sum, trip) => sum + (trip.countsAsIncome ? trip.incomeCents : 0), 0);
+    const adjustments = (input.adjustments ?? []).filter((row) => row.month === month);
+    const adjustmentCents = adjustments.reduce((sum, row) => sum + row.cents, 0);
+    const incomeCents =
+      trips.reduce((sum, trip) => sum + (trip.countsAsIncome ? trip.incomeCents : 0), 0) + adjustmentCents;
     const feeCents = trips.reduce((sum, trip) => sum + trip.feeCents, 0);
     const expenseCents = expenses.reduce((sum, expense) => sum + expense.amountCents, 0);
     const paidCents = payouts.reduce((sum, payout) => sum + payout.amountCents, 0);
@@ -219,6 +243,7 @@ export function buildStatements(input: {
       trips,
       expenses,
       payouts,
+      ...(adjustments.length > 0 ? { adjustments } : {}),
     });
     balance = ending;
   }

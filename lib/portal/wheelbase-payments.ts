@@ -12,6 +12,7 @@
  */
 import type { PortalD1 } from "./d1";
 import type { MappedPayment } from "./import/types";
+import type { PaymentInput } from "./payout-statements";
 
 export function isMissingPaymentsTable(error: unknown): boolean {
   return /no such table:\s*(main\.)?wheelbase_(import_)?payments/i.test(error instanceof Error ? error.message : String(error));
@@ -161,3 +162,27 @@ export async function listPaymentsForBookings(
   }
   return out;
 }
+
+/** Stored payments as statement inputs, for the Wheelbase trips in a list. Empty before migration 0027. */
+export async function paymentInputsForTrips(
+  db: PortalD1,
+  trips: readonly { platform: string; externalTripId: string }[]
+): Promise<Map<string, PaymentInput[]>> {
+  const ids = trips.filter((trip) => trip.platform === "wheelbase").map((trip) => trip.externalTripId);
+  const out = new Map<string, PaymentInput[]>();
+  if (ids.length === 0) return out;
+  for (const [bookingId, rows] of await listPaymentsForBookings(db, ids)) {
+    out.set(
+      bookingId,
+      rows.map((row) => ({
+        id: row.id,
+        depositDate: row.depositDate,
+        txnDate: row.txnDate,
+        payoutCents: row.payoutCents,
+        tripDays: row.tripDays,
+      }))
+    );
+  }
+  return out;
+}
+

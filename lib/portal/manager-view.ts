@@ -32,7 +32,9 @@ import {
   type RateRow,
 } from "./managers";
 import { managerCarWindows } from "./party-windows";
-import { feeForTrip, nextMonth } from "./statement";
+import { feeForTrip, nextMonth, tripStatementMonth, type StatementTripInput } from "./statement";
+import { expandPaymentTrips } from "./payout-statements";
+import { paymentInputsForTrips } from "./wheelbase-payments";
 import { parseLedgerMonth } from "./validate";
 
 export const MANAGER_API_PREFIX = "/api/portal/manager";
@@ -180,6 +182,7 @@ function managerSelfJson(row: ManagerRow, rates: RateRow[], today: string) {
 type TripRow = {
   id: number;
   platform: string;
+  external_trip_id: string | null;
   start_date: string;
   end_date: string | null;
   status: string;
@@ -215,15 +218,16 @@ async function statementJson(
   const bounds = monthBounds(month);
   const scoped = clipWindows(windows, bounds);
   // Rows before the car's ledger start never count (see ledger-start.ts).
-  const counted = clampToLedgerStart(bounds, await carLedgerStart(db, carId));
+  const ledgerFloor = await carLedgerStart(db, carId);
+  const counted = clampToLedgerStart(bounds, ledgerFloor);
   const [trips, expenses] = await Promise.all([
     db
       .prepare(
-        `SELECT id, platform, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents
-           FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
+        `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents
+           FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND start_date < ?
            ORDER BY COALESCE(end_date, start_date), id`
       )
-      .bind(carId, counted.start, counted.end)
+      .bind(carId, ledgerFloor, counted.end)
       .all<TripRow>(),
     db
       .prepare(
@@ -234,41 +238,59 @@ async function statementJson(
       .all<ExpenseRow>(),
   ]);
   // A trip belongs to whoever managed the car on its start date (same rule as accrual).
-  const tripRows = trips.results
+  // FE-76: trips are loaded from the ledger floor and kept by the month they count in, so a Wheelbase trip
+  // from the cutover shows its deposit-month line here. Other trips still count in their end month.
+  const rawTrips: StatementTripInput[] = trips.results
     .filter((row) => inWindows(windows, row.start_date))
     .map((row) => {
       const deliveryCents = row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents);
-      const incomeCents = Number(row.payout_cents) - (row.tax_cents === null ? 0 : Number(row.tax_cents)) - deliveryCents;
-      const fee = feeForTrip({
+      const taxCents = row.tax_cents === null ? 0 : Number(row.tax_cents);
+      return {
         id: Number(row.id),
         platform: row.platform,
-        externalTripId: "",
+        externalTripId: row.external_trip_id ?? "",
         startDate: row.start_date,
         endDate: row.end_date,
         status: row.status,
         countsAsIncome: Number(row.counts_as_income) === 1,
-        incomeCents,
+        incomeCents: Number(row.payout_cents) - taxCents - deliveryCents,
         deliveryCents,
         hasPending: false,
         pendingPayoutCents: null,
-      });
+        passThroughCents: taxCents + deliveryCents,
+      };
+    });
+  const lines = expandPaymentTrips(rawTrips, await paymentInputsForTrips(db, rawTrips), {
+    today: todayEastern(),
+    floor: ledgerFloor,
+  });
+  const tripRows = lines
+    .filter((trip) => tripStatementMonth(trip) === month && trip.startDate < counted.end)
+    .filter((trip) => {
+      const date = trip.statementDate ?? trip.endDate ?? trip.startDate;
+      return date >= counted.start && date < counted.end;
+    })
+    .map((trip) => {
+      const fee = feeForTrip(trip);
+      const deliveryCents = trip.deliveryCents ?? 0;
       const countedDeliveryCents = fee.countsAsIncome ? Math.max(0, deliveryCents) : 0;
-      const shareBps = fee.feeCents > 0 || countedDeliveryCents > 0 ? rateOn(rates, row.start_date) ?? 0 : 0;
+      const shareBps = fee.feeCents !== 0 || countedDeliveryCents > 0 ? rateOn(rates, trip.startDate) ?? 0 : 0;
       const deliveryShareCents = managerShareCents(countedDeliveryCents, shareBps);
+      const feeShare = fee.feeCents < 0 ? -managerShareCents(-fee.feeCents, shareBps) : managerShareCents(fee.feeCents, shareBps);
       return {
-        id: Number(row.id),
-        platform: row.platform,
-        startDate: row.start_date,
-        endDate: row.end_date,
-        status: row.status,
+        id: trip.id,
+        platform: trip.platform,
+        startDate: trip.startDate,
+        endDate: trip.endDate,
+        status: trip.status,
         countsAsIncome: fee.countsAsIncome,
-        incomeCents: fee.countsAsIncome ? incomeCents : 0,
+        incomeCents: fee.countsAsIncome ? trip.incomeCents : 0,
         days: fee.days,
         feeRateBps: fee.feeRateBps,
         feeCents: fee.feeCents,
         deliveryCents: countedDeliveryCents,
         shareBps,
-        shareCents: managerShareCents(fee.feeCents, shareBps) + deliveryShareCents,
+        shareCents: feeShare + deliveryShareCents,
         deliveryShareCents,
       };
     });

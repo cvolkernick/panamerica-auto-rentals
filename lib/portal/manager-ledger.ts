@@ -33,6 +33,7 @@ import {
   type RateRow,
 } from "./managers";
 import { FEE_TIERS, nextMonth, tripStatementMonth } from "./statement";
+import type { MonthAdjustment } from "./payout-statements";
 import { normalizePlateKey } from "./car-path";
 
 export const MANAGER_PAYOUT_NOTE_MAX = 80;
@@ -663,6 +664,8 @@ export type ManagerLedgerReport = {
   pendingReimbursements: ManagerReimbursementJson[];
   payouts: ManagerPayoutJson[];
   balance: ManagerMonthBalance;
+  /** FE-76: month-lock lines posted in this month (already inside summary.shareCents). */
+  adjustments: MonthAdjustment[];
 };
 
 export async function managerLedgerReport(
@@ -674,7 +677,7 @@ export async function managerLedgerReport(
 ): Promise<ManagerLedgerReport> {
   const currentMonth = currentMonthEastern();
   const [accrual, floors, tables] = await Promise.all([
-    managerAccrual(db, rates, assignments),
+    managerAccrual(db, rates, assignments, Number(manager.id)),
     listCarFloors(db),
     loadLedgerRows(db, Number(manager.id)),
   ]);
@@ -753,6 +756,7 @@ export async function managerLedgerReport(
     pendingReimbursements: pending.map(reimbursementJson),
     payouts: payouts.map(payoutJson),
     balance,
+    adjustments: (accrual.adjustments ?? []).filter((line) => line.month === month),
   };
 }
 

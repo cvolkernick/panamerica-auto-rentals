@@ -41,6 +41,7 @@ import {
 } from "./receipts";
 import { createImportPreview } from "./import/service";
 import { reapplyParkedWheelbase } from "./import-reapply";
+import { parseLockRequest, planOrApplyLock } from "./statement-lock-admin";
 import type { CsvFile, ImportUpload } from "./import/types";
 import {
   carStatement,
@@ -516,6 +517,28 @@ export async function routeAdminMoney(
       return json(created.payload, 201);
     }
     return methodNotAllowed("GET, POST");
+  }
+
+  // FE-76: lock a closed month for a manager or car at the amount paid. Dry run unless {"apply": true}.
+  if (path === "/api/portal/admin/statement-locks") {
+    if (method !== "POST") return methodNotAllowed("POST");
+    let parsedBody: unknown = null;
+    const raw = (await request.text()).trim();
+    if (raw) {
+      try {
+        parsedBody = JSON.parse(raw);
+      } catch {
+        return validationError({ body: "Send JSON with kind, subjectId and month." });
+      }
+    }
+    const parsedLock = parseLockRequest(parsedBody, currentMonthEastern());
+    if (!parsedLock.ok) return validationError(parsedLock.fields);
+    try {
+      const outcome = await planOrApplyLock(db, parsedLock.value, actorId, currentMonthEastern());
+      return json(outcome.body, outcome.status);
+    } catch {
+      return json({ error: "server_error" }, 500);
+    }
   }
 
   // Re-apply parked review rows whose type is now mapped. Dry run unless the body is {"apply": true}.

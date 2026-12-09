@@ -135,7 +135,7 @@ async function managerDetail(db: PortalD1, manager: ManagerRow) {
     listAssignmentsForManager(db, Number(manager.id)),
     listRates(db, Number(manager.id)),
   ]);
-  const accrual = await managerAccrual(db, rates, assignments);
+  const accrual = await managerAccrual(db, rates, assignments, Number(manager.id));
   return {
     manager: managerJson(manager, rates, todayEastern()),
     assignments: assignments.map(assignmentJson),
@@ -202,7 +202,7 @@ export async function routeAdminManagers(
         const id = Number(manager.id);
         const mine = assignments.filter((row) => Number(row.manager_id) === id);
         const rates = allRates.filter((row) => Number(row.manager_id) === id);
-        const accrual = await managerAccrual(db, rates, mine);
+        const accrual = await managerAccrual(db, rates, mine, id);
         const money = listMoneyForManager({
           shareByMonth: accrual.months,
           reimbursements: tables.reimbursements.filter((row) => Number(row.manager_id) === id),

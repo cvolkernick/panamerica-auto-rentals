@@ -10,6 +10,10 @@ import {
   type StatementTripInput,
 } from "./statement";
 import type { PayoutWrite } from "./validate";
+import { applyMonthLocks, expandPaymentTrips } from "./payout-statements";
+import { tripStatementDate } from "./statement";
+import { listLocks } from "./statement-locks";
+import { paymentInputsForTrips } from "./wheelbase-payments";
 import { summarizeFleet } from "./fleet-summary";
 import { carLedgerStart, DEFAULT_LEDGER_START_DATE, carViewEnd } from "./ledger-start";
 import { listOwnerRepayments, repaymentInputs, repaymentLines } from "./owner-repayments";
@@ -141,7 +145,7 @@ export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: numb
  * Only rows on or after the car's ledger start feed the statement, so the first
  * statement month opens at zero. Earlier rows stay stored (see ledger-start.ts).
  */
-async function statementInputs(db: PortalD1, carId: number) {
+async function statementInputs(db: PortalD1, carId: number, today: string = todayEastern()) {
   const ledgerStart = await carLedgerStart(db, carId);
   const startMonth = ledgerStart.slice(0, 7);
   // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
@@ -181,7 +185,18 @@ async function statementInputs(db: PortalD1, carId: number) {
       (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
     hasPending: Number(row.has_pending) === 1,
     pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
+    passThroughCents:
+      (row.tax_cents === null ? 0 : Number(row.tax_cents)) +
+      (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
   }));
+  // FE-76: Wheelbase trips from the cutover count by deposit month, one line per month with money.
+  const expandedTrips = expandPaymentTrips(tripInputs, await paymentInputsForTrips(db, tripInputs), {
+    today,
+    floor: ledgerStart,
+  }).filter((trip) => {
+    const date = tripStatementDate(trip);
+    return date >= ledgerStart && date < viewEnd;
+  });
   const expenseInputs: StatementExpenseInput[] = expenses.results.map((row) => ({
     id: Number(row.id),
     entryDate: row.entry_date,
@@ -196,7 +211,7 @@ async function statementInputs(db: PortalD1, carId: number) {
     amountCents: Number(row.amount_cents),
     note: row.note,
   }));
-  return { ledgerStart, trips: tripInputs, expenses: expenseInputs, payouts: payoutInputs };
+  return { ledgerStart, trips: expandedTrips, expenses: expenseInputs, payouts: payoutInputs };
 }
 
 /**
@@ -343,14 +358,40 @@ async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth:
   const inputs = await statementInputs(db, Number(car.id));
   const { ledgerStart } = inputs;
   const lastMonth = month > currentMonth ? month : currentMonth;
-  const statements = buildStatements({
+  let statements = buildStatements({
     trips: inputs.trips,
     expenses: inputs.expenses,
     payouts: [],
     lastMonth,
     currentMonth,
   });
+  // FE-76: a car month locked at the amount paid (income minus fee) stays there; the difference moves on.
+  const locks = (await listLocks(db, "car", Number(car.id))).filter((lock) => lock.month >= ledgerStart.slice(0, 7));
+  if (locks.length > 0) {
+    const adjustments = applyMonthLocks(
+      statements.map((row) => ({ month: row.month, cents: row.incomeCents - row.managementFeeCents })),
+      locks
+    );
+    if (adjustments.length > 0) {
+      statements = buildStatements({
+        trips: inputs.trips,
+        expenses: inputs.expenses,
+        payouts: [],
+        lastMonth,
+        currentMonth,
+        adjustments,
+      });
+    }
+  }
   return { ledgerStart, statements, statement: statementForMonth(statements, month, currentMonth) };
+}
+
+/** FE-76: a car's per-month income minus fee, before any month lock (for the lock admin action). */
+export async function carUnlockedMonthNets(db: PortalD1, car: CarRow, currentMonth: string) {
+  const inputs = await statementInputs(db, Number(car.id));
+  return buildStatements({ trips: inputs.trips, expenses: inputs.expenses, payouts: [], lastMonth: currentMonth, currentMonth }).map(
+    (row) => ({ month: row.month, cents: row.incomeCents - row.managementFeeCents })
+  );
 }
 
 /**
