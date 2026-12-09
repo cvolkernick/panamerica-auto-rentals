@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { PortalEnv } from "../../lib/portal/env";
+import { expandPaymentTrips, type PaymentTripLine } from "../../lib/portal/payout-statements";
 import { reconcileTrip, SHORT_BALANCE_FLAG_DAYS } from "../../lib/portal/reconcile";
 import { createMemoryD1 } from "./memory-d1";
 import { call, devEnv, PANAMERICA, requireDb } from "./support";
@@ -111,12 +112,73 @@ describe("FE-76 reconciliation route and owner view", () => {
     type T = { externalTripId?: string; incomeCents: number; payment?: { tripIncomeTotalCents: number; paidEarlierCents: number; paidThisMonthCents: number; stillToComeCents: number; reconcile: { status: string } } };
     const data = res.data as { statement: { trips: T[]; adjustments: unknown[] } };
     assert.ok(Array.isArray(data.statement.adjustments));
-    const withPayment = data.statement.trips.filter((t) => t.payment);
+    const withPayment = data.statement.trips.filter((t) => t.payment && t.externalTripId === "94000201");
     assert.equal(withPayment.length, 1, res.text);
     const p = withPayment[0].payment!;
     assert.equal(p.paidThisMonthCents, withPayment[0].incomeCents);
     assert.equal(p.tripIncomeTotalCents, p.paidEarlierCents + p.paidThisMonthCents + p.stillToComeCents);
     assert.equal(p.stillToComeCents, 0);
     assert.equal(p.reconcile.status, "settled");
+  });
+});
+
+describe("FE-76 reconcile text uses the same basis as the columns (tax excluded)", () => {
+  const tripRow = {
+    id: 1, platform: "wheelbase", externalTripId: "94000001", startDate: "2026-11-25", endDate: "2026-12-15", status: "Returned",
+    countsAsIncome: true, incomeCents: 94500, passThroughCents: 10500, hasPending: false, pendingPayoutCents: 0,
+  };
+  const pay = (id: number, date: string, cents: number) => ({ id, depositDate: date, txnDate: date, payoutCents: cents, tripDays: 19 });
+
+  test("a partial import: the reason and Still to come both say 405.00, not the tax-inclusive amount", () => {
+    const [line] = expandPaymentTrips([tripRow], new Map([["94000001", [pay(1, "2026-11-28", 60000)]]]), { today: "2026-12-20" }) as PaymentTripLine[];
+    assert.equal(line.payment.stillToComeCents, 40500);
+    assert.deepEqual(line.payment.reconcile, { status: "open", reason: "$405.00 still to come." });
+    // Eight days after the end it is flagged, in the same terms.
+    const [late] = expandPaymentTrips([tripRow], new Map([["94000001", [pay(1, "2026-11-28", 60000)]]]), { today: "2026-12-24" }) as PaymentTripLine[];
+    assert.equal(late.payment.reconcile.status, "flagged");
+    assert.match(late.payment.reconcile.reason, /^Still \$405\.00 short 9 days after/);
+  });
+
+  test("paid in full is settled, and an overpayment is flagged in owner terms", () => {
+    const full = expandPaymentTrips([tripRow], new Map([["94000001", [pay(1, "2026-11-28", 60000), pay(2, "2026-12-05", 45000)]]]), { today: "2026-12-20" }) as PaymentTripLine[];
+    assert.equal(full[full.length - 1].payment.reconcile.status, "settled");
+    const over = expandPaymentTrips([tripRow], new Map([["94000001", [pay(1, "2026-11-28", 60000), pay(2, "2026-12-05", 50000)]]]), { today: "2026-12-20" }) as PaymentTripLine[];
+    assert.equal(over[over.length - 1].payment.reconcile.status, "flagged");
+    assert.match(over[over.length - 1].payment.reconcile.reason, /^Deposits are \$50\.00 more than the trip total\./);
+  });
+});
+
+describe("FE-76 reconciliation route access", () => {
+  test("no session gets 401 and a non-admin owner gets 403", async () => {
+    const env = devEnv(PANAMERICA);
+    await seed(env);
+    const made = await call(env, "POST", "/api/portal/admin/owners", { name: "Plain Owner", email: "plain.owner@example.com" });
+    assert.equal(made.status, 201, made.text);
+    const anon = { ...env, PORTAL_DEV_AUTH: undefined, PORTAL_DEV_EMAIL: undefined } as PortalEnv;
+    const owner = { ...env, PORTAL_DEV_EMAIL: "plain.owner@example.com" } as PortalEnv;
+    const denied = await call(anon, "GET", "/api/portal/admin/wheelbase-reconciliation");
+    assert.equal(denied.status, 401);
+    assert.equal(denied.data?.rows, undefined);
+    const forbidden = await call(owner, "GET", "/api/portal/admin/wheelbase-reconciliation");
+    assert.equal(forbidden.status, 403);
+    assert.equal(forbidden.data?.rows, undefined);
+    assert.equal((await call(env, "GET", "/api/portal/admin/wheelbase-reconciliation")).status, 200);
+  });
+});
+
+describe("FE-76 owner statement Rate column", () => {
+  test("November shows the tier charged then; December shows the final tier and what it was", async () => {
+    const env = devEnv(PANAMERICA);
+    const { carId } = await seed(env);
+    type T = { externalTripId?: string; feeRateBps: number; payment?: { previousRateBps: number[] | null } };
+    const rate = async (month: string) => {
+      const res = await call(env, "GET", "/api/portal/cars/" + carId + "/statement?month=" + month);
+      assert.equal(res.status, 200, res.text);
+      return (res.data as { statement: { trips: T[] } }).statement.trips.filter((t) => t.payment && t.externalTripId === "94000201");
+    };
+    const nov = await rate("2026-11");
+    const dec = await rate("2026-12");
+    assert.deepEqual(nov.map((t) => [t.feeRateBps, t.payment?.previousRateBps]), [[2000, null]]);
+    assert.deepEqual(dec.map((t) => [t.feeRateBps, t.payment?.previousRateBps]), [[1500, [2000]]]);
   });
 });

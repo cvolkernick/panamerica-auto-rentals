@@ -8,7 +8,7 @@
  *   - trip clock times (startAt, endAt); dates stay
  *   - platform fees (income is already net of them)
  *   - pending deposits
- *   - fee-tier percentages and feeRateBps
+ *   - the fee-tier table (feeTiers). A statement trip's own rate (feeRateBps) is shown again from 12/9 (Chris).
  *   - raw platform keys: Wheelbase is "Direct", manual/other income is "Other", Turo stays "Turo"
  *   - payout method (there is no method field; payouts expose Paid records only)
  *
@@ -111,6 +111,8 @@ function ownerStatementTrip(trip: Statement["statement"]["trips"][number]) {
     incomeCents: trip.incomeCents,
     days: trip.days,
     feeCents: trip.feeCents,
+    // Chris 12/9: owners see the tier each trip was charged at (the Rate column), but not the tier table.
+    feeRateBps: trip.feeRateBps,
     ...(trip.payment
       ? {
           payment: {
@@ -119,6 +121,7 @@ function ownerStatementTrip(trip: Statement["statement"]["trips"][number]) {
             paidThisMonthCents: trip.payment.paidThisMonthCents,
             stillToComeCents: trip.payment.stillToComeCents,
             feeTrueUpCents: trip.payment.feeTrueUpCents,
+            previousRateBps: trip.payment.previousRateBps,
             paidBeforeCutoverCents: trip.payment.paidBeforeCutoverCents,
             reconcile: { status: trip.payment.reconcile.status, reason: trip.payment.reconcile.reason },
           },

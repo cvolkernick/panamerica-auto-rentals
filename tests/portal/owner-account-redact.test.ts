@@ -16,7 +16,6 @@ const BANNED_KEYS = [
   "pendingPayoutCents",
   "pendingTripCount",
   "hasPending",
-  "feeRateBps",
   "feeTiers",
   "feeRate",
   "bps",
@@ -62,6 +61,19 @@ describe("owner Account and statement redaction (Chris 12/6)", () => {
     for (const trip of statementTrips) {
       assert.ok(["Turo", "Direct", "Other"].includes(trip.platform), `unexpected statement platform ${trip.platform}`);
     }
+  });
+
+  test("the owner statement shows each trip's rate (12/9), but never the tier table or the other tier keys", async () => {
+    const fx = await seed();
+    const env = as(fx, OWNER_A);
+    const statement = await call(env, "GET", `/api/portal/cars/${fx.ids.carA1}/statement?month=${MONTH}`);
+    assert.equal(statement.status, 200, statement.text);
+    const trips = (statement.data?.statement as { trips: { feeRateBps?: number; countsAsIncome: boolean }[] }).trips;
+    assert.ok(trips.length > 0);
+    for (const trip of trips) assert.ok([2000, 1500, 1000].includes(trip.feeRateBps as number), "trip rate " + trip.feeRateBps);
+    assert.equal("feeTiers" in (statement.data ?? {}), false);
+    const fleet = await call(env, "GET", `/api/portal/fleet/statement?month=${MONTH}`);
+    assert.equal(fleet.text.includes('"feeRateBps"'), false, "fleet statement stays free of rates");
   });
 
   test("November totals match the Earnings page: income is already net, and nets agree after the management fee", async () => {
