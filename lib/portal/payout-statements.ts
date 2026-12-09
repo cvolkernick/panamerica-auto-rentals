@@ -82,6 +82,16 @@ function monthOf(date: string): string {
   return date.slice(0, 7);
 }
 
+function minString(a: string, b: string): string {
+  return a < b ? a : b;
+}
+
+/** "2026-11" -> "2026-11-30". */
+function lastDayOfMonth(month: string): string {
+  const day = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+  return month + "-" + String(day).padStart(2, "0");
+}
+
 function maxString(a: string, b: string): string {
   return a > b ? a : b;
 }
@@ -241,10 +251,18 @@ function paymentLines(
   const countMonth = endMonth !== null && months.has(endMonth) ? endMonth : sortedMonths[sortedMonths.length - 1];
   // Same basis as the columns: owner income (tax excluded). Expected = the trip row's payout minus tax.
   const depositedIncomeCents = deposited.reduce((sum, row) => sum + row.incomeCents, 0);
-  const reconcile = reconcileTrip(
-    { endDate: trip.endDate, tripPayoutCents: trip.incomeCents, depositedCents: depositedIncomeCents, pendingCount: pending.length },
-    today
-  );
+  const latestMonth = sortedMonths[sortedMonths.length - 1];
+  // Each month line gets the status of its own position: payments through the end of that month against the
+  // trip total. An earlier line is judged as of the end of its month; the trip's latest line as of today, so a
+  // short balance that goes stale later still shows on the latest line. The admin reconciliation page keeps
+  // its trip-level status.
+  const reconcileForMonth = (month: string, paidThroughCents: number): Reconcile => {
+    const asOf = month === latestMonth ? today : minString(today, lastDayOfMonth(month));
+    return reconcileTrip(
+      { endDate: trip.endDate, tripPayoutCents: trip.incomeCents, depositedCents: paidThroughCents, pendingCount: pending.length },
+      asOf
+    );
+  };
   const lines: PaymentTripLine[] = [];
   let paidEarlier = 0;
   for (const month of sortedMonths) {
@@ -273,7 +291,7 @@ function paymentLines(
         ended,
         previousRateBps: isTrueUp && earlierRates.length > 0 ? earlierRates : null,
         countsAsTrip: month === countMonth,
-        reconcile,
+        reconcile: reconcileForMonth(month, paidEarlier + entry.income),
       },
     });
     paidEarlier += entry.income;
