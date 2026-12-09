@@ -1,0 +1,392 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+
+import type { PortalD1 } from "../../lib/portal/d1";
+import type { PortalEnv } from "../../lib/portal/env";
+import { planParkedWheelbase, reapplyParkedWheelbase } from "../../lib/portal/import-reapply";
+import { turoCountsAsIncome } from "../../lib/portal/import/turo";
+import { wheelbaseCountsAsIncome, wheelbaseMapper } from "../../lib/portal/import/wheelbase";
+import { call, devEnv, PANAMERICA, requireDb } from "./support";
+
+// Synthetic data only. Booking ids, plates, and amounts are made up.
+const RESERVATIONS_HEADER = "Booking ID,Status,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal";
+const TRANSACTIONS_HEADER = "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit";
+
+function parse(reservationRows: string[], transactionRows: string[]) {
+  const reservations = [RESERVATIONS_HEADER, ...reservationRows].join("\n");
+  const transactions = [TRANSACTIONS_HEADER, ...transactionRows].join("\n");
+  const parsed = wheelbaseMapper.parse({
+    reservations: { filename: "booking-export.csv", text: reservations, bytes: reservations.length },
+    transactions: { filename: "transactions-export.csv", text: transactions, bytes: transactions.length },
+  });
+  if (!parsed.ok) throw new Error(`parse failed: ${parsed.error}`);
+  return parsed.value;
+}
+
+// A cancelled booking that was refunded, shaped like the live Rio case.
+const RIO_RESERVATION = "92000001,Owner Cancelled,Rio-TEST201,2026-12-03,2026-12-04,36000,36000,51.00";
+const RIO_CHARGE = "2026-12-03,2026-12-04,#92000001 - Test Guest,Full Reservation Charge,$62.00,$2.40,$0.00,$59.34,$0.00";
+const RIO_WB_FEE = "2026-12-03,2026-12-04,#92000001 - Test Guest,Wheelbase Fee Payment,$4.87,$0.00,$0.00,$0.00,$4.87";
+const RIO_REFUND = "2026-12-04,2026-12-04,#92000001 - Test Guest,Refund,($56.87),($1.68),$0.00,$0.00,$0.00";
+const RIO_WITHDRAWAL = "2026-12-04,2026-12-07,#92000001 - Test Guest,Withdrawal,($56.87),($1.68),$0.00,$0.00,$55.19";
+const RIO_FEE_REFUND = "2026-12-04,0001-01-01,#92000001 - Test Guest,Refund,($24.38),($0.00),$0.00,$0.00,$0.00";
+
+const SOUL_RESERVATION = "92000002,On Vacation,Soul-TEST202,2026-11-25,2026-12-08,36000,36000,701.87";
+const SOUL_CHARGE = "2026-11-25,2026-11-27,#92000002 - Test Guest,Full Reservation Charge,$600.00,$17.50,$0.00,$571.01,$0.00";
+const SOUL_REMAINDER = "2026-12-05,2026-12-08,#92000002 - Test Guest,Remainder Charge,$117.61,$3.47,$0.00,$114.14,$0.00";
+
+describe("Withdrawal behaves like Reversal", () => {
+  test("a Refund pairs with a Withdrawal and the pair is counted once, from the Withdrawal", () => {
+    const value = parse([RIO_RESERVATION], [RIO_CHARGE, RIO_WB_FEE, RIO_REFUND, RIO_WITHDRAWAL]);
+    assert.deepEqual(value.reviewItems, []);
+    const trip = value.trips[0];
+    assert.equal(trip.payoutCents, 5934 - 487 - 5519);
+    // Card fee on the charge (2.40) comes back by the 1.68 that returns with the refund.
+    assert.equal(trip.platformFeesCents, 240 - 168);
+    assert.equal(trip.pendingPayoutCents, 0);
+    assert.equal(trip.hasPending, false);
+  });
+
+  test("a Withdrawal with no Refund stays in review, under its own label", () => {
+    const value = parse([RIO_RESERVATION], [RIO_CHARGE, RIO_WITHDRAWAL]);
+    assert.equal(value.trips[0].payoutCents, 5934);
+    assert.equal(value.reviewItems.length, 1);
+    assert.equal(value.reviewItems[0].typeRaw, "Withdrawal");
+    assert.equal(value.reviewItems[0].detail.reason, "reversal_without_refund");
+  });
+
+  test("a Withdrawal whose amounts do not reconcile keeps both rows in review", () => {
+    const bad = RIO_WITHDRAWAL.replace("$55.19", "$56.87");
+    const value = parse([RIO_RESERVATION], [RIO_CHARGE, RIO_REFUND, bad]);
+    assert.equal(value.trips[0].payoutCents, 5934);
+    assert.deepEqual(
+      value.reviewItems.map((item) => [item.typeRaw, item.detail.reason]),
+      [
+        ["Refund", "refund_reversal_mismatch"],
+        ["Withdrawal", "refund_reversal_mismatch"],
+      ]
+    );
+  });
+});
+
+describe("lone renter-side Refund", () => {
+  test("a Refund with no partner that moves no money is $0 and not parked", () => {
+    const value = parse([RIO_RESERVATION], [RIO_CHARGE, RIO_FEE_REFUND]);
+    assert.deepEqual(value.reviewItems, []);
+    assert.equal(value.trips[0].payoutCents, 5934);
+    assert.equal(value.trips[0].platformFeesCents, 240);
+  });
+
+  test("the Rio file end to end: payout -72 cents and not income", () => {
+    const value = parse(
+      [RIO_RESERVATION],
+      [RIO_CHARGE, RIO_WB_FEE, RIO_REFUND, RIO_WITHDRAWAL, RIO_FEE_REFUND]
+    );
+    assert.deepEqual(value.reviewItems, []);
+    // 59.34 - 4.87 - 55.19 = -0.72, the same math as the live Rio booking (54.47 - 55.19).
+    assert.equal(value.trips[0].payoutCents, -72);
+    assert.equal(value.trips[0].countsAsIncome, false);
+  });
+
+  test("a lone Refund that still carries a fee stays in review (other unpaired behavior is unchanged)", () => {
+    const value = parse([RIO_RESERVATION], [RIO_CHARGE, RIO_REFUND]);
+    assert.equal(value.reviewItems.length, 1);
+    assert.equal(value.reviewItems[0].detail.reason, "refund_without_reversal");
+  });
+
+  test("a booking with only a renter-side refund is still unmatched, not an empty trip", () => {
+    const value = parse([RIO_RESERVATION], [RIO_FEE_REFUND]);
+    assert.equal(value.trips.length, 0);
+    assert.equal(value.reviewItems[0].kind, "unmatched_booking");
+  });
+});
+
+describe("Remainder Charge", () => {
+  test("counts like a reservation charge: credit to payout, CC fee to platform fees", () => {
+    const base = parse([SOUL_RESERVATION], [SOUL_CHARGE]);
+    const value = parse([SOUL_RESERVATION], [SOUL_CHARGE, SOUL_REMAINDER]);
+    assert.deepEqual(value.reviewItems, []);
+    assert.equal(value.trips[0].payoutCents, base.trips[0].payoutCents! + 11414);
+    assert.equal(value.trips[0].platformFeesCents, base.trips[0].platformFeesCents! + 347);
+    assert.equal(value.trips[0].countsAsIncome, true);
+  });
+
+  test("a booking with only a Remainder Charge is a real trip, not unmatched", () => {
+    const value = parse([SOUL_RESERVATION], [SOUL_REMAINDER]);
+    assert.equal(value.trips[0].payoutCents, 11414);
+    assert.deepEqual(value.reviewItems, []);
+  });
+});
+
+describe("cancelled trips count as income only above zero", () => {
+  test("wheelbase", () => {
+    assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", 5000), true, "a kept cancellation fee still counts");
+    assert.equal(wheelbaseCountsAsIncome("Guest Cancelled", 1), true);
+    assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", 0), false);
+    assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", -72), false);
+    assert.equal(wheelbaseCountsAsIncome("Returned", -500), true, "finished trips are unchanged");
+    assert.equal(wheelbaseCountsAsIncome("On Vacation", -500), true, "other statuses are unchanged");
+    assert.equal(wheelbaseCountsAsIncome("On Vacation", 0), false);
+  });
+
+  test("turo", () => {
+    assert.equal(turoCountsAsIncome("Guest cancellation", 26114), true);
+    assert.equal(turoCountsAsIncome("Host cancellation", 1), true);
+    assert.equal(turoCountsAsIncome("Guest cancellation", 0), false);
+    assert.equal(turoCountsAsIncome("Host cancellation", -606), false);
+    assert.equal(turoCountsAsIncome("Completed", -606), true);
+  });
+});
+
+// --- Re-apply of parked rows -------------------------------------------------------------------------------
+
+const PARKED = {
+  withdrawal: { Date: "2026-12-04", "Deposit Date": "2026-12-07", Type: "Withdrawal", Amount: "($56.87)", "CC Fee": "($1.68)", "Wheelbase Fee": "($0.00)", Credit: "$0.00", Debit: "$55.19", bookingId: "92000001" },
+  refund: { Date: "2026-12-04", "Deposit Date": "2026-12-04", Type: "Refund", Amount: "($56.87)", "CC Fee": "($1.68)", "Wheelbase Fee": "($0.00)", Credit: "$0.00", Debit: "$0.00", bookingId: "92000001", reason: "refund_without_reversal" },
+  feeRefund: { Date: "2026-12-04", "Deposit Date": "0001-01-01", Type: "Refund", Amount: "($24.38)", "CC Fee": "($0.00)", "Wheelbase Fee": "($0.00)", "Renter Services Fee": "($24.38)", Credit: "$0.00", Debit: "$0.00", bookingId: "92000001", reason: "refund_without_reversal" },
+  remainder: { Date: "2026-12-05", "Deposit Date": "2026-12-08", Type: "Remainder Charge", Amount: "$117.61", "CC Fee": "$3.47", "Wheelbase Fee": "$0.00", Credit: "$114.14", Debit: "$0.00", bookingId: "92000002" },
+};
+
+async function seed(options: { rioImportId?: number } = {}) {
+  const env = devEnv(PANAMERICA);
+  const db = requireDb(env);
+  for (const [model, plate, vin] of [
+    ["Rio", "TEST201", "1TSTCAR0000000201"],
+    ["Soul", "TEST202", "1TSTCAR0000000202"],
+  ]) {
+    const created = await call(env, "POST", "/api/portal/admin/cars", {
+      ownerId: 1, year: 2022, make: "Testmake", model, color: "White", licensePlate: plate, vin,
+    });
+    assert.equal(created.status, 201, created.text);
+  }
+  const carIds = (await db.prepare(`SELECT id FROM cars ORDER BY id`).bind().all<{ id: number }>()).results.map((r) => Number(r.id));
+  await db.prepare(`UPDATE cars SET ledger_start_date = '2000-01-01'`).bind().run();
+  const importStatus = (id: number, status: string) =>
+    db
+      .prepare(`INSERT INTO trip_imports (id, platform, original_filename, row_count, status, created_by, committed_at) VALUES (?, 'wheelbase', 'x.csv', 2, ?, 1, NULL)`)
+      .bind(id, status)
+      .run();
+  await importStatus(8, "committed");
+  await importStatus(9, "committed");
+  const trip = (carId: number, ext: string, status: string, payout: number, fees: number, importId: number, start: string, end: string) =>
+    db
+      .prepare(
+        `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents, pending_payout_cents, has_pending, import_id)
+         VALUES (?, 'wheelbase', ?, ?, ?, ?, 1, 1000, ?, ?, 100, 0, 0, ?)`
+      )
+      .bind(carId, ext, start, end, status, fees, payout, importId)
+      .run();
+  await trip(carIds[0], "92000001", "Owner Cancelled", 5447, 240, options.rioImportId ?? 8, "2026-12-03", "2026-12-04");
+  await trip(carIds[1], "92000002", "On Vacation", 57101, 1910, 8, "2026-11-25", "2026-12-08");
+  const item = (id: number, kind: string, ext: string, type: string, detail: Record<string, string>, importId = 8) =>
+    db
+      .prepare(`INSERT INTO import_review_items (id, import_id, row_number, kind, external_trip_id, type_raw, detail) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, importId, id, kind, ext, type, JSON.stringify(detail))
+      .run();
+  await item(4, "unknown_type", "92000002", "Remainder Charge", PARKED.remainder);
+  await item(5, "unknown_type", "92000001", "Withdrawal", PARKED.withdrawal);
+  await item(6, "unparsed", "92000001", "Refund", PARKED.refund);
+  await item(7, "unparsed", "92000001", "Refund", PARKED.feeRefund);
+  return { env, db, carIds };
+}
+
+async function tripState(db: PortalD1, ext: string) {
+  return db
+    .prepare(`SELECT payout_cents AS payout, platform_fees_cents AS fees, counts_as_income AS income, tax_cents AS tax, gross_cents AS gross FROM trips WHERE external_trip_id = ?`)
+    .bind(ext)
+    .first<{ payout: number; fees: number; income: number; tax: number; gross: number }>();
+}
+
+async function unresolvedCount(db: PortalD1) {
+  const row = await db
+    .prepare(`SELECT COUNT(*) AS n FROM import_review_items WHERE detail NOT LIKE '%"resolved_at"%'`)
+    .bind()
+    .first<{ n: number }>();
+  return Number(row?.n);
+}
+
+describe("planParkedWheelbase", () => {
+  test("maps the live Rio and Soul rows", () => {
+    const rio = planParkedWheelbase([
+      { id: 5, kind: "unknown_type", typeRaw: "Withdrawal", detail: PARKED.withdrawal },
+      { id: 6, kind: "unparsed", typeRaw: "Refund", detail: PARKED.refund },
+      { id: 7, kind: "unparsed", typeRaw: "Refund", detail: PARKED.feeRefund },
+    ]);
+    assert.equal(rio.movement.payoutCents, -5519);
+    assert.equal(rio.movement.feesCents, -168);
+    assert.deepEqual(rio.resolved, [
+      { id: 5, as: "payout" },
+      { id: 6, as: "payout" },
+      { id: 7, as: "renter_side_only" },
+    ]);
+    assert.deepEqual(rio.leftoverIds, []);
+    const soul = planParkedWheelbase([{ id: 4, kind: "unknown_type", typeRaw: "Remainder Charge", detail: PARKED.remainder }]);
+    assert.equal(soul.movement.payoutCents, 11414);
+    assert.equal(soul.movement.feesCents, 347);
+  });
+
+  test("a Withdrawal without its Refund and rows of other types are left parked", () => {
+    const plan = planParkedWheelbase([
+      { id: 5, kind: "unknown_type", typeRaw: "Withdrawal", detail: PARKED.withdrawal },
+      { id: 8, kind: "unknown_type", typeRaw: "Mystery Type", detail: PARKED.remainder },
+      { id: 9, kind: "unmatched_booking", typeRaw: null, detail: {} },
+    ]);
+    assert.deepEqual(plan.resolved, []);
+    assert.deepEqual(plan.leftoverIds, [5]);
+    assert.equal(plan.movement.payoutCents, 0);
+  });
+});
+
+describe("re-apply parked review rows", () => {
+  test("dry run reports the plan and writes nothing", async () => {
+    const { env, db } = await seed();
+    const result = await call(env, "POST", "/api/portal/admin/imports/reapply-parked");
+    assert.equal(result.status, 200, result.text);
+    assert.equal(result.data?.dryRun, true);
+    const outcomes = result.data?.outcomes as { externalTripId: string; status: string }[];
+    assert.deepEqual(outcomes.map((o) => [o.externalTripId, o.status]).sort(), [
+      ["92000001", "would_apply"],
+      ["92000002", "would_apply"],
+    ]);
+    assert.equal((await tripState(db, "92000001"))?.payout, 5447);
+    assert.equal(await unresolvedCount(db), 4);
+  });
+
+  test("apply: Rio ends at -72 and not income, Soul gains the remainder; second run is a no-op", async () => {
+    const { env, db } = await seed();
+    const result = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    assert.equal(result.status, 200, result.text);
+    assert.equal(result.data?.dryRun, false);
+    const outcomes = result.data?.outcomes as { externalTripId: string; status: string }[];
+    assert.deepEqual(outcomes.map((o) => [o.externalTripId, o.status]).sort(), [
+      ["92000001", "applied"],
+      ["92000002", "applied"],
+    ]);
+    const rio = await tripState(db, "92000001");
+    assert.deepEqual(
+      { payout: Number(rio?.payout), fees: Number(rio?.fees), income: Number(rio?.income), tax: Number(rio?.tax) },
+      { payout: -72, fees: 240 - 168, income: 0, tax: 100 }
+    );
+    const soul = await tripState(db, "92000002");
+    assert.equal(Number(soul?.payout), 57101 + 11414);
+    assert.equal(Number(soul?.fees), 1910 + 347);
+    assert.equal(Number(soul?.income), 1);
+    assert.equal(await unresolvedCount(db), 0);
+
+    const again = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    assert.deepEqual(again.data?.outcomes, []);
+    assert.equal(Number((await tripState(db, "92000001"))?.payout), -72);
+    assert.equal(Number((await tripState(db, "92000002"))?.payout), 68515);
+  });
+
+  test("the resolved stamp keeps the original row data and records how it was resolved", async () => {
+    const { env, db } = await seed();
+    await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    const row = await db.prepare(`SELECT detail FROM import_review_items WHERE id = 7`).bind().first<{ detail: string }>();
+    const detail = JSON.parse(row!.detail) as Record<string, string>;
+    assert.equal(detail.Amount, "($24.38)");
+    assert.equal(detail.resolved_as, "renter_side_only");
+    assert.ok(detail.resolved_at);
+  });
+
+  test("a trip that a later import rewrote is left alone (its totals were rebuilt from that file)", async () => {
+    const { env, db } = await seed({ rioImportId: 9 });
+    const result = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    const outcomes = result.data?.outcomes as { externalTripId: string; status: string; reason?: string }[];
+    const rio = outcomes.find((o) => o.externalTripId === "92000001");
+    assert.deepEqual([rio?.status, rio?.reason], ["skipped", "trip_rewritten_by_later_import"]);
+    assert.equal(Number((await tripState(db, "92000001"))?.payout), 5447);
+    assert.equal(Number((await tripState(db, "92000002"))?.payout), 68515);
+    assert.equal(await unresolvedCount(db), 3);
+  });
+
+  test("rows from an import that was never committed are not applied", async () => {
+    const { env, db } = await seed();
+    await db.prepare(`UPDATE trip_imports SET status = 'discarded' WHERE id = 8`).bind().run();
+    const result = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    const outcomes = result.data?.outcomes as { status: string; reason?: string }[];
+    assert.deepEqual(outcomes.map((o) => [o.status, o.reason]), [["skipped", "import_not_committed"], ["skipped", "import_not_committed"]]);
+    assert.equal(Number((await tripState(db, "92000001"))?.payout), 5447);
+  });
+
+  test("a retired car is skipped and nothing is written", async () => {
+    const { env, db, carIds } = await seed();
+    await db
+      .prepare(`UPDATE car_assignment_history SET end_date = '2026-12-02', end_kind = 'retire' WHERE car_id = ?`)
+      .bind(carIds[0])
+      .run();
+    await db.prepare(`UPDATE cars SET status = 'retired', retired_at = '2026-12-02' WHERE id = ?`).bind(carIds[0]).run();
+    const result = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    const outcomes = result.data?.outcomes as { externalTripId: string; status: string; reason?: string }[];
+    const rio = outcomes.find((o) => o.externalTripId === "92000001");
+    assert.deepEqual([rio?.status, rio?.reason], ["skipped", "car_retired"]);
+    assert.equal(Number((await tripState(db, "92000001"))?.payout), 5447);
+    assert.equal(await unresolvedCount(db), 3);
+  });
+
+  test("a closed period is skipped and nothing is written", async () => {
+    const { env, db, carIds } = await seed();
+    const history = await db
+      .prepare(`SELECT id, owner_id FROM car_assignment_history WHERE car_id = ?`)
+      .bind(carIds[0])
+      .first<{ id: number; owner_id: number }>();
+    await db
+      .prepare(
+        `INSERT INTO car_closing_snapshots (car_id, history_id, role, party_id, window_start, window_end, closed_through_month,
+           car_net_cents, pool_balance_cents, income_cents, expense_cents, fee_cents, payouts_cents, statement_json, content_sha256, created_by)
+         VALUES (?, ?, 'owner', ?, '2026-12-01', '2027-01-01', '2026-12', 0, 0, 0, 0, 0, 0, '{}', ?, 1)`
+      )
+      .bind(carIds[0], history!.id, history!.owner_id, "0".repeat(64))
+      .run();
+    const result = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    const outcomes = result.data?.outcomes as { externalTripId: string; status: string; reason?: string }[];
+    const rio = outcomes.find((o) => o.externalTripId === "92000001");
+    assert.deepEqual([rio?.status, rio?.reason], ["skipped", "period_closed"]);
+    assert.equal(Number((await tripState(db, "92000001"))?.payout), 5447);
+    // The other car is unaffected.
+    assert.equal(Number((await tripState(db, "92000002"))?.payout), 68515);
+    assert.equal(await unresolvedCount(db), 3);
+  });
+
+  test("a trip that changed after it was read is not written (compare-and-set)", async () => {
+    const { db } = await seed();
+    const real = db.prepare.bind(db);
+    let changed = false;
+    const racing: PortalD1 = {
+      prepare(query: string) {
+        const statement = real(query);
+        if (!changed && /FROM trips WHERE platform = 'wheelbase'/.test(query)) {
+          const first = statement.first.bind(statement);
+          statement.first = (async () => {
+            const row = (await first()) as { external_trip_id?: string } | null;
+            if (row?.external_trip_id === "92000001") {
+              // A re-import lands right after the read.
+              await real(`UPDATE trips SET payout_cents = 9999 WHERE external_trip_id = '92000001'`).bind().run();
+              changed = true;
+            }
+            return row;
+          }) as typeof statement.first;
+        }
+        return statement;
+      },
+      batch: db.batch?.bind(db),
+    };
+    const { outcomes } = await reapplyParkedWheelbase(racing, { apply: true });
+    const rio = outcomes.find((o) => o.externalTripId === "92000001");
+    assert.deepEqual([rio?.status, rio?.reason], ["skipped", "changed_since_read"]);
+    assert.equal(Number((await tripState(db, "92000001"))?.payout), 9999);
+    // The Rio rows stay parked because the batch stamps them only when the trip write happened.
+    const row = await db.prepare(`SELECT COUNT(*) AS n FROM import_review_items WHERE external_trip_id = '92000001' AND detail NOT LIKE '%"resolved_at"%'`).bind().first<{ n: number }>();
+    assert.equal(Number(row?.n), 3);
+  });
+
+  test("the route is admin-only, POST-only and takes JSON or nothing", async () => {
+    const { env } = await seed();
+    assert.equal((await call(env, "GET", "/api/portal/admin/imports/reapply-parked")).status, 405);
+    const bad = await call(env, "POST", "/api/portal/admin/imports/reapply-parked", undefined);
+    assert.equal(bad.status, 200);
+    const owner = devEnv("dealer.partner@example.com", { DB: env.DB } as Partial<PortalEnv>);
+    const denied = await call(owner, "POST", "/api/portal/admin/imports/reapply-parked", { apply: true });
+    assert.ok(denied.status === 401 || denied.status === 403 || denied.status === 404, String(denied.status));
+  });
+});
