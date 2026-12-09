@@ -91,7 +91,13 @@ export async function loadPartnerOwnerRows(
       const key = PARTNER_OWNER_KEYS.find(
         (candidate) => Number.isInteger(accounts[candidate]) && accounts[candidate] === Number(row.account),
       );
-      out.push({ public_slug: row.public_slug, listed_by_name: picked.name, partner_key: key ?? null });
+      out.push({
+        public_slug: row.public_slug,
+        listed_by_name: picked.name,
+        partner_key: key ?? null,
+        // Server-side only: lets the endpoint attach this owner's public fleet cars. Never copied into the response.
+        account: Number(row.account),
+      });
     }
     return out.sort(
       (a, b) =>

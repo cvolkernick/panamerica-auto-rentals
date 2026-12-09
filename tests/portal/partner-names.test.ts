@@ -272,7 +272,7 @@ describe("GET /api/public/partners", () => {
     const fx = await seed();
     await fx.db.prepare("UPDATE owners SET public_slug = NULL").run();
     const res = await partners(fx);
-    assert.deepEqual(res.data, { owners: [] });
+    assert.deepEqual(res.data, { owners: [], carsLookup: "ok" });
     const broken = {
       prepare() {
         throw new Error("no such column: public_slug");
@@ -284,12 +284,12 @@ describe("GET /api/public/partners", () => {
       accounts(fx),
     );
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { owners: [] });
+    assert.deepEqual(await response.json(), { owners: [], carsLookup: "failed" });
     const none = await handlePartners(
       new Request("https://x.test/api/public/partners"),
       {},
     );
-    assert.deepEqual(await none.json(), { owners: [] });
+    assert.deepEqual(await none.json(), { owners: [], carsLookup: "failed" });
   });
 
   test("buildPartnerOwners drops bad slugs and names, and de-duplicates by slug keeping the mapped key", () => {
@@ -321,8 +321,8 @@ describe("GET /api/public/partners", () => {
       },
     ];
     assert.deepEqual(buildPartnerOwners(rows), [
-      { slug: "o0123456789", name: "Sam R.", partner: "vivek" },
-      { slug: "oabcdefabce", name: "Harbor Auto", partner: null },
+      { slug: "o0123456789", name: "Sam R.", partner: "vivek", cars: [] },
+      { slug: "oabcdefabce", name: "Harbor Auto", partner: null, cars: [] },
     ]);
   });
 });
@@ -365,9 +365,8 @@ describe("publicOwnerName: the one public owner name", () => {
 });
 
 describe("static Partners entries", () => {
-  test("SafeWheels and AtlasGO are unchanged (not owner accounts)", () => {
+  test("SafeWheels is unchanged from main (the one manual cross-promo card) and the AtlasGO entry is removed", () => {
     const safewheels = fleetPartners.find((p) => p.slug === "safewheels");
-    const atlas = fleetPartners.find((p) => p.slug === "atlasgo");
     assert.deepEqual(safewheels, {
       slug: "safewheels",
       name: "Alex Djahankhah",
@@ -381,20 +380,14 @@ describe("static Partners entries", () => {
         { label: "rental platforms" },
       ],
     });
-    assert.deepEqual(atlas, {
-      slug: "atlasgo",
-      name: "AtlasGO",
-      accent: "green",
-      vehicles: ["Kia Rio 2016", "Kia Soul 2014"],
-      note: null,
-      profileStatus: null,
-      links: [],
-    });
-    assert.equal(fleetPartners.length, 4);
+    assert.equal((fleetPartners as readonly { slug: string }[]).find((p) => p.slug === "atlasgo"), undefined);
+    assert.equal(fleetPartners.length, 3);
     assert.deepEqual(
       fleetPartners.map((p) => p.slug),
-      ["mike-volkernick", "vivek", "safewheels", "atlasgo"],
+      ["mike-volkernick", "vivek", "safewheels"],
     );
+    // Chris 2026-12-09 7:16 AM ET: AtlasGO card removed from /partners.
+    assert.doesNotMatch(readFileSync("app/partners/page.tsx", "utf8"), /atlasgo/i);
   });
 
   test("the two owner entries keep their cars, notes and styling and carry only the default-shaped fallback name", () => {
@@ -439,13 +432,25 @@ describe("static Partners entries", () => {
     assert.match(cards, /<article\s+id=\{owner\.slug\}/);
   });
 
-  test("a failed or empty fetch renders no owner cards and no error text: only the partner cards (SafeWheels, AtlasGO) show", () => {
+  test("a failed or empty fetch renders no owner cards and no error text: only the partner cards (SafeWheels) show", () => {
     const hook = code("components/partners/use-partner-owners.ts");
-    assert.match(hook, /\.catch\(\(\) => \[\]\)/);
-    assert.match(hook, /if \(!response\.ok\) return \[\]/);
+    assert.match(hook, /\.catch\(\(\) => FAILED\)/);
+    assert.match(hook, /if \(!response\.ok\) return FAILED/);
+    assert.match(hook, /const FAILED: PartnerOwnersState = \{ owners: \[\], carsLookup: "failed" \}/);
     const cards = code("components/partners/owner-cards.tsx");
-    assert.match(cards, /owners \?\? \[\]/);
-    assert.doesNotMatch(cards, /error|failed|unavailable|try again/i);
+    assert.match(cards, /\(state\?\.owners \?\? \[\]\)/);
+    assert.doesNotMatch(cards, /error|unavailable|try again/i);
+  });
+
+  test("an owner card with no active public cars is hidden only when the car lookup succeeded", () => {
+    const cards = code("components/partners/owner-cards.tsx");
+    assert.match(
+      cards,
+      /\(state\?\.owners \?\? \[\]\)\.filter\(\s*\(owner\) => state\?\.carsLookup !== "ok" \|\| publicFleetCarsBySlug\(owner\.cars \?\? \[\]\)\.length > 0,?\s*\)/,
+    );
+    const hook = code("components/partners/use-partner-owners.ts");
+    // A response without the flag (or an unknown value) is treated as a failed lookup, so no owner is hidden on it.
+    assert.match(hook, /carsLookup: body\.carsLookup === "ok" \? "ok" : "failed"/);
   });
 
 });
