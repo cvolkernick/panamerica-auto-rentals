@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
 import type { PortalEnv } from "../../lib/portal/env";
-import { withManagerLocks, type ManagerAccrual } from "../../lib/portal/managers";
+import { buildManagerAccrual, withManagerLocks, type ManagerAccrual } from "../../lib/portal/managers";
 import {
   applyMonthLocks,
   expandPaymentTrips,
@@ -149,6 +149,73 @@ describe("FE-76 statement math", () => {
   });
 });
 
+describe("FE-76 trip counts, tax on a partial import, true-up month, rates", () => {
+  const assignments = [{ id: 1, car_id: 7, start_date: "2026-11-01", end_date: null }];
+  const rates = [{ share_bps: 2500, effective_from: "2026-11-01" }];
+  const workedPayments = new Map([["94000001", [pay(1, "2026-11-28", 60000, 19), pay(2, "2026-12-05", 40000, 19), pay(3, "2026-12-12", 5000, 20)]]]);
+
+  test("a trip paid in two months counts once, in the month it ends (manager accrual and the line flag)", () => {
+    const out = lines(expandPaymentTrips([trip()], workedPayments, { today: "2026-12-20" }));
+    assert.deepEqual(out.map((line) => [line.statementDate, line.payment.countsAsTrip]), [["2026-11-28", false], ["2026-12-12", true]]);
+    const accrual = buildManagerAccrual({ rates, assignments, tripsByCar: new Map([[7, out]]) });
+    assert.equal(accrual.tripCount, 1);
+    assert.deepEqual(accrual.months.map((m) => [m.month, m.tripCount, m.feeCents]), [["2026-11", 0, 8100], ["2026-12", 1, 6075]]);
+    assert.deepEqual(accrual.cars.map((c) => [c.carId, c.tripCount]), [[7, 1]]);
+  });
+
+  test("a trip with no line in its end month is counted once, in its last month with money", () => {
+    // Paid in full in November, ends December 15: no December line (nothing to true up), so November counts it.
+    const out = lines(expandPaymentTrips([trip()], new Map([["94000001", [pay(1, "2026-11-28", 105000, 20)]]]), { today: "2026-12-20" }));
+    assert.deepEqual(out.map((line) => [line.statementDate, line.payment.countsAsTrip]), [["2026-11-28", true]]);
+  });
+
+  test("tax on a partial import: the stored payment takes its own share, not all of the tax", () => {
+    // Trip payout 1,050.00 with 105.00 tax, but only the 600.00 payment is stored.
+    const out = lines(expandPaymentTrips([trip()], new Map([["94000001", [pay(1, "2026-11-28", 60000, 19)]]]), { today: "2026-12-20" }));
+    assert.equal(out.length, 1);
+    assert.equal(out[0].incomeCents, 54000); // 600.00 - 60.00 tax, not 600.00 - 105.00
+    assert.equal(out[0].payment.tripIncomeTotalCents, 94500);
+    assert.equal(out[0].payment.stillToComeCents, 40500);
+  });
+
+  test("the fee true-up lands in the later of the end month and the last deposit month", () => {
+    // Ends in November, last deposit in December: December. Both payments were charged at 20% (5 days booked).
+    const early = lines(
+      expandPaymentTrips(
+        [trip({ startDate: "2026-11-20", endDate: "2026-11-30", incomeCents: 20000, passThroughCents: 0 })],
+        new Map([["94000001", [pay(1, "2026-11-22", 10000, 5), pay(2, "2026-12-10", 10000, 5)]]]),
+        { today: "2026-12-20" }
+      )
+    );
+    assert.deepEqual(early.map((l) => [l.statementDate?.slice(0, 7), l.payment.feeTrueUpCents]), [["2026-11", 0], ["2026-12", -1000]]);
+    // Ends in December, every deposit in November: December, on a line with no income.
+    const late = lines(
+      expandPaymentTrips(
+        [trip({ startDate: "2026-11-20", endDate: "2026-12-05", incomeCents: 20000, passThroughCents: 0 })],
+        new Map([["94000001", [pay(1, "2026-11-22", 10000, 5), pay(2, "2026-11-25", 10000, 5)]]]),
+        { today: "2026-12-20" }
+      )
+    );
+    assert.deepEqual(late.map((l) => [l.statementDate?.slice(0, 7), l.incomeCents, l.payment.feeTrueUpCents]), [["2026-11", 20000, 0], ["2026-12", 0, -1000]]);
+  });
+
+  test("each line shows the tier charged then; the true-up month shows the final tier and what it was", () => {
+    const out = lines(
+      expandPaymentTrips(
+        [trip({ startDate: "2026-11-20", endDate: "2026-12-05", incomeCents: 20000, passThroughCents: 0 })],
+        new Map([["94000001", [pay(1, "2026-11-22", 10000, 5), pay(2, "2026-11-25", 10000, 5)]]]),
+        { today: "2026-12-20" }
+      )
+    );
+    assert.deepEqual(out.map((l) => [l.feeRateBpsOverride, l.payment.previousRateBps]), [[2000, null], [1500, [2000]]]);
+    // A trip still running shows the tier of its latest payment and no "was".
+    const running = lines(
+      expandPaymentTrips([trip({ endDate: "2027-01-31" })], new Map([["94000001", [pay(1, "2026-11-28", 60000, 19)]]]), { today: "2026-12-01" })
+    );
+    assert.deepEqual([running[0].feeRateBpsOverride, running[0].payment.previousRateBps], [1500, null]);
+  });
+});
+
 describe("FE-76 month locks", () => {
   test("a locked month stays at the amount paid and the difference posts to the next month", () => {
     const adjustments = applyMonthLocks(
@@ -172,12 +239,13 @@ describe("FE-76 month locks", () => {
   });
 
   test("manager accrual: locked month shows the paid share, December carries the difference, total unchanged", () => {
+    // One trip paid across two months: counted once, in the month it ends (see the trip count test below).
     const accrual: ManagerAccrual = {
-      tripCount: 2,
+      tripCount: 1,
       feeCents: 13500,
       accruedCents: 3375,
       months: [
-        { month: "2026-11", tripCount: 1, feeCents: 8100, shareCents: 2025 },
+        { month: "2026-11", tripCount: 0, feeCents: 8100, shareCents: 2025 },
         { month: "2026-12", tripCount: 1, feeCents: 5400, shareCents: 1350 },
       ],
       cars: [],
@@ -302,5 +370,29 @@ describe("FE-76 end to end", () => {
     assert.equal(res.data?.error, "migration_pending");
     const nov = (await call(env, "GET", "/api/portal/admin/managers/" + managerId + "/ledger?month=2026-11")).data as Ledger;
     assert.equal(nov.summary.shareCents, 2025);
+  });
+});
+
+describe("FE-76 statement-locks access", () => {
+  async function asRoles(env: PortalEnv) {
+    const made = await call(env, "POST", "/api/portal/admin/owners", { name: "Plain Owner", email: "plain.owner@example.com" });
+    assert.equal(made.status, 201, made.text);
+    return {
+      anon: { ...env, PORTAL_DEV_AUTH: undefined, PORTAL_DEV_EMAIL: undefined } as PortalEnv,
+      owner: { ...env, PORTAL_DEV_EMAIL: "plain.owner@example.com" } as PortalEnv,
+    };
+  }
+
+  test("no session gets 401 and a non-admin owner gets 403; neither writes a lock", async () => {
+    const env = devEnv(PANAMERICA);
+    const db = requireDb(env);
+    const { managerId } = await seed(env);
+    const roles = await asRoles(env);
+    const body = { kind: "manager", subjectId: managerId, month: "2026-11", lockedCents: 3375, apply: true };
+    assert.equal((await call(roles.anon, "POST", "/api/portal/admin/statement-locks", body)).status, 401);
+    assert.equal((await call(roles.owner, "POST", "/api/portal/admin/statement-locks", body)).status, 403);
+    assert.equal(Number((await db.prepare("SELECT COUNT(*) AS n FROM statement_month_locks").bind().first<{ n: number }>())?.n), 0);
+    // The admin still can.
+    assert.equal((await call(env, "POST", "/api/portal/admin/statement-locks", body)).status, 200);
   });
 });

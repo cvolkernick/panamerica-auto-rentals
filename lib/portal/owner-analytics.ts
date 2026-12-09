@@ -389,7 +389,8 @@ function carMonth(owner: OwnerContext, ctx: CarContext, month: string): CarMonth
     ctx,
     statement,
     util,
-    tripCount: statement.trips.filter((trip) => trip.countsAsIncome).length,
+    // A payment-based trip has a line in each month with money; it counts once (see PaymentLineInfo.countsAsTrip).
+    tripCount: statement.trips.filter((trip) => trip.countsAsIncome && (!trip.payment || trip.payment.countsAsTrip)).length,
     revenueCents: statement.incomeCents,
     loggedExpenseCents: statement.expenseCents,
     feeCents: statement.managementFeeCents,

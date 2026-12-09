@@ -264,12 +264,13 @@ async function statementJson(
     today: todayEastern(),
     floor: ledgerFloor,
   });
-  const tripRows = lines
+  const monthLines = lines
     .filter((trip) => tripStatementMonth(trip) === month && trip.startDate < counted.end)
     .filter((trip) => {
       const date = trip.statementDate ?? trip.endDate ?? trip.startDate;
       return date >= counted.start && date < counted.end;
-    })
+    });
+  const tripRows = monthLines
     .map((trip) => {
       const fee = feeForTrip(trip);
       const deliveryCents = trip.deliveryCents ?? 0;
@@ -310,7 +311,8 @@ async function statementJson(
     trips: tripRows,
     expenses: expenseRows,
     totals: {
-      tripCount: tripRows.length,
+      // A payment-based trip is counted once (in its end month), though it can have a line in several months.
+      tripCount: monthLines.filter((trip) => !(trip as { payment?: { countsAsTrip: boolean } }).payment || (trip as { payment: { countsAsTrip: boolean } }).payment.countsAsTrip).length,
       incomeCents: tripRows.reduce((sum, t) => sum + t.incomeCents, 0),
       expenseCents: expenseRows.reduce((sum, e) => sum + e.amountCents, 0),
       feeCents: tripRows.reduce((sum, t) => sum + t.feeCents, 0),

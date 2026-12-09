@@ -61,6 +61,16 @@ export type PaymentLineInfo = {
   depositCount: number;
   /** Trip has ended (end date on or before today). */
   ended: boolean;
+  /**
+   * Set on the line that books the fee true-up when the final trip-length tier differs from the tier(s) the
+   * earlier payments were charged at: those earlier tiers, in basis points. null otherwise.
+   */
+  previousRateBps: number[] | null;
+  /**
+   * A trip counts once in trip counts: in the month it ends, or in its last month with money when it has no
+   * line in its end month. False on every other line of the trip.
+   */
+  countsAsTrip: boolean;
 };
 
 export type PaymentTripLine = StatementTripInput & { payment: PaymentLineInfo };
@@ -155,10 +165,17 @@ function paymentLines(
 ): PaymentTripLine[] {
   const payments = orderPayments(stored);
   const tripPayoutCents = trip.incomeCents + passThroughCents(trip);
-  const shares = splitProportionally(
-    payments.map((p) => p.payoutCents),
-    passThroughCents(trip)
-  );
+  // Tax is split in proportion to each payment over max(trip payout, stored-payments total). With a partial
+  // import (stored payments add up to less than the trip) the missing payments keep their tax share, instead
+  // of the first stored payment taking all of it. Rounding goes on the last payment only when the stored
+  // payments cover the whole trip, so the shares add up to the tax exactly.
+  const amounts = payments.map((p) => p.payoutCents);
+  const storedTotal = amounts.reduce((sum, value) => sum + value, 0);
+  const taxBase = Math.max(tripPayoutCents, storedTotal);
+  const shares =
+    taxBase === storedTotal
+      ? splitProportionally(amounts, passThroughCents(trip))
+      : amounts.map((value) => proportional(value, passThroughCents(trip), taxBase));
   const currentDays = tripLengthDays(trip.startDate, trip.endDate);
   const rows = payments.map((payment, index) => {
     const incomeCents = payment.payoutCents - shares[index];
@@ -186,10 +203,11 @@ function paymentLines(
     trueUpMonth = maxString(maxString(monthOf(trip.endDate as string), lastDeposit), floorMonth);
   }
 
-  const months = new Map<string, { income: number; fee: number; count: number; before: number; lastDate: string }>();
+  const months = new Map<string, { income: number; fee: number; count: number; before: number; lastDate: string; rates: number[] }>();
   for (const row of deposited) {
     const month = row.month as string;
-    const entry = months.get(month) ?? { income: 0, fee: 0, count: 0, before: 0, lastDate: month + "-01" };
+    const entry = months.get(month) ?? { income: 0, fee: 0, count: 0, before: 0, lastDate: month + "-01", rates: [] };
+    entry.rates.push(row.bps);
     entry.income += row.incomeCents;
     entry.fee += row.feeCents;
     entry.count += 1;
@@ -199,7 +217,7 @@ function paymentLines(
     months.set(month, entry);
   }
   if (trueUpMonth !== null && trueUpCents !== 0) {
-    const entry = months.get(trueUpMonth) ?? { income: 0, fee: 0, count: 0, before: 0, lastDate: trueUpMonth + "-01" };
+    const entry = months.get(trueUpMonth) ?? { income: 0, fee: 0, count: 0, before: 0, lastDate: trueUpMonth + "-01", rates: [] };
     entry.fee += trueUpCents;
     if (trip.endDate && monthOf(trip.endDate) === trueUpMonth) entry.lastDate = maxString(entry.lastDate, trip.endDate);
     months.set(trueUpMonth, entry);
@@ -207,11 +225,20 @@ function paymentLines(
 
   const paymentsTotalCents = payments.reduce((sum, p) => sum + p.payoutCents, 0);
   const depositedCents = deposited.reduce((sum, row) => sum + row.payment.payoutCents, 0);
-  const tripIncomeTotalCents = rows.reduce((sum, row) => sum + row.incomeCents, 0);
+  // The owner's total for the trip: what the trip row says (payout minus tax), or more if the stored payments
+  // add up to more. "Still to come" is this minus what is deposited, so a partial import shows the missing money.
+  const tripIncomeTotalCents = Math.max(
+    trip.incomeCents,
+    rows.reduce((sum, row) => sum + row.incomeCents, 0)
+  );
   const pending = rows.filter((row) => row.month === null);
+  const earlierRates = [...new Set(deposited.map((row) => row.bps))].filter((bps) => bps !== finalBps);
+  const sortedMonths = [...months.keys()].sort();
+  const endMonth = trip.endDate ? monthOf(trip.endDate) : null;
+  const countMonth = endMonth !== null && months.has(endMonth) ? endMonth : sortedMonths[sortedMonths.length - 1];
   const lines: PaymentTripLine[] = [];
   let paidEarlier = 0;
-  for (const month of [...months.keys()].sort()) {
+  for (const month of sortedMonths) {
     const entry = months.get(month)!;
     const isTrueUp = month === trueUpMonth && trueUpCents !== 0;
     lines.push({
@@ -219,7 +246,8 @@ function paymentLines(
       statementDate: entry.lastDate,
       incomeCents: entry.income,
       feeCentsOverride: entry.fee,
-      feeRateBpsOverride: ended ? finalBps : rows[rows.length - 1].bps,
+      // The tier charged on this month's payments; the month with the true-up shows the final tier.
+      feeRateBpsOverride: isTrueUp ? finalBps : entry.rates.length > 0 ? entry.rates[entry.rates.length - 1] : finalBps,
       hasPending: pending.length > 0,
       pendingPayoutCents: pending.reduce((sum, row) => sum + row.payment.payoutCents, 0),
       payment: {
@@ -234,6 +262,8 @@ function paymentLines(
         paidBeforeCutoverCents: entry.before,
         depositCount: entry.count,
         ended,
+        previousRateBps: isTrueUp && earlierRates.length > 0 ? earlierRates : null,
+        countsAsTrip: month === countMonth,
       },
     });
     paidEarlier += entry.income;
