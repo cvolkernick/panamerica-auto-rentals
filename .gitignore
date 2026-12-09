@@ -49,3 +49,6 @@ next-env.d.ts
 # Local secret files (FE-48 drive-oauth-device output). Never commit.
 /.secrets/
 client_secret*.json
+
+# renter insurance guide PDF, decoded from assets-src/renter-insurance-guide.pdf.b64 (prebuild)
+/public/renter-insurance-guide.pdf

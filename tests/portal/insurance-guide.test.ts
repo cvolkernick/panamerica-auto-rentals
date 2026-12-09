@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -35,7 +36,18 @@ test("insurance guide page carries the guide text, both links and the PDF downlo
     assert.ok(page.includes(href), href);
   }
   assert.ok(!/safewheels/i.test(page));
-  assert.equal(readFileSync("public/renter-insurance-guide.pdf").subarray(0, 5).toString(), "%PDF-");
+});
+
+test("base64 source decodes to the original renter insurance guide PDF", () => {
+  const pdf = Buffer.from(
+    read("assets-src/renter-insurance-guide.pdf.b64").replace(/\s+/g, ""),
+    "base64",
+  );
+  assert.equal(pdf.subarray(0, 5).toString("latin1"), "%PDF-");
+  assert.equal(
+    createHash("sha256").update(pdf).digest("hex"),
+    "b375a6cde46a3b4d67c92bd3b41f8e4fc42970475bb02fd18044bf752c09c8d0",
+  );
 });
 
 test("footer has exactly one Renter insurance guide link, and the header has none", () => {

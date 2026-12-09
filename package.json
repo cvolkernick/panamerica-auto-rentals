@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev --port 43147",
-    "prebuild": "node scripts/build-pwa-icons.mjs",
+    "prebuild": "node scripts/build-pwa-icons.mjs && node scripts/decode-renter-insurance-guide.mjs",
     "build": "next build",
     "start": "next start --port 43147",
     "lint": "eslint",
