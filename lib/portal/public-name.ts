@@ -85,3 +85,26 @@ export function effectiveDisplayName(ownerName: unknown, savedName: unknown): Ef
   const set = saved && saved.ok ? saved.value : null;
   return { name: set ?? defaultName, set, defaultName };
 }
+
+export type PublicOwnerNameSource = "display" | "account";
+
+/**
+ * The one public owner name (Chris 2026-12-09 3:59 AM ET): the saved public display name when it is set and passes the
+ * public-name checks, else the name the account was created with (owners.name) when that passes the same checks. Never an
+ * email or phone number, and nothing derived from an email. Null when neither is usable: the owner is not shown.
+ * Used by the Partners page and the Marketplace "Listed by" text so they always match.
+ */
+export function publicOwnerName(
+  accountName: unknown,
+  savedDisplayName: unknown,
+): { name: string; source: PublicOwnerNameSource } | null {
+  if (typeof savedDisplayName === "string" && savedDisplayName.trim() !== "") {
+    const saved = validateDisplayName(savedDisplayName);
+    if (saved.ok) return { name: saved.value, source: "display" };
+  }
+  if (typeof accountName === "string" && accountName.trim() !== "") {
+    const account = validateDisplayName(accountName);
+    if (account.ok) return { name: account.value, source: "account" };
+  }
+  return null;
+}
