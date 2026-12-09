@@ -92,7 +92,7 @@ export default function FleetPage() {
             />
           );
           return (
-            <li key={vehicle.slug}>
+            <li key={vehicle.slug} id={vehicle.slug} className="scroll-mt-20">
               <article className="flex h-full flex-col overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10">
                 {photoHref ? (
                   <a

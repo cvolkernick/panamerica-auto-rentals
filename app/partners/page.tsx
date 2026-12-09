@@ -29,7 +29,7 @@ export default function PartnersPage() {
         Fleet partners
       </p>
       <h1 className="mt-3 text-4xl font-bold text-white sm:text-5xl">
-        People we work with
+        Who we work with
       </h1>
       <ul className="mt-10 grid gap-6">
         {fleetPartners.map((partner, index) => {
