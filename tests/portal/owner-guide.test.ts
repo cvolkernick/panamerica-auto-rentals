@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
@@ -78,4 +79,53 @@ test("owner guide sits after the intro paragraphs and before the No lock-in box;
   assert.ok(intro > 0 && guide > intro && lockIn > guide);
   assert.ok(page.includes("id={managementPlan.slug}"));
   assert.ok(read("lib/site.ts").includes('slug: "management"'));
+});
+
+test("base64 sources decode to the exact owner-guide PDF and demo screenshots (magic bytes + sha256)", () => {
+  const expected: { source: string; output: string; magic: string; sha256: string }[] = [
+    {
+      source: "assets-src/owner-guide/owner-guide.pdf.b64",
+      output: "public/owner-guide.pdf",
+      magic: "%PDF-",
+      sha256: "a38205d8507769f5781a770a99f0b37bd21d8dcb79970b8c9f133c968af369e4",
+    },
+    {
+      source: "assets-src/owner-guide/overview.png.b64",
+      output: "public/owner-guide/shot-overview.png",
+      magic: "\x89PNG\r\n\x1a\n",
+      sha256: "a4913db75c32c9703d53103405d152befcdd354ccc4629796f26f28c0ee773f9",
+    },
+    {
+      source: "assets-src/owner-guide/earnings.png.b64",
+      output: "public/owner-guide/shot-earnings.png",
+      magic: "\x89PNG\r\n\x1a\n",
+      sha256: "d422974dd6ca1a5fa662f78cfc2a68ab351ffb2174ded4f18d1c5061cfa54889",
+    },
+    {
+      source: "assets-src/owner-guide/expenses.png.b64",
+      output: "public/owner-guide/shot-expenses.png",
+      magic: "\x89PNG\r\n\x1a\n",
+      sha256: "9aa9ed103a592feb2e64c9b15d1db9e264f5855557ec9adf566bb5d51971cd01",
+    },
+    {
+      source: "assets-src/owner-guide/utilization.png.b64",
+      output: "public/owner-guide/shot-utilization.png",
+      magic: "\x89PNG\r\n\x1a\n",
+      sha256: "df5960ba635e6ed9ce026e16969d89c91c4620547094a20b2fcf4298a066baca",
+    },
+    {
+      source: "assets-src/owner-guide/vehicle.png.b64",
+      output: "public/owner-guide/shot-vehicle.png",
+      magic: "\x89PNG\r\n\x1a\n",
+      sha256: "8fd6d5d8277a672f4908aa997c97a1d018e758e33e8fd9d3e87413d1ec6d6f79",
+    },
+  ];
+  for (const { source, output, magic, sha256 } of expected) {
+    const decoded = Buffer.from(readFileSync(source, "utf8").replace(/\s+/g, ""), "base64");
+    assert.equal(decoded.subarray(0, magic.length).toString("latin1"), magic, source);
+    assert.equal(createHash("sha256").update(decoded).digest("hex"), sha256, source);
+    // The prebuild/pretest decode wrote the same bytes to the public path the page uses.
+    const onDisk = readFileSync(output);
+    assert.equal(createHash("sha256").update(onDisk).digest("hex"), sha256, output);
+  }
 });
