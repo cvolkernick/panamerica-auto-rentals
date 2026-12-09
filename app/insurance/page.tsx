@@ -20,7 +20,7 @@ export const metadata: Metadata = {
 const card = "rounded-xl bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8";
 const body = "text-base leading-relaxed text-white/80 sm:text-lg";
 const link =
-  "text-gold underline decoration-gold/40 underline-offset-4 break-all hover:text-white";
+  "text-gold underline decoration-gold/40 underline-offset-4 hover:text-white";
 const strong = "font-semibold text-white";
 
 function OptionNumber({ n }: { n: number }) {
@@ -78,7 +78,7 @@ export default function InsurancePage() {
                 rel="noopener noreferrer"
                 className={link}
               >
-                https://autopolicyguru.com/form/
+                https://<wbr />autopolicyguru.com/form/
               </a>
             </p>
           </div>
@@ -98,7 +98,7 @@ export default function InsurancePage() {
               rel="noopener noreferrer"
               className={link}
             >
-              https://bonzah.com
+              https://<wbr />bonzah.com
             </a>
           </p>
         </li>
