@@ -76,7 +76,7 @@ export function VehiclePicker({ data }: { data: OwnerOverviewJson }) {
             </div>
             <div>
               <dt className="text-white/45">Owner share</dt>
-              <dd className={`mt-0.5 font-semibold ${v.ownerNetCents < 0 ? "text-red" : "text-white"}`}>{rate(v.ownerNetCents)}</dd>
+              <dd className={`mt-0.5 font-semibold ${v.ownerNetCents < 0 ? "text-red" : v.ownerNetCents > 0 ? "text-green" : "text-white"}`}>{rate(v.ownerNetCents)}</dd>
             </div>
           </dl>
         </a>
