@@ -18,6 +18,8 @@ import type { OwnerOverviewJson, OwnerVehicleDetailJson } from "@/lib/portal/own
 import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
+import { MyCosts } from "@/components/portal/my-costs";
+
 import { MakeMeSell } from "./make-me-sell";
 
 /**
@@ -172,6 +174,8 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
           </dl>
         </Panel>
       </div>
+
+      <MyCosts carId={data.car.carId} month={data.month} ownerShareCents={s.ownerNetCents} />
 
       <MakeMeSell car={data.car} />
 

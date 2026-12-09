@@ -44,6 +44,7 @@ import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-p
 import { getOwnerVisibleCar } from "./owner-visible-cars";
 import { routeOwnerListing } from "./sale-listing";
 import { routeOwnerPublicName } from "./owner-public-name";
+import { routeOwnerCosts } from "./owner-costs-store";
 import { routeCarArchiveAdmin } from "./car-archive";
 import { routeCarTransfers } from "./car-transfers";
 import { routeOwnerRepayments } from "./owner-repayments";
@@ -242,6 +243,11 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   // The owner's own public display name (migration 0026): shown on Marketplace cards. Self-service, no admin step.
   const publicName = await routeOwnerPublicName(request, db, path, method, auth.owner.id);
   if (publicName) return publicName;
+
+  // FE-81 My costs (migration 0029): the session owner's own private car costs. Owner-scoped by owner_id and the
+  // owner's own car windows; no admin or manager route reads them.
+  const ownerCosts = await routeOwnerCosts(request, db, ownerDb, path, method, auth.owner.id);
+  if (ownerCosts) return ownerCosts;
 
   const ownerListing = await routeOwnerListing(request, db, path, method, auth.owner.id);
   if (ownerListing) return ownerListing;

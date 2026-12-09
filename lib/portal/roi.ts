@@ -61,7 +61,7 @@ export function formatRoiPercent(lifetimeNetCents: number, purchasePriceCents: n
   return negative ? `-${body}` : body;
 }
 
-function formatLongDate(iso: string): string {
+export function formatLongDate(iso: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const [year, month, day] = iso.split("-").map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
