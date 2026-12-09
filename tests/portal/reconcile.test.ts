@@ -182,3 +182,71 @@ describe("FE-76 owner statement Rate column", () => {
     assert.deepEqual(dec.map((t) => [t.feeRateBps, t.payment?.previousRateBps]), [[1500, [2000]]]);
   });
 });
+
+describe("FE-76 statement status is per month line", () => {
+  // Synthetic trip: 945.00 owner income, no tax. Payments 540.00 in November and 405.00 in December.
+  const tripRow = {
+    id: 1, platform: "wheelbase", externalTripId: "94000001", startDate: "2026-11-25", endDate: "2026-12-08", status: "Returned",
+    countsAsIncome: true, incomeCents: 94500, passThroughCents: 0, hasPending: false, pendingPayoutCents: 0,
+  };
+  const pay = (id: number, date: string, cents: number) => ({ id, depositDate: date, txnDate: date, payoutCents: cents, tripDays: 13 });
+  const linesOf = (payments: ReturnType<typeof pay>[], today: string, trip = tripRow) =>
+    expandPaymentTrips([trip], new Map([["94000001", payments]]), { today }) as PaymentTripLine[];
+  const byMonth = (lines: PaymentTripLine[]) =>
+    new Map(lines.map((l) => [(l.statementDate ?? "").slice(0, 7), l.payment]));
+
+  test("paid across November and December: November is Open with Still to come, December is Settled", () => {
+    const m = byMonth(linesOf([pay(1, "2026-11-28", 54000), pay(2, "2026-12-05", 40500)], "2026-12-09"));
+    const nov = m.get("2026-11")!;
+    const dec = m.get("2026-12")!;
+    assert.equal(nov.stillToComeCents, 40500);
+    assert.equal(nov.reconcile.status, "open");
+    assert.equal(nov.reconcile.reason, "$405.00 still to come.");
+    assert.equal(dec.stillToComeCents, 0);
+    assert.equal(dec.reconcile.status, "settled");
+  });
+
+  test("status and Still to come never contradict: Settled only with zero Still to come", () => {
+    const cases: PaymentTripLine[][] = [
+      linesOf([pay(1, "2026-11-28", 54000), pay(2, "2026-12-05", 40500)], "2026-12-09"),
+      linesOf([pay(1, "2026-11-28", 54000)], "2026-12-09"),
+      linesOf([pay(1, "2026-11-28", 54000)], "2026-12-30"),
+      linesOf([pay(1, "2026-11-28", 54000), pay(2, "2026-12-05", 50000)], "2026-12-30"),
+    ];
+    for (const lines of cases) {
+      for (const l of lines) {
+        const p = l.payment;
+        if (p.reconcile.status === "settled") assert.equal(p.stillToComeCents, 0);
+        if (p.stillToComeCents > 0) assert.notEqual(p.reconcile.status, "settled");
+      }
+    }
+  });
+
+  test("Flagged only shows when it is true as of that month", () => {
+    // Trip ended 2026-11-10; nothing more deposited. By 2026-11-30 the short balance is 20 days old (flagged),
+    // and an earlier November line is judged as of the end of November.
+    const ended = { ...tripRow, startDate: "2026-11-05", endDate: "2026-11-10" };
+    const m = byMonth(linesOf([pay(1, "2026-11-06", 54000), pay(2, "2026-12-03", 40500)], "2026-12-09", ended));
+    assert.equal(m.get("2026-11")!.reconcile.status, "flagged");
+    assert.equal(m.get("2026-12")!.reconcile.status, "settled");
+
+    // Trip ended 2026-11-28: as of 2026-11-30 it is only 2 days short, so the November line is Open even
+    // though by 2026-12-20 the trip-level rule would flag it. The December line (the latest) is Flagged.
+    const late = { ...tripRow, endDate: "2026-11-28" };
+    const lines = linesOf([pay(1, "2026-11-20", 30000), pay(2, "2026-11-26", 24000)], "2026-12-20", late);
+    // Both payments are in November, so there is one line, and it is the latest line: judged as of today.
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0].payment.reconcile.status, "flagged");
+  });
+
+  test("an earlier month line is not flagged for a short balance that only went stale after that month", () => {
+    const late = { ...tripRow, endDate: "2026-11-28" };
+    // November deposits 540.00, a December true-up line exists only for fees; add a December deposit that is
+    // partial so December is a line too and November is an earlier line.
+    const m = byMonth(linesOf([pay(1, "2026-11-26", 54000), pay(2, "2026-12-02", 10000)], "2026-12-20", late));
+    assert.equal(m.get("2026-11")!.stillToComeCents, 40500);
+    assert.equal(m.get("2026-11")!.reconcile.status, "open");
+    assert.equal(m.get("2026-12")!.stillToComeCents, 30500);
+    assert.equal(m.get("2026-12")!.reconcile.status, "flagged");
+  });
+});
