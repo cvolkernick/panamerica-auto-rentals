@@ -396,6 +396,8 @@ export type AccrualTrip = {
   deliveryShareCents: number;
   /** FE-76: the date this line counts on (a Wheelbase payment month). Missing = end date. */
   statementDate?: string;
+  /** FE-76: false on the extra monthly lines of a payment-based trip, so the trip is counted once. */
+  countsAsTrip?: boolean;
 };
 
 export type AccrualMonth = {
@@ -461,6 +463,7 @@ export function buildManagerAccrual(input: {
         shareCents: signedShareCents(fee.feeCents, shareBps) + deliveryShareCents,
         deliveryShareCents,
         ...(trip.statementDate ? { statementDate: trip.statementDate } : {}),
+        ...(trip.payment && !trip.payment.countsAsTrip ? { countsAsTrip: false } : {}),
       });
     }
   }
@@ -474,18 +477,18 @@ export function buildManagerAccrual(input: {
   for (const trip of trips) {
     const month = tripStatementMonth(trip);
     const m = months.get(month) ?? { month, tripCount: 0, feeCents: 0, shareCents: 0 };
-    m.tripCount += 1;
+    if (trip.countsAsTrip !== false) m.tripCount += 1;
     m.feeCents += trip.feeCents;
     m.shareCents += trip.shareCents;
     months.set(month, m);
     const c = cars.get(trip.carId) ?? { carId: trip.carId, tripCount: 0, feeCents: 0, shareCents: 0 };
-    c.tripCount += 1;
+    if (trip.countsAsTrip !== false) c.tripCount += 1;
     c.feeCents += trip.feeCents;
     c.shareCents += trip.shareCents;
     cars.set(trip.carId, c);
   }
   return {
-    tripCount: trips.length,
+    tripCount: trips.filter((trip) => trip.countsAsTrip !== false).length,
     feeCents: trips.reduce((sum, trip) => sum + trip.feeCents, 0),
     accruedCents: trips.reduce((sum, trip) => sum + trip.shareCents, 0),
     months: [...months.values()].sort((a, b) => (a.month < b.month ? -1 : 1)),

@@ -365,7 +365,7 @@ export function earningsForMonth(trips: readonly AccrualTrip[], month: string): 
       feeCents: 0,
       shareCents: 0,
     };
-    car.tripCount += 1;
+    if (trip.countsAsTrip !== false) car.tripCount += 1;
     car.incomeCents += trip.incomeCents;
     car.feeCents += trip.feeCents;
     car.shareCents += trip.shareCents;

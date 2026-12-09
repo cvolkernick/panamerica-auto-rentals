@@ -372,7 +372,10 @@ describe("re-apply parked review rows", () => {
       },
       batch: db.batch?.bind(db),
     };
-    const { outcomes } = await reapplyParkedWheelbase(racing, { apply: true });
+    // Pin the stamp. The guard on the review rows compares trips.updated_at with the stamp at millisecond
+    // resolution; with the real clock, a fast machine can seed the trip and stamp in the same millisecond, the
+    // guard then passes although the trip write did not happen, and the rows get stamped (flaky in CI).
+    const { outcomes } = await reapplyParkedWheelbase(racing, { apply: true, now: new Date("2031-01-01T00:00:00.000Z") });
     const carA = outcomes.find((o) => o.externalTripId === "92000001");
     assert.deepEqual([carA?.status, carA?.reason], ["skipped", "changed_since_read"]);
     assert.equal(Number((await tripState(db, "92000001"))?.payout), 9999);
