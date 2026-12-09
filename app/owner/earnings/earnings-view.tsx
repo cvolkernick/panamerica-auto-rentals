@@ -18,6 +18,7 @@ import {
 } from "@/components/portal/owner-ui";
 import { formatMonthLabel } from "@/lib/portal/ledger";
 import type { OwnerEarningsJson } from "@/lib/portal/owner-analytics-json";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
 /**
@@ -62,7 +63,7 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
         </Tile>
         <Tile label="Expenses" accent="royal" value={money(s.loggedExpenseCents)} note="Applied to this statement" />
         <Tile label="Fleet management" accent="royal" value={money(s.feeCents)} note="Statement line" />
-        <Tile label="Owner share" accent="green" value={money(net)}>
+        <Tile label="Owner share" accent="green" value={money(net)} valueClassName={moneyToneClass(net)}>
           <DeltaLine text={moneyDeltaText(p?.ownerNetDelta ?? null)} direction={p?.ownerNetDelta?.cents ?? 0} tone="up-good" previousMonth={prevMonth} />
         </Tile>
         <Tile
@@ -82,7 +83,7 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
             <StatementLine label="Less fleet management" value={`(${money(s.feeCents)})`} />
             <div className="flex items-baseline justify-between gap-3 py-3">
               <dt className="text-sm text-white/80">{net < 0 ? "Owner share (shortfall)" : "Owner share"}</dt>
-              <dd className={`font-heading text-3xl font-bold tabular-nums ${net < 0 ? "text-red" : "text-green"}`}>{money(net)}</dd>
+              <dd className={`font-heading text-3xl font-bold tabular-nums ${moneyToneClass(net)}`}>{money(net)}</dd>
             </div>
           </dl>
           <div className="mt-2 grid gap-3 sm:grid-cols-3">
@@ -149,7 +150,7 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
                   <td className="px-3 py-2.5 text-right">{money(v.revenueCents)}</td>
                   <td className="px-3 py-2.5 text-right text-white/70">{money(v.loggedExpenseCents)}</td>
                   <td className="px-3 py-2.5 text-right text-white/70">{money(v.feeCents)}</td>
-                  <td className={`py-2.5 pl-3 text-right font-semibold ${v.ownerNetCents < 0 ? "text-red" : "text-white"}`}>{money(v.ownerNetCents)}</td>
+                  <td className={`py-2.5 pl-3 text-right font-semibold ${moneyToneClass(v.ownerNetCents)}`}>{money(v.ownerNetCents)}</td>
                 </tr>
               ))}
             </tbody>
@@ -162,7 +163,7 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
                 <td className="px-3 py-3 text-right">{money(data.totals.revenueCents)}</td>
                 <td className="px-3 py-3 text-right">{money(data.totals.loggedExpenseCents)}</td>
                 <td className="px-3 py-3 text-right">{money(data.totals.feeCents)}</td>
-                <td className="py-3 pl-3 text-right">{money(data.totals.ownerNetCents)}</td>
+                <td className={`py-3 pl-3 text-right ${moneyToneClass(data.totals.ownerNetCents)}`}>{money(data.totals.ownerNetCents)}</td>
               </tr>
             </tfoot>
           </table>

@@ -1,5 +1,6 @@
 import { EXPENSE_CATEGORY_LABELS, isExpenseCategory } from "@/lib/portal/expenses";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { platformGroup } from "@/lib/portal/owner-analytics";
 import type { CarStatementJson } from "@/lib/portal/types";
 
@@ -143,7 +144,13 @@ export function StatementSheet({
             value={signed(-s.managementFeeCents)}
             rule={rule}
           />
-          <Line label="Car net, carried to next month" value={signed(s.closingBalanceCents)} rule={rule} strong />
+          <Line
+            label="Car net, carried to next month"
+            value={signed(s.closingBalanceCents)}
+            rule={rule}
+            strong
+            toneClass={paper ? undefined : moneyToneClass(s.closingBalanceCents)}
+          />
         </dl>
       </section>
 
@@ -245,17 +252,19 @@ function Line({
   rule,
   strong,
   indent,
+  toneClass,
 }: {
   label: string;
   value: string;
   rule: string;
   strong?: boolean;
   indent?: boolean;
+  toneClass?: string;
 }) {
   return (
     <div className={`flex justify-between gap-4 border-t py-1.5 ${rule} ${strong ? "font-bold" : ""} ${indent ? "pl-4 text-xs" : ""}`}>
       <dt className="min-w-0 wrap-anywhere">{label}</dt>
-      <dd className="shrink-0 tabular-nums">{value}</dd>
+      <dd className={`shrink-0 tabular-nums ${toneClass ?? ""}`}>{value}</dd>
     </div>
   );
 }

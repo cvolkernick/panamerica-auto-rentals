@@ -15,6 +15,7 @@ import {
 } from "@/components/portal/owner-ui";
 import { formatMonthLabel } from "@/lib/portal/ledger";
 import type { OwnerOverviewJson, OwnerVehicleDetailJson } from "@/lib/portal/owner-analytics-json";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
 import { MakeMeSell } from "./make-me-sell";
@@ -76,7 +77,7 @@ export function VehiclePicker({ data }: { data: OwnerOverviewJson }) {
             </div>
             <div>
               <dt className="text-white/45">Owner share</dt>
-              <dd className={`mt-0.5 font-semibold ${v.ownerNetCents < 0 ? "text-red" : "text-white"}`}>{rate(v.ownerNetCents)}</dd>
+              <dd className={`mt-0.5 font-semibold ${moneyToneClass(v.ownerNetCents)}`}>{rate(v.ownerNetCents)}</dd>
             </div>
           </dl>
         </a>
@@ -126,7 +127,7 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
         <Tile label="Revenue" accent="gold" value={money(k.revenueCents)} note={`${k.trips} trip${k.trips === 1 ? "" : "s"}${revenueDelta ? ` · ${revenueDelta} vs ${shortMonth(previousOf(data.month))}` : ""}`} />
         <Tile label="Expenses" accent="royal" value={money(k.loggedExpenseCents)} note="Logged on this car" />
         <Tile label="Fleet management" accent="royal" value={money(k.feeCents)} note="Statement line" />
-        <Tile label="Owner share" accent="green" value={money(k.ownerNetCents)} note={rankNote} />
+        <Tile label="Owner share" accent="green" value={money(k.ownerNetCents)} valueClassName={moneyToneClass(k.ownerNetCents)} note={rankNote} />
         <Tile label="Utilization" accent="gold" value={k.utilization.percentLabel} note={`${k.utilization.bookedDays} of ${k.utilization.availableDays} days`} />
         <Tile label="Avg. daily rate" accent="gold" value={rate(k.adrCents)} note="On booked days" />
         <Tile
@@ -166,7 +167,7 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
             <StatementLine label="Fleet management" value={`(${money(s.feeCents)})`} />
             <div className="flex items-baseline justify-between gap-3 pt-4">
               <dt className="text-sm text-white/80">{s.ownerNetCents < 0 ? "Owner share (shortfall)" : "Owner share"}</dt>
-              <dd className={`font-heading text-3xl font-bold tabular-nums ${s.ownerNetCents < 0 ? "text-red" : "text-green"}`}>{money(s.ownerNetCents)}</dd>
+              <dd className={`font-heading text-3xl font-bold tabular-nums ${moneyToneClass(s.ownerNetCents)}`}>{money(s.ownerNetCents)}</dd>
             </div>
           </dl>
         </Panel>
