@@ -95,19 +95,22 @@ export function Tile({
   value,
   note,
   accent,
+  valueClassName = "text-white",
   children,
 }: {
   label: string;
   value: string;
   note?: string;
   accent?: Accent;
+  /** Color of the value text; defaults to white. */
+  valueClassName?: string;
   children?: ReactNode;
 }) {
   return (
     <div data-kpi={label} className="relative min-w-0 overflow-hidden rounded-lg bg-navy-mid p-4 ring-1 ring-white/10">
       {accent ? <span aria-hidden className={`absolute inset-x-0 top-0 h-0.5 ${ACCENTS[accent]}`} /> : null}
       <p className="font-heading text-[0.7rem] tracking-[0.2em] text-white/55 uppercase">{label}</p>
-      <p className="mt-2 truncate text-2xl font-bold text-white tabular-nums">{value}</p>
+      <p className={`mt-2 truncate text-2xl font-bold tabular-nums ${valueClassName}`}>{value}</p>
       {note ? <p className="mt-1 text-xs text-white/50">{note}</p> : null}
       {children}
     </div>

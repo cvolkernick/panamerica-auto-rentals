@@ -11,6 +11,7 @@ import {
   Tile,
 } from "@/components/portal/owner-ui";
 import type { OwnerOverviewJson } from "@/lib/portal/owner-analytics-json";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
 import { CHART, chartGeometry } from "@/lib/portal/owner-overview-chart";
@@ -103,11 +104,11 @@ function Chart({ data }: { data: OwnerOverviewJson }) {
   );
 }
 
-function SnapshotRow({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+function SnapshotRow({ label, value, strong, toneClass }: { label: string; value: string; strong?: boolean; toneClass?: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3 border-b border-white/5 py-2 last:border-0">
       <dt className="text-sm text-white/60">{label}</dt>
-      <dd className={`text-sm tabular-nums ${strong ? "font-bold text-white" : "text-white/85"}`}>{value}</dd>
+      <dd className={`text-sm tabular-nums ${strong ? "font-bold" : ""} ${toneClass ?? (strong ? "text-white" : "text-white/85")}`}>{value}</dd>
     </div>
   );
 }
@@ -123,7 +124,7 @@ function Snapshot({ data }: { data: OwnerOverviewJson }) {
         <SnapshotRow label="Gross revenue" value={formatUsdFromCents(s.grossCents)} />
         <SnapshotRow label="Expenses" value={formatUsdFromCents(s.loggedExpenseCents)} />
         <SnapshotRow label="Fleet management" value={formatUsdFromCents(s.feeCents)} />
-        <SnapshotRow label={s.ownerNetCents < 0 ? "Owner share (shortfall)" : "Owner share"} value={formatUsdFromCents(s.ownerNetCents)} strong />
+        <SnapshotRow label={s.ownerNetCents < 0 ? "Owner share (shortfall)" : "Owner share"} value={formatUsdFromCents(s.ownerNetCents)} strong toneClass={moneyToneClass(s.ownerNetCents)} />
         <SnapshotRow label="Paid this month" value={formatUsdFromCents(s.payout.paidCents)} />
         <SnapshotRow label="Payout date" value={longDay(s.payout.lastPaidDate)} />
         <div className="flex items-baseline justify-between gap-3 border-b border-white/5 py-2">
@@ -174,7 +175,7 @@ function Vehicles({ data }: { data: OwnerOverviewJson }) {
                 <td className="px-3 py-2.5 text-right">{v.utilizationPercentLabel}</td>
                 <td className="px-3 py-2.5 text-right">{adrText(v.adrCents)}</td>
                 <td className="px-3 py-2.5 text-right">{formatUsdFromCents(v.revenueCents)}</td>
-                <td className={`py-2.5 pl-3 text-right font-semibold ${v.ownerNetCents < 0 ? "text-red" : "text-white"}`}>
+                <td className={`py-2.5 pl-3 text-right font-semibold ${moneyToneClass(v.ownerNetCents)}`}>
                   {formatUsdFromCents(v.ownerNetCents)}
                 </td>
               </tr>
@@ -212,7 +213,7 @@ export function OwnerOverviewView({ data }: { data: OwnerOverviewJson }) {
         <Tile label="Fleet management" accent="royal" value={formatUsdFromCents(k.feeCents)}>
           <DeltaLine text={moneyDeltaText(p?.feeDelta ?? null)} direction={p?.feeDelta?.cents ?? 0} tone="up-bad" previousMonth={prevMonth} />
         </Tile>
-        <Tile label="Net to owner" accent="green" value={formatUsdFromCents(k.ownerNetCents)}>
+        <Tile label="Net to owner" accent="green" value={formatUsdFromCents(k.ownerNetCents)} valueClassName={moneyToneClass(k.ownerNetCents)}>
           <DeltaLine text={moneyDeltaText(p?.ownerNetDelta ?? null)} direction={p?.ownerNetDelta?.cents ?? 0} tone="up-good" previousMonth={prevMonth} />
         </Tile>
         <Tile label="Utilization" accent="gold" value={k.utilization.percentLabel} note={`${k.utilization.bookedDays} of ${k.utilization.availableDays} days`}>

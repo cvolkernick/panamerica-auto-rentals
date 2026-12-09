@@ -10,6 +10,7 @@ import { W9Section } from "@/components/portal/w9-section";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 import { bpsToPercentLabel, type ManagerAccrual, type RateJson } from "@/lib/portal/managers";
 import type { SessionJson } from "@/lib/portal/types";
 
@@ -120,7 +121,7 @@ function CarStatement({ car }: { car: ManagedCar }) {
             ].map(([term, value]) => (
               <div key={term}>
                 <dt className="font-heading text-xs tracking-[0.14em] text-white/55 uppercase">{term}</dt>
-                <dd className="mt-1 text-lg font-bold text-white">{value}</dd>
+                <dd className={`mt-1 text-lg font-bold ${term === "Your share" ? moneyToneClass(statement.totals.shareCents) : "text-white"}`}>{value}</dd>
               </div>
             ))}
           </dl>
@@ -145,7 +146,7 @@ function CarStatement({ car }: { car: ManagedCar }) {
                       <td className={td}>{usd(t.incomeCents)}</td>
                       <td className={td}>{usd(t.feeCents)}</td>
                       <td className={td}>{bpsToPercentLabel(t.shareBps)}</td>
-                      <td className={td}>{usd(t.shareCents)}</td>
+                      <td className={`py-2 pr-4 align-top ${moneyToneClass(t.shareCents, "text-white/90")}`}>{usd(t.shareCents)}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -260,7 +261,7 @@ export function ManagerPortal() {
         <h2 id="earnings-title" className="font-heading text-sm tracking-[0.16em] text-gold uppercase">
           Your earnings
         </h2>
-        <p className="mt-3 text-3xl font-bold text-white">{usd(self.accrual.accruedCents)}</p>
+        <p className={`mt-3 text-3xl font-bold ${moneyToneClass(self.accrual.accruedCents)}`}>{usd(self.accrual.accruedCents)}</p>
         <p className="mt-1 text-sm text-white/60">
           Accrued on {self.accrual.tripCount} trips. Payouts to managers come in a later phase.
         </p>
@@ -280,7 +281,7 @@ export function ManagerPortal() {
                   <td className={td}>{formatMonthLabel(m.month)}</td>
                   <td className={td}>{m.tripCount}</td>
                   <td className={td}>{usd(m.feeCents)}</td>
-                  <td className={td}>{usd(m.shareCents)}</td>
+                  <td className={`py-2 pr-4 align-top ${moneyToneClass(m.shareCents, "text-white/90")}`}>{usd(m.shareCents)}</td>
                 </tr>
               ))}
             </tbody>
