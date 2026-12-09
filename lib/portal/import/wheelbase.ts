@@ -30,6 +30,7 @@ export const WHEELBASE_TRANSACTION_HEADERS = [
 export const WHEELBASE_KNOWN_TYPES = [
   "Full Reservation Charge",
   "Manual Charge",
+  "Remainder Charge",
   "Wheelbase Fee Payment",
 ] as const;
 
@@ -40,11 +41,25 @@ export const WHEELBASE_KNOWN_TYPES = [
  * the card fee comes back with the refund. Only the Reversal moves money, so a
  * matched pair is counted once, from the Reversal. Anything that does not pair
  * cleanly stays in review instead of being guessed.
+ *
+ * "Withdrawal" is the same payout clawback under another label and behaves
+ * exactly like "Reversal". A lone Refund that moves no money at all (Credit,
+ * Debit, CC Fee and Wheelbase Fee all zero, for example a renter services fee
+ * refund) is renter-side only: it is counted as $0 and not parked.
  */
-export const WHEELBASE_REFUND_TYPES = ["Refund", "Reversal"] as const;
+export const WHEELBASE_REFUND_TYPES = ["Refund", "Reversal", "Withdrawal"] as const;
+
+/** Row types that carry the payout clawback of a refund (Reversal and its alias Withdrawal). */
+export function isClawbackType(typeRaw: string): boolean {
+  return typeRaw === "Reversal" || typeRaw === "Withdrawal";
+}
 
 const KNOWN_TYPES = new Set<string>(WHEELBASE_KNOWN_TYPES);
 const REFUND_TYPES = new Set<string>(WHEELBASE_REFUND_TYPES);
+
+export function isKnownWheelbaseType(typeRaw: string): boolean {
+  return KNOWN_TYPES.has(typeRaw);
+}
 
 /** Wheelbase labels a shortened-trip refund to the renter as "Owner Refund". */
 export function isOwnerRefundType(typeRaw: string): boolean {
@@ -184,7 +199,11 @@ export function ownerRefundMovement(
 
 export type RefundTxn = {
   rowNumber: number;
+  /** Withdrawal rows are normalized to "Reversal"; typeRaw keeps the label the file used. */
   type: "Refund" | "Reversal";
+  typeRaw?: string;
+  /** Caller's own handle for the row (for example a stored review item id). */
+  key?: number;
   amountAbs: number;
   credit: number;
   debit: number;
@@ -217,8 +236,14 @@ function refundPairIsConsistent(refund: RefundTxn, reversal: RefundTxn): boolean
 export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
   applied: Omit<KnownTxn, "bookingId">[];
   review: { row: RefundTxn; reason: RefundReviewReason }[];
+  /** Rows consumed by each applied movement: the Reversal/Withdrawal that carried it and its Refund. */
+  appliedRows: { refund: RefundTxn; reversal: RefundTxn }[];
+  /** Lone Refunds that move no money (renter-side only). Counted as $0 and not parked. */
+  renterOnly: RefundTxn[];
 } {
   const applied: Omit<KnownTxn, "bookingId">[] = [];
+  const appliedRows: { refund: RefundTxn; reversal: RefundTxn }[] = [];
+  const renterOnly: RefundTxn[] = [];
   const review: { row: RefundTxn; reason: RefundReviewReason }[] = [];
   const reversals = rows.filter((row) => row.type === "Reversal");
   const used = new Set<RefundTxn>();
@@ -226,7 +251,8 @@ export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
     if (refund.type !== "Refund") continue;
     const reversal = reversals.find((row) => !used.has(row) && row.amountAbs === refund.amountAbs);
     if (!reversal) {
-      review.push({ row: refund, reason: "refund_without_reversal" });
+      if (refundIsRenterSideOnly(refund)) renterOnly.push(refund);
+      else review.push({ row: refund, reason: "refund_without_reversal" });
       continue;
     }
     used.add(reversal);
@@ -235,6 +261,7 @@ export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
       review.push({ row: reversal, reason: "refund_reversal_mismatch" });
       continue;
     }
+    appliedRows.push({ refund, reversal });
     applied.push({
       credit: reversal.credit,
       debit: reversal.debit,
@@ -247,13 +274,23 @@ export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
     if (!used.has(reversal)) review.push({ row: reversal, reason: "reversal_without_refund" });
   }
   review.sort((a, b) => a.row.rowNumber - b.row.rowNumber);
-  return { applied, review };
+  return { applied, review, appliedRows, renterOnly };
 }
 
-function wheelbaseCountsAsIncome(status: string, payoutCents: number): boolean {
+/** A Refund with no partner row and no money movement of any kind only affects the renter. */
+function refundIsRenterSideOnly(refund: RefundTxn): boolean {
+  return refund.credit === 0 && refund.debit === 0 && refund.ccFee === 0 && refund.wheelbaseFee === 0;
+}
+
+/**
+ * A cancelled trip counts as income only when it kept money (payout above zero), such as a kept
+ * cancellation fee. A cancelled trip whose payout is zero or negative (for example a payout that was
+ * clawed back) is not income.
+ */
+export function wheelbaseCountsAsIncome(status: string, payoutCents: number): boolean {
   const normalized = status.trim().toLowerCase();
   if (normalized === "returned" || normalized === "completed" || normalized === "complete") return true;
-  if (normalized.includes("cancel")) return payoutCents !== 0;
+  if (normalized.includes("cancel")) return payoutCents > 0;
   return payoutCents !== 0;
 }
 
@@ -354,6 +391,7 @@ function parseWheelbase(
       refunds.push({
         rowNumber,
         type: typeRaw === "Refund" ? "Refund" : "Reversal",
+        typeRaw,
         amountAbs: Math.abs(amount),
         credit,
         debit,
@@ -389,7 +427,7 @@ function parseWheelbase(
         rowNumber: row.rowNumber,
         kind: "unparsed",
         externalTripId: bookingId,
-        typeRaw: row.type,
+        typeRaw: row.typeRaw ?? row.type,
         detail: { ...row.detail, reason },
       });
     }

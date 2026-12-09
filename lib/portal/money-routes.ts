@@ -40,6 +40,7 @@ import {
   type StoredReceipt,
 } from "./receipts";
 import { createImportPreview } from "./import/service";
+import { reapplyParkedWheelbase } from "./import-reapply";
 import type { CsvFile, ImportUpload } from "./import/types";
 import {
   carStatement,
@@ -515,6 +516,31 @@ export async function routeAdminMoney(
       return json(created.payload, 201);
     }
     return methodNotAllowed("GET, POST");
+  }
+
+  // Re-apply parked review rows whose type is now mapped. Dry run unless the body is {"apply": true}.
+  if (path === "/api/portal/admin/imports/reapply-parked") {
+    if (method !== "POST") return methodNotAllowed("POST");
+    let apply = false;
+    const raw = (await request.text()).trim();
+    if (raw) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return validationError({ body: "Send JSON like {\"apply\": true}, or no body for a dry run." });
+      }
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return validationError({ body: "Send JSON like {\"apply\": true}, or no body for a dry run." });
+      }
+      apply = (parsed as { apply?: unknown }).apply === true;
+    }
+    try {
+      const result = await reapplyParkedWheelbase(db, { apply });
+      return json({ dryRun: !apply, ...result });
+    } catch {
+      return json({ error: "server_error" }, 500);
+    }
   }
 
   const rowAction = path.match(

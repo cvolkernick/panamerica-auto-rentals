@@ -131,7 +131,8 @@ export function plateFromVehicle(vehicle: string): string | null {
 
 export function turoCountsAsIncome(status: string, payoutCents: number): boolean {
   if (status === "Completed") return true;
-  if (status === "Guest cancellation" || status === "Host cancellation") return payoutCents !== 0;
+  // A cancelled trip is income only when it kept money (a positive payout). Zero or negative is not.
+  if (status === "Guest cancellation" || status === "Host cancellation") return payoutCents > 0;
   return false;
 }
 

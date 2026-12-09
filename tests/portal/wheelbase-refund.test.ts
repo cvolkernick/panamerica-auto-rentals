@@ -28,7 +28,7 @@ function parse(reservationRows: string[], transactionRows: string[]) {
 
 describe("wheelbase refunds", () => {
   test("Refund and Reversal are mapped types", () => {
-    assert.deepEqual([...WHEELBASE_REFUND_TYPES], ["Refund", "Reversal"]);
+    assert.deepEqual([...WHEELBASE_REFUND_TYPES], ["Refund", "Reversal", "Withdrawal"]);
   });
 
   test("a matched Refund + Reversal pair is counted once, from the Reversal", () => {

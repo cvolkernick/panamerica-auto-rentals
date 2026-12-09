@@ -157,7 +157,8 @@ describe("turo mapper", () => {
       [{ "Trip status": "In-progress", "Total earnings": "$10.00" }, false],
       [{ "Trip status": "Guest cancellation", "Total earnings": "$15.00" }, true],
       [{ "Trip status": "Guest cancellation", "Total earnings": "$0.00" }, false],
-      [{ "Trip status": "Host cancellation", "Total earnings": "- $6.06" }, true],
+      // Cancelled trips are income only when they kept money (payout above zero).
+      [{ "Trip status": "Host cancellation", "Total earnings": "- $6.06" }, false],
       [{ "Trip status": "Host cancellation", "Total earnings": "$0.00" }, false],
     ];
     for (const [overrides, counts] of cases) {
