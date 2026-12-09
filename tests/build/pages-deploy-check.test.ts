@@ -68,3 +68,17 @@ test("npm run deploy runs the guard first (predeploy hook)", () => {
     "wrangler pages deploy out --project-name panamerica-site --branch main",
   );
 });
+
+test("wrangler is a devDependency pinned to an exact version", () => {
+  const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")) as {
+    devDependencies?: Record<string, string>;
+  };
+  const spec = pkg.devDependencies?.wrangler;
+  assert.ok(spec, "package.json devDependencies must include wrangler so npm ci installs it");
+  assert.match(spec, /^\d+\.\d+\.\d+$/, "wrangler must be pinned exactly, got '" + spec + "'");
+  const lock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8")) as {
+    packages: Record<string, { version?: string; devDependencies?: Record<string, string> }>;
+  };
+  assert.equal(lock.packages[""].devDependencies?.wrangler, spec);
+  assert.equal(lock.packages["node_modules/wrangler"]?.version, spec);
+});
