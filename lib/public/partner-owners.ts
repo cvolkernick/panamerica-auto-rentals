@@ -1,27 +1,23 @@
 /**
- * The public Partners-page overlay, as data (Chris 2026-12-07 4:19 AM ET: owner names are uniform across the whole
- * public site). Anywhere a portal owner's name shows publicly it is that owner's public name: the name they set on their
- * Account page, else first name plus last initial. The site is a static export, so the page ships a safe fallback name and
- * replaces it client-side from GET /api/public/partners, which returns only { slug, name, partner } per owner.
- *
- * Two kinds of entry come back:
- *   - an owner mapped to a static Partners entry (the mapping lives server-side in lib/portal/partner-owner-rows.ts and
- *     is named here only by its public key, for example "vivek"): always included, they are on /partners/ today;
- *   - an owner with a live Marketplace listing who is NOT on /partners/ today: included only while MARKETPLACE_PUBLIC is
- *     "1" and only while the listing is live, so the card's "Listed by" link has a real anchor target (id = slug).
+ * The public Partners-page owner list, as data. The site is a static export, so the page fetches
+ * GET /api/public/partners and renders one card per owner, which returns only { slug, name, partner } per owner:
+ *   - name: the public display name the owner set on their portal Account page, exactly as saved. An owner with no saved
+ *     name is not in the list. No legal name, email, username or initial-based default ever stands in;
+ *   - slug: a random, stable anchor (id of the card, target of the Marketplace "Listed by" link);
+ *   - partner: the key of the static card the owner is mapped to ("vivek"), or null for a plain card.
  *
  * Nothing else leaves: no ids, no emails, no legal names, no car data. This file never sees the owner record; it only
  * validates what the loader hands it. A test pins the field set and a lint keeps owners.name out of every public file.
  */
 import { isPublicSlug, validateDisplayName } from "../portal/public-name";
 
-/** Static Partners entries that are portal-owner accounts. Entries not listed here (SafeWheels, AtlasGO) stay static. */
+/** Static Partners entries that are portal-owner accounts: they keep their cars and notes. SafeWheels and AtlasGO stay static. */
 export const PARTNER_OWNER_KEYS = ["mike-volkernick", "vivek"] as const;
 export type PartnerOwnerKey = (typeof PARTNER_OWNER_KEYS)[number];
 
 export const PARTNER_OWNER_FIELDS = ["slug", "name", "partner"] as const;
 
-/** One owner after the loader: the effective public name (already resolved) and the stable public slug. */
+/** One owner after the loader: the saved public display name and the stable public slug. */
 export type PartnerOwnerRow = {
   public_slug: string;
   listed_by_name: string;

@@ -6,7 +6,7 @@ import type { PartnerOwner } from "@/lib/public/partner-owners";
 
 let cached: Promise<PartnerOwner[]> | null = null;
 
-/** One fetch per page load, shared by every card. Any failure reads as "no live names": cards keep their fallback. */
+/** One fetch per page load, shared by every card. Any failure reads as an empty list: no owner cards, the static entries stay. */
 function loadPartnerOwners(): Promise<PartnerOwner[]> {
   if (!cached) {
     cached = fetch("/api/public/partners", {
@@ -15,7 +15,14 @@ function loadPartnerOwners(): Promise<PartnerOwner[]> {
       .then(async (response) => {
         if (!response.ok) return [];
         const body = (await response.json()) as { owners?: PartnerOwner[] };
-        return Array.isArray(body.owners) ? body.owners : [];
+        if (!Array.isArray(body.owners)) return [];
+        return body.owners.filter(
+          (owner) =>
+            owner &&
+            typeof owner.name === "string" &&
+            owner.name.trim() !== "" &&
+            typeof owner.slug === "string",
+        );
       })
       .catch(() => []);
   }
