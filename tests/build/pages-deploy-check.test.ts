@@ -7,12 +7,14 @@
  *
  * These tests run the guard scripts against temporary fixture directories.
  * They never run "npm run deploy" or "wrangler pages deploy". The wrapper is
- * exercised only with a stub "wrangler" placed first on PATH, which records
- * its arguments and exits.
+ * exercised only with stub "wrangler" scripts that record their arguments and
+ * exit. The wrapper copies live in the fixture's scripts/ directory, so the
+ * wrapper's repo root (where it looks for node_modules/.bin/wrangler) is the
+ * fixture, never this checkout.
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -215,53 +217,105 @@ test("wrangler is a devDependency pinned to an exact version", () => {
   assert.equal(lock.packages["node_modules/wrangler"]?.version, spec);
 });
 
-// ---------- wrapper scripts/pages-deploy.sh with a stub wrangler ----------
+// ---------- wrapper scripts/pages-deploy.sh with stub wranglers ----------
+//
+// The wrapper resolves wrangler only from <repo root>/node_modules/.bin, where
+// the repo root is the parent of the wrapper's own scripts/ directory. Each
+// wrapper fixture therefore gets its own copies of both scripts.
 
-function stubBin(): { bin: string; log: string } {
-  const bin = tempDir("pages-deploy-stub-bin-");
-  const log = join(bin, "wrangler-calls.log");
-  const stub = join(bin, "wrangler");
-  writeFileSync(stub, '#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "' + log + '"\nexit 0\n');
-  chmodSync(stub, 0o755);
-  return { bin, log };
+type WrapperFixture = {
+  dir: string;
+  wrapper: string;
+  localLog: string;
+  globalBin: string;
+  globalLog: string;
+};
+
+function stubScript(log: string, label: string): string {
+  return '#!/usr/bin/env bash\nprintf "' + label + ' %s\\n" "$*" >> "' + log + '"\nexit 0\n';
 }
 
-function runWrapper(cwd: string, args: string[], bin: string, env: Record<string, string> = {}): RunResult {
+function wrapperFixture(opts: { local?: boolean; global?: boolean } = {}): WrapperFixture {
+  const { local = true, global = true } = opts;
+  const dir = fixture();
+  mkdirSync(join(dir, "scripts"));
+  copyFileSync(SCRIPT, join(dir, "scripts", "pages-deploy-check.sh"));
+  copyFileSync(WRAPPER, join(dir, "scripts", "pages-deploy.sh"));
+
+  const localLog = join(dir, "local-wrangler-calls.log");
+  if (local) {
+    mkdirSync(join(dir, "node_modules", ".bin"), { recursive: true });
+    const stub = join(dir, "node_modules", ".bin", "wrangler");
+    writeFileSync(stub, stubScript(localLog, "local"));
+    chmodSync(stub, 0o755);
+  }
+
+  const globalBin = tempDir("pages-deploy-global-bin-");
+  const globalLog = join(globalBin, "global-wrangler-calls.log");
+  if (global) {
+    const stub = join(globalBin, "wrangler");
+    writeFileSync(stub, stubScript(globalLog, "global"));
+    chmodSync(stub, 0o755);
+  }
+  return { dir, wrapper: join(dir, "scripts", "pages-deploy.sh"), localLog, globalBin, globalLog };
+}
+
+function runWrapper(fx: WrapperFixture, args: string[] = [], env: Record<string, string> = {}): RunResult {
   const base = cleanEnv(env);
-  return run(WRAPPER, cwd, args, { ...env, PATH: bin + ":" + (base.PATH ?? "") });
+  // The "global" stub is always first on PATH, so any PATH fallback would hit it.
+  return run(fx.wrapper, fx.dir, args, { ...env, PATH: fx.globalBin + ":" + (base.PATH ?? "") });
 }
 
 test("wrapper does not run wrangler when a help/version argument is forwarded", () => {
   for (const flag of ["--version", "--help", "-h", "-v"]) {
-    const { bin, log } = stubBin();
-    const result = runWrapper(fixture(), [flag], bin);
+    const fx = wrapperFixture();
+    const result = runWrapper(fx, [flag]);
     assert.equal(result.code, 1, flag);
     assert.match(result.stderr, /asks for help or a version/);
-    assert.equal(existsSync(log), false, "stub wrangler must not run for " + flag);
+    assert.equal(existsSync(fx.localLog), false, "local stub wrangler must not run for " + flag);
+    assert.equal(existsSync(fx.globalLog), false, "global stub wrangler must not run for " + flag);
   }
 });
 
 test("wrapper does not run wrangler when out/ is empty", () => {
-  const { bin, log } = stubBin();
-  const dir = fixture();
-  rmSync(join(dir, "out"), { recursive: true, force: true });
-  mkdirSync(join(dir, "out"));
-  const result = runWrapper(dir, [], bin);
+  const fx = wrapperFixture();
+  rmSync(join(fx.dir, "out"), { recursive: true, force: true });
+  mkdirSync(join(fx.dir, "out"));
+  const result = runWrapper(fx);
   assert.equal(result.code, 1);
-  assert.equal(existsSync(log), false, "stub wrangler must not run");
+  assert.equal(existsSync(fx.localLog), false, "local stub wrangler must not run");
+  assert.equal(existsSync(fx.globalLog), false, "global stub wrangler must not run");
 });
 
 test("wrapper does not run wrangler in a proof context", () => {
-  const { bin, log } = stubBin();
-  const result = runWrapper(fixture(), [], bin, { PROOF: "1" });
+  const fx = wrapperFixture();
+  const result = runWrapper(fx, [], { PROOF: "1" });
   assert.equal(result.code, 1);
-  assert.equal(existsSync(log), false, "stub wrangler must not run");
+  assert.equal(existsSync(fx.localLog), false, "local stub wrangler must not run");
+  assert.equal(existsSync(fx.globalLog), false, "global stub wrangler must not run");
 });
 
-test("wrapper runs the stub wrangler with the production target and forwards --commit-hash", () => {
-  const { bin, log } = stubBin();
-  const result = runWrapper(fixture(), ["--commit-hash", "0123abc"], bin);
+test("wrapper runs the local node_modules/.bin stub wrangler and forwards --commit-hash", () => {
+  const fx = wrapperFixture({ local: true, global: true });
+  const result = runWrapper(fx, ["--commit-hash", "0123abc"]);
   assert.equal(result.code, 0, result.stderr);
-  const calls = readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual(calls, ["pages deploy out --project-name panamerica-site --branch main --commit-hash 0123abc"]);
+  const calls = readFileSync(fx.localLog, "utf8").trim().split("\n");
+  assert.deepEqual(calls, ["local pages deploy out --project-name panamerica-site --branch main --commit-hash 0123abc"]);
+  assert.equal(existsSync(fx.globalLog), false, "global stub wrangler on PATH must not be used");
+});
+
+test("wrapper refuses when only a global wrangler is on PATH and node_modules/.bin/wrangler is missing", () => {
+  const fx = wrapperFixture({ local: false, global: true });
+  const result = runWrapper(fx, ["--commit-hash", "0123abc"]);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /REFUSING to deploy: local wrangler not found/);
+  assert.match(result.stderr, /node_modules\/\.bin\/wrangler/);
+  assert.equal(existsSync(fx.globalLog), false, "global stub wrangler on PATH must not be used");
+});
+
+test("wrapper refuses when no wrangler exists locally or on PATH", () => {
+  const fx = wrapperFixture({ local: false, global: false });
+  const result = runWrapper(fx);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr, /REFUSING to deploy: local wrangler not found/);
 });

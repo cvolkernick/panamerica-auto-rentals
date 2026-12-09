@@ -80,6 +80,12 @@ This repository is meant to live on Origin under `chrisv-btc`. Chris’s Vercel 
 
 Set `CONTACT_EMAIL` in the Vercel project if you want a different inbox. Leave it unset to keep the Gmail default.
 
+## Cloudflare Pages production deploys
+
+Production deploys of the Cloudflare Pages project go through `npm run deploy -- --commit-hash <sha>` from the repo root, after `npm ci` and `npm run build`. The `predeploy` hook and the `deploy` wrapper (`scripts/pages-deploy.sh`) both run the guard `scripts/pages-deploy-check.sh`. The wrapper runs wrangler only from `node_modules/.bin/wrangler` (the pinned devDependency) and refuses if it is missing; a global wrangler is never used.
+
+Proofs never call deploy; use `npx wrangler --version` directly.
+
 ## Local listings
 
 Google Business Profile and the Facebook page are the only public listings wired on the site. Source: `localListings` in `lib/site.ts`.
