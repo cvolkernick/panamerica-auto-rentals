@@ -317,7 +317,9 @@ describe("owner purchase price and ROI", () => {
     const price = readFileSync("app/owner/purchase-price.tsx", "utf8");
     assert.match(owner, /PurchasePrice/);
     assert.match(price, /Purchase price/);
-    assert.match(price, /car-\$\{car\.id\}-roi/);
+    // The ROI block moved to components/portal/account-roi.tsx (FE-81 ROI before/after costs toggle).
+    assert.match(price, /AccountRoi/);
+    assert.match(readFileSync("components/portal/account-roi.tsx", "utf8"), /car-\$\{carId\}-roi/);
     assert.doesNotMatch(owner, /\/ledger/);
   });
 

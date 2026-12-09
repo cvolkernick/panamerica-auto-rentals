@@ -3,10 +3,11 @@
 import { useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { AccountRoi } from "@/components/portal/account-roi";
 import { PortalField, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { centsToDollarInput, dollarsToCents, formatUsdFromCents } from "@/lib/portal/ledger";
+import { centsToDollarInput, dollarsToCents } from "@/lib/portal/ledger";
 import type { OwnerCarJson } from "@/lib/portal/types";
 
 const primaryButton =
@@ -111,17 +112,7 @@ export function PurchasePrice({
           {notice}
         </p>
       ) : null}
-      {car.roi ? (
-        <div id={`car-${car.id}-roi`} className="mt-6">
-          <h3 className="font-heading text-xs tracking-[0.16em] text-gold uppercase">ROI</h3>
-          <p className="mt-2 text-3xl font-bold text-white tabular-nums">{car.roi.percentLabel}</p>
-          <p className="mt-2 text-sm text-white/80 tabular-nums">
-            Lifetime net {formatUsdFromCents(car.roi.lifetimeNetCents)} divided by purchase price{" "}
-            {formatUsdFromCents(car.roi.purchasePriceCents)}.
-          </p>
-          <p className="mt-2 max-w-xl text-sm leading-relaxed text-white/60">{car.roi.label}</p>
-        </div>
-      ) : null}
+      {car.roi ? <AccountRoi carId={car.id} standardRoi={car.roi} /> : null}
     </form>
   );
 }
