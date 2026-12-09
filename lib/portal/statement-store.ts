@@ -335,6 +335,7 @@ function carView(statement: MonthStatement): CarMonthStatement {
     open: statement.open,
     trips: statement.trips,
     expenses: statement.expenses,
+    adjustments: statement.adjustments ?? [],
   };
 }
 
@@ -460,7 +461,8 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
       bps: tier.bps,
     })),
     rules: {
-      attribution: "A trip counts entirely in the month it ends. Expenses count in the month they are dated.",
+      attribution:
+        "A trip counts entirely in the month it ends. Direct bookings from November 1, 2026 count in the month each payment was deposited. Expenses count in the month they are dated.",
       fee: "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month.",
       start: `Money counts from ${ledgerStart}. Earlier trips and expenses stay on file but do not count, so the first month opens at $0.00.`,
       carry: "Each car keeps its own running net. Shortfalls and surplus carry into the next month.",

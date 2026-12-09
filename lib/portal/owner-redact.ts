@@ -111,6 +111,19 @@ function ownerStatementTrip(trip: Statement["statement"]["trips"][number]) {
     incomeCents: trip.incomeCents,
     days: trip.days,
     feeCents: trip.feeCents,
+    ...(trip.payment
+      ? {
+          payment: {
+            tripIncomeTotalCents: trip.payment.tripIncomeTotalCents,
+            paidEarlierCents: trip.payment.paidEarlierCents,
+            paidThisMonthCents: trip.payment.paidThisMonthCents,
+            stillToComeCents: trip.payment.stillToComeCents,
+            feeTrueUpCents: trip.payment.feeTrueUpCents,
+            paidBeforeCutoverCents: trip.payment.paidBeforeCutoverCents,
+            reconcile: { status: trip.payment.reconcile.status, reason: trip.payment.reconcile.reason },
+          },
+        }
+      : {}),
   };
 }
 
@@ -125,6 +138,7 @@ function ownerMonthStatement(statement: Statement["statement"]) {
     open: statement.open,
     trips: statement.trips.map(ownerStatementTrip),
     expenses: statement.expenses,
+    adjustments: (statement.adjustments ?? []).map((line) => ({ month: line.month, forMonth: line.forMonth, cents: line.cents, kind: line.kind, label: line.label })),
   };
 }
 

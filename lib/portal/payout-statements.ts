@@ -26,6 +26,7 @@ import {
   tripStatementDate,
   type StatementTripInput,
 } from "./statement";
+import { reconcileTrip, type Reconcile } from "./reconcile";
 
 /** First day the payment-based method applies (Chris, 2026-12-09). */
 export const WHEELBASE_PAYMENT_CUTOVER = "2026-11-01";
@@ -61,6 +62,8 @@ export type PaymentLineInfo = {
   depositCount: number;
   /** Trip has ended (end date on or before today). */
   ended: boolean;
+  /** Open, Settled or Flagged, with a one-line reason (reconcile.ts). */
+  reconcile: Reconcile;
 };
 
 export type PaymentTripLine = StatementTripInput & { payment: PaymentLineInfo };
@@ -209,6 +212,10 @@ function paymentLines(
   const depositedCents = deposited.reduce((sum, row) => sum + row.payment.payoutCents, 0);
   const tripIncomeTotalCents = rows.reduce((sum, row) => sum + row.incomeCents, 0);
   const pending = rows.filter((row) => row.month === null);
+  const reconcile = reconcileTrip(
+    { endDate: trip.endDate, tripPayoutCents, depositedCents, pendingCount: pending.length },
+    today
+  );
   const lines: PaymentTripLine[] = [];
   let paidEarlier = 0;
   for (const month of [...months.keys()].sort()) {
@@ -234,6 +241,7 @@ function paymentLines(
         paidBeforeCutoverCents: entry.before,
         depositCount: entry.count,
         ended,
+        reconcile,
       },
     });
     paidEarlier += entry.income;
