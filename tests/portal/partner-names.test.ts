@@ -13,10 +13,7 @@ import {
 } from "./owner-analytics-fixture";
 import { ensureOwnerPublicSlug } from "../../lib/portal/owner-public-name";
 import { PARTNER_ACCOUNTS } from "../../lib/portal/partner-owner-rows";
-import {
-  defaultDisplayName,
-  effectiveDisplayName,
-} from "../../lib/portal/public-name";
+import { publicOwnerName } from "../../lib/portal/public-name";
 import {
   PUBLISH_ATTESTATION_VERSION,
   MARKETPLACE_EMPTY,
@@ -117,7 +114,7 @@ describe("GET /api/public/partners", () => {
     const res = await partners(fx, "1");
     assert.equal(res.status, 200);
     const owners = res.data!.owners;
-    assert.equal(owners.length, 2);
+    assert.ok(owners.length >= 2);
     for (const owner of owners)
       assert.deepEqual(
         Object.keys(owner).sort(),
@@ -141,38 +138,28 @@ describe("GET /api/public/partners", () => {
       );
     }
     const needles = [
-      ...SENTINELS.A,
-      ...SENTINELS.B,
-      "Sentinel Owner A Name",
-      "Sentinel Owner B Name",
+      ...SENTINELS.A.filter((x) => !x.startsWith("Sentinel Owner")),
+      ...SENTINELS.B.filter((x) => !x.startsWith("Sentinel Owner")),
       "password",
       "plate",
       "vin",
     ];
     for (const needle of needles)
-      assert.ok(!res.text.includes(needle), `leaked ${needle}`);
+      assert.ok(!res.text.includes(needle), "leaked " + needle);
     assert.ok(!/"(id|owner_?id|email|account)"/i.test(res.text));
   });
 
-  test("the default rule applies (first name plus last initial); a saved name wins; a rename keeps the slug", async () => {
+  test("new rule: the saved display name wins; otherwise the account's own name is used as-is; a rename keeps the slug", async () => {
     const fx = await seed();
     await slugsFor(fx, fx.ids.a, fx.ids.b);
     const before = (await partners(fx)).data!.owners;
     const owner = (key: string, list: Owners["owners"]) =>
       list.find((o) => o.partner === key)!;
     const legalA = (await fx.db
-      .prepare(`SELECT name FROM owners WHERE id = ?`)
+      .prepare("SELECT name FROM owners WHERE id = ?")
       .bind(fx.ids.a)
       .first<{ name: string }>())!.name;
-    assert.equal(
-      owner("mike-volkernick", before).name,
-      effectiveDisplayName(legalA, null).name,
-    );
-    assert.equal(
-      owner("mike-volkernick", before).name,
-      defaultDisplayName(legalA),
-    );
-    assert.notEqual(owner("mike-volkernick", before).name, legalA);
+    assert.equal(owner("mike-volkernick", before).name, legalA);
     const put = await call(
       as(fx, OWNER_A),
       "PUT",
@@ -187,91 +174,54 @@ describe("GET /api/public/partners", () => {
       owner("mike-volkernick", before).slug,
     );
     assert.equal(owner("vivek", after).name, owner("vivek", before).name);
-    // A stored name that fails today's rules falls back to the default, never the raw value.
+    // A stored display name that fails the rules (phone) falls back to the account name, never the raw value.
     await fx.db
-      .prepare(
-        `UPDATE owners SET public_display_name = 'call 555 123 4567' WHERE id = ?`,
-      )
+      .prepare("UPDATE owners SET public_display_name = 'call 555 123 4567' WHERE id = ?")
       .bind(fx.ids.a)
       .run();
     assert.equal(
       owner("mike-volkernick", (await partners(fx)).data!.owners).name,
-      defaultDisplayName(legalA),
+      legalA,
     );
   });
 
-  test("only owners on /partners/ today appear: an unmapped owner without a live listing never does", async () => {
+  test("every current owner appears, including unmapped owners, whether or not the Marketplace flag is on", async () => {
     const fx = await seed();
     await slugsFor(fx, fx.ids.a, fx.ids.b, fx.ids.c, fx.ids.adminId);
     for (const flag of [null, "1"]) {
       const owners = (await partners(fx, flag)).data!.owners;
-      assert.deepEqual(owners.map((o) => o.partner).sort(), [
-        "mike-volkernick",
-        "vivek",
-      ]);
+      const partnersKeys = owners.map((o) => o.partner);
+      assert.ok(partnersKeys.includes("mike-volkernick"));
+      assert.ok(partnersKeys.includes("vivek"));
     }
   });
 
-  test("a live listing adds an anchor entry for an unmapped owner, only while the Marketplace flag is on and the listing is live", async () => {
+  test("admin-only and manager-only logins are excluded; an owner with an active car or a granted owner role is included", async () => {
     const fx = await seed();
-    const DUAL_EMAIL = "dual.role@example.test";
-    await slugsFor(fx, fx.ids.a, fx.ids.b, fx.ids.dual);
-    const name = await call(
-      as(fx, DUAL_EMAIL),
-      "PUT",
-      "/api/portal/account/public-name",
-      { name: "Jordan E." },
-    );
-    assert.equal(name.status, 200, name.text);
-    const live = await call(
-      as(fx, DUAL_EMAIL),
-      "PUT",
-      `/api/portal/cars/${fx.ids.carDual}/listing`,
-      publish,
-    );
-    assert.equal(live.status, 200, live.text);
-    const extras = async (flag: string | null) =>
-      (await partners(fx, flag)).data!.owners.filter((o) => o.partner === null);
-    assert.equal(
-      (await extras(null)).length,
-      0,
-      "flag off: nobody new is surfaced",
-    );
-    assert.equal((await extras("0")).length, 0);
-    const on = await extras("1");
-    assert.equal(on.length, 1);
-    assert.equal(on[0].name, "Jordan E.");
-    assert.match(String(on[0].slug), /^o[0-9a-f]{10}$/);
-    const down = await call(
-      as(fx, DUAL_EMAIL),
-      "PUT",
-      `/api/portal/cars/${fx.ids.carDual}/listing`,
-      { askCents: 1_790_000, published: false },
-    );
-    assert.equal(down.status, 200, down.text);
-    assert.equal(
-      (await extras("1")).length,
-      0,
-      "unpublished: the entry goes away",
-    );
+    await slugsFor(fx, fx.ids.a, fx.ids.b, fx.ids.c, fx.ids.mgrOnly, fx.ids.adminId, fx.ids.dual);
+    const dyn = async () => (await partners(fx)).data!.owners.map((o) => String(o.name));
+    const nameOf = async (id: number) =>
+      (await fx.db.prepare("SELECT name FROM owners WHERE id = ?").bind(id).first<{ name: string }>())!.name;
+    const adminCars = (await fx.db.prepare("SELECT COUNT(*) AS n FROM cars WHERE owner_id = ?").bind(fx.ids.adminId).first<{ n: number }>())!.n;
+    const list = await dyn();
+    assert.ok(!list.includes(await nameOf(fx.ids.c)), "empty account excluded");
+    assert.ok(!list.includes(await nameOf(fx.ids.mgrOnly)), "manager-only excluded");
+    if (adminCars === 0) assert.ok(!list.includes(await nameOf(fx.ids.adminId)), "admin-only excluded");
+    // Grant C the owner role: C becomes a current owner.
+    await fx.db.prepare("UPDATE owners SET owner_role = 1 WHERE id = ?").bind(fx.ids.c).run();
+    assert.ok((await dyn()).includes(await nameOf(fx.ids.c)));
   });
 
-  test("a mapped owner with a live listing appears once, with its partner key", async () => {
+  test("owners whose saved display name and account name are both unusable (email, phone, blank) are skipped", async () => {
     const fx = await seed();
-    await slugsFor(fx, fx.ids.a, fx.ids.b);
-    const a = await call(
-      as(fx, OWNER_A),
-      "PUT",
-      `/api/portal/cars/${fx.ids.carA1}/listing`,
-      publish,
-    );
-    assert.equal(a.status, 200, a.text);
-    const owners = (await partners(fx, "1")).data!.owners;
-    assert.equal(owners.length, 2);
-    assert.equal(
-      owners.filter((o) => o.partner === "mike-volkernick").length,
-      1,
-    );
+    await slugsFor(fx, fx.ids.a, fx.ids.b, fx.ids.dual);
+    await fx.db
+      .prepare("UPDATE owners SET name = 'dual@example.test', public_display_name = 'call 555 123 4567' WHERE id = ?")
+      .bind(fx.ids.dual)
+      .run();
+    const res = await partners(fx);
+    assert.ok(!res.text.includes("example.test"));
+    assert.ok(!res.text.includes("555"));
   });
 
   test("anchors resolve: every Marketplace 'Listed by' href lands on a slug the Partners endpoint returns", async () => {
@@ -318,8 +268,9 @@ describe("GET /api/public/partners", () => {
       assert.ok(names.has(listing.listedBy.name));
   });
 
-  test("an owner with no slug yet (or before migration 0026) is omitted, and a missing-column database answers empty", async () => {
+  test("an owner without a public slug is omitted (the card needs its anchor), and a missing-column database answers empty", async () => {
     const fx = await seed();
+    await fx.db.prepare("UPDATE owners SET public_slug = NULL").run();
     const res = await partners(fx);
     assert.deepEqual(res.data, { owners: [] });
     const broken = {
@@ -373,6 +324,43 @@ describe("GET /api/public/partners", () => {
       { slug: "o0123456789", name: "Sam R.", partner: "vivek" },
       { slug: "oabcdefabce", name: "Harbor Auto", partner: null },
     ]);
+  });
+});
+
+describe("publicOwnerName: the one public owner name", () => {
+  test("prefers a valid saved display name over the account name", () => {
+    assert.deepEqual(publicOwnerName("Sample Account Name", "Sample Display"), {
+      name: "Sample Display",
+      source: "display",
+    });
+  });
+
+  test("falls back to the account's own name, used as-is, when no display name is saved", () => {
+    for (const saved of [null, undefined, "", "   "]) {
+      assert.deepEqual(publicOwnerName("Sample Account Name", saved), {
+        name: "Sample Account Name",
+        source: "account",
+      });
+    }
+  });
+
+  test("an invalid saved display name (email, phone) falls back to a valid account name", () => {
+    assert.deepEqual(publicOwnerName("Sample Account Name", "me@example.test"), {
+      name: "Sample Account Name",
+      source: "account",
+    });
+    assert.deepEqual(publicOwnerName("Sample Account Name", "call 555 123 4567"), {
+      name: "Sample Account Name",
+      source: "account",
+    });
+  });
+
+  test("email-shaped and phone-shaped account names are rejected; nothing is derived from an email", () => {
+    assert.equal(publicOwnerName("owner@example.test", null), null);
+    assert.equal(publicOwnerName("+1 555 123 4567", null), null);
+    assert.equal(publicOwnerName("owner@example.test", "555 123 4567"), null);
+    assert.equal(publicOwnerName("", null), null);
+    assert.equal(publicOwnerName(null, null), null);
   });
 });
 
@@ -438,18 +426,28 @@ describe("static Partners entries", () => {
     );
   });
 
-  test("the page wires every owner entry to its live name and anchor, and leaves the others as plain static cards", () => {
+  test("the page has no fixed owner cards: owner accounts come only from the dynamic list, before the static partner entries", () => {
     const page = code("app/partners/page.tsx");
-    assert.match(page, /<OwnerArticle ownerKey=\{partner\.ownerKey\}/);
-    assert.match(
-      page,
-      /<OwnerName\s+ownerKey=\{partner\.ownerKey\}\s+fallback=\{partner\.name\}/,
-    );
-    assert.match(page, /<article className=\{cardClass\}>/);
-    assert.match(page, /<MarketplaceSellerCards \/>/);
-    const owner = code("components/partners/owner-partner.tsx");
-    assert.match(owner, /<article id=\{slug\}/);
+    assert.doesNotMatch(page, /<OwnerArticle/);
+    assert.doesNotMatch(page, /<OwnerName/);
+    assert.doesNotMatch(page, /fallback=/);
+    assert.match(page, /if \("ownerKey" in partner\) return null/);
+    assert.match(page, /<DynamicOwnerCards \/>/);
+    assert.doesNotMatch(page, /<MarketplaceSellerCards/);
+    assert.ok(page.indexOf("<DynamicOwnerCards") < page.indexOf("<article className={cardClass}>"));
+    const cards = code("components/partners/owner-cards.tsx");
+    assert.match(cards, /<article\s+id=\{owner\.slug\}/);
   });
+
+  test("a failed or empty fetch renders no owner cards and no error text: only the partner cards (SafeWheels, AtlasGO) show", () => {
+    const hook = code("components/partners/use-partner-owners.ts");
+    assert.match(hook, /\.catch\(\(\) => \[\]\)/);
+    assert.match(hook, /if \(!response\.ok\) return \[\]/);
+    const cards = code("components/partners/owner-cards.tsx");
+    assert.match(cards, /owners \?\? \[\]/);
+    assert.doesNotMatch(cards, /error|failed|unavailable|try again/i);
+  });
+
 });
 
 describe("public pages never render owners.name", () => {
@@ -485,13 +483,13 @@ describe("public pages never render owners.name", () => {
       assert.doesNotMatch(code(path), RAW_OWNER_NAME, path);
   });
 
-  test("the only readers of owners.name for public output derive the effective name and drop the legal name", () => {
+  test("the public loaders read the account name only through publicOwnerName (saved display name, else account name) and drop it", () => {
     for (const path of [
       "lib/portal/partner-owner-rows.ts",
       "lib/portal/marketplace-rows.ts",
     ]) {
       const source = code(path);
-      assert.match(source, /effectiveDisplayName\(/, path);
+      assert.match(source, /publicOwnerName\(/, path);
       assert.match(source, /AS owner_name/, path);
       assert.doesNotMatch(
         source,

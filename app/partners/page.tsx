@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { MarketplaceSellerCards } from "@/components/marketplace/marketplace-sellers";
-import { OwnerArticle, OwnerName } from "@/components/partners/owner-partner";
+import { Fragment } from "react";
+
+import { DynamicOwnerCards } from "@/components/partners/owner-cards";
 import { Button } from "@/components/ui/button";
 import { SITE_NAME, socialMetadata } from "@/lib/seo";
 import { fleetPartners, planAccentBar, planAccentBorder } from "@/lib/site";
@@ -31,7 +32,11 @@ export default function PartnersPage() {
         People we work with
       </h1>
       <ul className="mt-10 grid gap-6">
-        {fleetPartners.map((partner) => {
+        {fleetPartners.map((partner, index) => {
+          // Owner accounts (Mike, Vivek) are no longer fixed cards: they come from the dynamic owner list below.
+          if ("ownerKey" in partner) return null;
+          const firstStatic =
+            fleetPartners.findIndex((p) => !("ownerKey" in p)) === index;
           const cardClass = cn(
             "rounded-xl border-l-4 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8",
             planAccentBorder[partner.accent],
@@ -52,19 +57,10 @@ export default function PartnersPage() {
                   : null}
               </p>
               <h2 className="mt-2 text-2xl font-bold text-white">
-                {"ownerKey" in partner ? (
-                  <OwnerName
-                    ownerKey={partner.ownerKey}
-                    fallback={partner.name}
-                  />
-                ) : (
-                  <>
-                    {partner.name}
-                    {"shortName" in partner && partner.shortName
-                      ? ` (${partner.shortName})`
-                      : null}
-                  </>
-                )}
+                {partner.name}
+                {"shortName" in partner && partner.shortName
+                  ? ` (${partner.shortName})`
+                  : null}
               </h2>
               {partner.note ? (
                 <p className="mt-4 text-base leading-relaxed text-white/75">
@@ -117,18 +113,14 @@ export default function PartnersPage() {
             </>
           );
           return (
-            <li key={partner.slug}>
-              {"ownerKey" in partner ? (
-                <OwnerArticle ownerKey={partner.ownerKey} className={cardClass}>
-                  {body}
-                </OwnerArticle>
-              ) : (
+            <Fragment key={partner.slug}>
+              {firstStatic ? <DynamicOwnerCards /> : null}
+              <li>
                 <article className={cardClass}>{body}</article>
-              )}
-            </li>
+              </li>
+            </Fragment>
           );
         })}
-        <MarketplaceSellerCards />
       </ul>
 
       <div className="mt-10 rounded-xl bg-navy-mid p-6 ring-1 ring-white/10 sm:flex sm:items-center sm:justify-between sm:p-8">
