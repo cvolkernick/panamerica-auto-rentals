@@ -15,6 +15,7 @@ import {
 import {
   buildPartnerOwners,
   type PartnerOwnerKey,
+  type CarsLookup,
   type PartnerOwnersResponse,
 } from "./partner-owners";
 
@@ -50,7 +51,7 @@ export async function handlePartners(
   }
   if (!env.DB)
     return reply(
-      { owners: [] } satisfies PartnersResponseShape,
+      { owners: [], carsLookup: "failed" } satisfies PartnersResponseShape,
       200,
       "public, s-maxage=60",
     );
@@ -60,8 +61,10 @@ export async function handlePartners(
       accounts,
     });
     const owners = buildPartnerOwners(rows);
-    // Attach each owner's active cars that are on the public fleet, as fleet slugs. A failure here leaves the names
-    // intact and the car lists empty.
+    // Attach each owner's active cars that are on the public fleet, as fleet slugs. If this lookup fails, say so with
+    // carsLookup: "failed": the Partners page then shows every current owner without a car list, rather than hiding
+    // owners it cannot check (Chris 2026-12-09 7:16 AM ET: hide owner cards with no active public cars).
+    let carsLookup: CarsLookup = "ok";
     try {
       const carsByAccount = await loadOwnerPublicFleetCars(env.DB);
       for (const owner of owners) {
@@ -70,10 +73,11 @@ export async function handlePartners(
         owner.cars = carsByAccount.get(row.account) ?? [];
       }
     } catch {
-      // names only
+      carsLookup = "failed";
+      for (const owner of owners) owner.cars = [];
     }
     return reply(
-      { owners } satisfies PartnersResponseShape,
+      { owners, carsLookup } satisfies PartnersResponseShape,
       200,
       "public, s-maxage=60",
     );

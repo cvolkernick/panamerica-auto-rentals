@@ -29,7 +29,7 @@ export default function PartnersPage() {
         Fleet partners
       </p>
       <h1 className="mt-3 text-4xl font-bold text-white sm:text-5xl">
-        People we work with
+        Who we work with
       </h1>
       <ul className="mt-10 grid gap-6">
         {fleetPartners.map((partner, index) => {
@@ -67,9 +67,23 @@ export default function PartnersPage() {
                   {partner.note}
                 </p>
               ) : null}
-              {/* No car list on the static partner cards (SafeWheels, AtlasGO). Grok review of PR #120 (2026-12-09
-                  7:01 AM ET): a car shows under exactly one partner, its owner of record. Neither static entry is a
-                  portal owner account; AtlasGO's two Kias belong to Justin, who is listed above. */}
+              {partner.vehicles.length > 0 ? (
+                <div className="mt-5">
+                  <p className="font-heading text-[0.7rem] tracking-[0.22em] text-white/50 uppercase">
+                    Vehicles
+                  </p>
+                  <ul className="mt-2 flex flex-wrap gap-2">
+                    {partner.vehicles.map((vehicle) => (
+                      <li
+                        key={vehicle}
+                        className="rounded-full bg-navy px-3 py-1.5 font-heading text-xs tracking-[0.14em] text-white/80 uppercase ring-1 ring-white/10"
+                      >
+                        {vehicle}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
                 {partner.links.map((link) =>
                   "href" in link ? (

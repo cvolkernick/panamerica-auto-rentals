@@ -16,7 +16,7 @@
  */
 import { isPublicSlug, validateDisplayName } from "../portal/public-name";
 
-/** Static Partners entries that are portal-owner accounts. Entries not listed here (SafeWheels, AtlasGO) stay static. */
+/** Static Partners entries that are portal-owner accounts. Entries not listed here (SafeWheels) stay static. */
 export const PARTNER_OWNER_KEYS = ["mike-volkernick", "vivek"] as const;
 export type PartnerOwnerKey = (typeof PARTNER_OWNER_KEYS)[number];
 
@@ -41,7 +41,12 @@ export type PartnerOwner = {
    */
   cars: string[];
 };
-export type PartnerOwnersResponse = { owners: PartnerOwner[] };
+/**
+ * "ok": every owner's cars list is known. "failed": the car lookup failed (or no DB is bound), so an empty cars list
+ * does not mean "no public cars".
+ */
+export type CarsLookup = "ok" | "failed";
+export type PartnerOwnersResponse = { owners: PartnerOwner[]; carsLookup: CarsLookup };
 
 export const PARTNER_OWNERS_MAX = 80;
 

@@ -37,7 +37,8 @@ async function queryCars(db: PortalD1): Promise<CarRow[]> {
 }
 
 /**
- * Map of owner account -> public fleet slugs (fleet-page order). Empty map when the cars table is missing.
+ * Map of owner account -> public fleet slugs (fleet-page order). Throws when the cars table cannot be read, so the
+ * endpoint can report carsLookup: "failed".
  */
 export async function loadOwnerPublicFleetCars(
   db: PortalD1,
@@ -51,8 +52,7 @@ export async function loadOwnerPublicFleetCars(
   try {
     rows = await queryCars(db);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (/no such (table|column)/i.test(message)) return new Map();
+    // Let the endpoint report carsLookup: "failed" instead of an empty map that reads as "nobody has cars".
     throw error;
   }
   for (const row of rows) {

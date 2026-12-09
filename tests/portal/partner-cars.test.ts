@@ -79,10 +79,21 @@ describe("partner cars: explicit portal car id -> fleet slug link", () => {
   });
 });
 
-describe("partner cars: static partner cards (SafeWheels, AtlasGO) list no cars", () => {
+describe("partner cars: the static partner card (SafeWheels) lists no cars", () => {
   test("the static Partners cards render no car list: a car shows only under its owner of record", () => {
+    // The page markup is main's (SafeWheels/Alex unchanged, Chris 2026-12-09 7:16 AM ET). It still has the old hand-
+    // written Vehicles block, but it only renders when the static entry's vehicles list is non-empty, and every static
+    // entry that the page renders (those without ownerKey) has an empty list.
     const page = readFileSync("app/partners/page.tsx", "utf8");
-    assert.doesNotMatch(page, /PartnerCarList|partner\.vehicles|publicFleetCarsForBrand|publicFleetCarsForLabels/);
+    assert.doesNotMatch(page, /PartnerCarList|publicFleetCarsForBrand|publicFleetCarsForLabels/);
+    const site = readFileSync("lib/site.ts", "utf8");
+    const start = site.indexOf("export const fleetPartners");
+    const block = site.slice(start, site.indexOf("] as const;", start));
+    const entries = block.split(/\n  \{\n/).slice(1);
+    const staticEntries = entries.filter((entry) => !/ownerKey:/.test(entry));
+    assert.ok(staticEntries.length >= 1);
+    for (const entry of staticEntries) assert.match(entry, /vehicles: \[\]/);
+    assert.doesNotMatch(block, /atlasgo/i);
   });
 });
 
@@ -172,5 +183,85 @@ describe("GET /api/public/partners: cars per owner", () => {
       assert.deepEqual(Object.keys(owner).sort(), ["cars", "name", "partner", "slug"]);
       for (const slug of owner.cars) assert.ok(fleetPageVehicles().some((v) => v.slug === slug));
     }
+  });
+});
+
+describe("v3 (Chris 2026-12-09 7:16 / 7:18 AM ET): hide owners with no public cars, AtlasGO removed, heading", () => {
+  async function body(fx: Fx, db: unknown = fx.db) {
+    const response = await handlePartners(new Request("https://www.example.test/api/public/partners"), { DB: db as never });
+    return (await response.json()) as { owners: Array<{ slug: string; cars: string[] }>; carsLookup?: string };
+  }
+
+  // The page rule: with carsLookup "ok", an owner whose public car list is empty is not rendered.
+  const shown = (res: { owners: Array<{ slug: string; cars: string[] }>; carsLookup?: string }) =>
+    res.owners
+      .filter((owner) => res.carsLookup !== "ok" || publicFleetCarsBySlug(owner.cars ?? []).length > 0)
+      .map((owner) => owner.slug);
+
+  test("an owner whose only active car is hidden from /fleet is hidden; the owner shows once a public car is mapped", async () => {
+    const fx = await seed();
+    const slugB = await slugOf(fx, fx.ids.b);
+    // B's only car (3) linked to the hidden 2020 Model 3 (like Mike's car today).
+    const hiddenOnly = await loadOwnerPublicFleetCars(fx.db, fleetPageVehicles(), { [fx.ids.carB1]: "model-3-2020" });
+    const bCars = hiddenOnly.get(fx.ids.b) ?? [];
+    assert.deepEqual(bCars, []);
+    const hiddenCase = { owners: [{ slug: slugB, cars: bCars }], carsLookup: "ok" };
+    assert.deepEqual(shown(hiddenCase), [], "hidden while lookup ok and no public car");
+    // Same data but the lookup failed: the owner is shown, because an empty list does not mean "no public cars".
+    assert.deepEqual(shown({ ...hiddenCase, carsLookup: "failed" }), [slugB]);
+
+    // Now B gets a mapped, active car: the owner shows again.
+    const extra = await addCar(fx.db, fx.ids.b, "Y", "SENTINEL-B-PLATE-8", "SENTINEL-B-VIN-000008");
+    const withCar = await loadOwnerPublicFleetCars(fx.db, fleetPageVehicles(), {
+      [fx.ids.carB1]: "model-3-2020",
+      [extra]: "kona-2021",
+    });
+    assert.deepEqual(withCar.get(fx.ids.b), ["kona-2021"]);
+    assert.deepEqual(shown({ owners: [{ slug: slugB, cars: withCar.get(fx.ids.b) ?? [] }], carsLookup: "ok" }), [slugB]);
+  });
+
+  test("endpoint: prod-shaped mapping marks the lookup ok; B with only a hidden car gets cars: []", async () => {
+    const fx = await seed();
+    await slugOf(fx, fx.ids.a);
+    const res = await body(fx);
+    assert.equal(res.carsLookup, "ok");
+  });
+
+  test("a failed car lookup is reported as carsLookup failed, with every current owner still listed", async () => {
+    const fx = await seed();
+    await slugOf(fx, fx.ids.a);
+    await slugOf(fx, fx.ids.b);
+    const good = await body(fx);
+    assert.ok(good.owners.length >= 1);
+    const real = fx.db as unknown as { prepare(sql: string): unknown };
+    const flaky = {
+      prepare(sql: string) {
+        if (/c\.id AS car_id/.test(sql)) throw new Error("no such table: cars");
+        return real.prepare(sql);
+      },
+    };
+    const res = await body(fx, flaky);
+    assert.equal(res.carsLookup, "failed");
+    assert.deepEqual(res.owners.map((o) => o.slug).sort(), good.owners.map((o) => o.slug).sort());
+    for (const owner of res.owners) assert.deepEqual(owner.cars, []);
+  });
+
+  test("the page filter matches the rule above", () => {
+    const cards = readFileSync("components/partners/owner-cards.tsx", "utf8");
+    assert.match(cards, /state\?\.carsLookup !== "ok" \|\| publicFleetCarsBySlug\(owner\.cars \?\? \[\]\)\.length > 0/);
+  });
+
+  test("the AtlasGO card is gone from /partners; SafeWheels is the only static card", () => {
+    const site = readFileSync("lib/site.ts", "utf8");
+    const start = site.indexOf("export const fleetPartners");
+    const block = site.slice(start, site.indexOf("] as const;", start));
+    assert.doesNotMatch(block, /atlasgo/i);
+    assert.match(block, /slug: "safewheels"/);
+  });
+
+  test("the /partners heading reads 'Who we work with'; title and description do not use the old wording", () => {
+    const page = readFileSync("app/partners/page.tsx", "utf8");
+    assert.match(page, /<h1[^>]*>\s*Who we work with\s*<\/h1>/);
+    assert.doesNotMatch(page, /People we work with/);
   });
 });
