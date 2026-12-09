@@ -10,7 +10,7 @@
  */
 import type { PortalD1 } from "./d1";
 import type { MarketplaceRow } from "../public/marketplace";
-import { effectiveDisplayName } from "./public-name";
+import { publicOwnerName } from "./public-name";
 
 type MarketplaceQueryRow = Omit<MarketplaceRow, "listed_by_name"> & {
   owner_name: string;
@@ -38,9 +38,9 @@ export async function loadMarketplaceRows(db: PortalD1): Promise<MarketplaceRow[
     const rows = (await db.prepare(MARKETPLACE_SQL).all<MarketplaceQueryRow>()).results;
     const out: MarketplaceRow[] = [];
     for (const { owner_name, display_name, ...row } of rows) {
-      const effective = effectiveDisplayName(owner_name, display_name);
-      if (!effective.name) continue;
-      out.push({ ...row, listed_by_name: effective.name });
+      const picked = publicOwnerName(owner_name, display_name);
+      if (!picked) continue;
+      out.push({ ...row, listed_by_name: picked.name });
     }
     return out;
   } catch (error) {

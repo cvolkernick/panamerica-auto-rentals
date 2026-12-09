@@ -114,17 +114,16 @@ describe("public feed: flag, headers and the allowlist", () => {
       assert.deepEqual(Object.keys(listing.listedBy).sort(), [...MARKETPLACE_LISTED_BY_KEYS].sort());
     }
     assert.deepEqual(listings.map((l) => l.ref).sort(), [refA, refB].sort());
-    // The default is first name plus last initial: the legal name behind it never leaves the server.
-    assert.ok(!res.text.includes("Owner B Name") && !res.text.includes("Sentinel Owner B"));
+    // New rule (Chris 2026-12-09 3:59 AM ET): with no saved display name, the account's own name is the public name.
+    assert.ok(res.text.includes("Sentinel Owner B Name"));
     const needles = [
-      ...SENTINELS.A,
-      ...SENTINELS.B,
+      ...SENTINELS.A.filter((x) => !x.startsWith("Sentinel Owner")),
+      ...SENTINELS.B.filter((x) => !x.startsWith("Sentinel Owner")),
       OWNER_A,
       OWNER_B,
       "ADMIN-PLATE-1",
       "31337331",
       "313373",
-      "Sentinel Owner",
       "owner_id",
       "license_plate",
       "purchase_price",
@@ -143,7 +142,7 @@ describe("public feed: flag, headers and the allowlist", () => {
     const slug = async (id: number) =>
       (await fx.db.prepare(`SELECT public_slug FROM owners WHERE id = ?`).bind(id).first<{ public_slug: string }>())!.public_slug;
     assert.deepEqual(byRef.get(refA)!.listedBy, { name: "Sam R.", href: `/partners/#${await slug(fx.ids.a)}` });
-    assert.deepEqual(byRef.get(refB)!.listedBy, { name: "Sentinel N.", href: `/partners/#${await slug(fx.ids.b)}` });
+    assert.deepEqual(byRef.get(refB)!.listedBy, { name: "Sentinel Owner B Name", href: `/partners/#${await slug(fx.ids.b)}` });
     assert.match(String(byRef.get(refA)!.listedBy.href), /^\/partners\/#o[0-9a-f]{10}$/);
     assert.equal(byRef.get(refA)!.askLabel, "$17,900");
     assert.equal(byRef.get(refA)!.state, "ok");
@@ -182,7 +181,7 @@ describe("public feed: who is excluded", () => {
     assert.equal((await feed(fx)).data!.listings.length, 1);
     // A saved name that fails today's rules never shows; the owner record falls back to nothing, not to the legal name.
     await fx.db.prepare(`UPDATE owners SET public_display_name = ? WHERE id = ?`).bind("mail me@example.test", fx.ids.b).run();
-    assert.deepEqual((await feed(fx)).data!.listings.map((l) => l.listedBy.name), ["Sentinel N."]);
+    assert.deepEqual((await feed(fx)).data!.listings.map((l) => l.listedBy.name), ["Sentinel Owner B Name"]);
     await fx.db.prepare(`UPDATE owners SET public_display_name = ? WHERE id = ?`).bind("Sam R.", fx.ids.b).run();
     assert.deepEqual((await feed(fx)).data!.listings.map((l) => l.listedBy.name), ["Sam R."]);
     assert.ok(refA.startsWith("MK-"));
@@ -195,7 +194,7 @@ describe("public feed: who is excluded", () => {
     fx.db.exec("DROP TRIGGER IF EXISTS trg_cars_lifecycle");
     fx.db.exec("DROP TRIGGER IF EXISTS trg_cars_owner_change");
     await fx.db.prepare(`UPDATE cars SET status = 'retired', retired_at = '2026-12-01' WHERE id = ?`).bind(fx.ids.carA1).run();
-    assert.deepEqual((await feed(fx)).data!.listings.map((l) => l.listedBy.name), ["Sentinel N."]);
+    assert.deepEqual((await feed(fx)).data!.listings.map((l) => l.listedBy.name), ["Sentinel Owner B Name"]);
     await fx.db.prepare(`UPDATE cars SET owner_id = ? WHERE id = ?`).bind(fx.ids.c, fx.ids.carB1).run();
     assert.equal((await feed(fx)).data!.listings.length, 0, "the listing's owner no longer owns the car");
   });
@@ -318,7 +317,7 @@ describe("public display name: Account-page API", () => {
     assert.equal(view.listedBy.name, "Sam R.");
     // Back to the default.
     await setName(fx, OWNER_A, null);
-    assert.equal((await feed(fx)).data!.listings[0].listedBy.name, "Sentinel N.");
+    assert.equal((await feed(fx)).data!.listings[0].listedBy.name, "Sentinel Owner A Name");
   });
 
   test("the anchor is stable: a rename never changes it, and it carries neither the name nor an owner id", async () => {

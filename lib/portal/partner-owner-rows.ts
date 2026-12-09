@@ -1,21 +1,19 @@
 /**
- * The one query behind GET /api/public/partners: every CURRENT OWNER account that has set a public display name.
+ * The one query behind GET /api/public/partners: every CURRENT OWNER account, Mike and Vivek included (Chris 2026-12-09
+ * 3:59 AM ET: no fixed owner cards, every current owner shows dynamically).
  *
- *   current owner  an `owners` login account that holds the owner role today: it has at least one active car
- *                  (cars.owner_id = the account, cars.status = 'active'), or an admin granted the role
- *                  (owners.owner_role = 1, migration 0010). The accounts table has no active/disabled/deleted flag,
- *                  so this is the system's own "owns a car now, or granted" rule from lib/portal/roles.ts, without
- *                  its catch-all "or is not a manager" clause (that would list every empty or admin-only login).
- *   display name   owners.public_display_name, the name the owner chose on their portal Account page (migration 0026).
- *                  Owners with no saved name (NULL, empty, whitespace, or a stored value that fails the public-name
- *                  rules) are skipped. There is NO fallback: not the legal name, not an initial-based default, not the
- *                  email. The legal name column is never selected here.
+ *   current owner  an owners account with at least one active car (cars.owner_id = the account, cars.status = 'active'),
+ *                  or an admin-granted owner role (owners.owner_role = 1). The accounts table has no active/deleted flag.
+ *                  Admin-only and manager-only logins (no active car, no granted owner role) are not current owners.
+ *   name           publicOwnerName(): the saved public display name when set and valid, else the account's own name
+ *                  (owners.name) when valid. Never an email or phone. Skipped when neither is usable.
  *
- * Rows leave this file as { public_slug, listed_by_name, partner_key }. Owner ids are used only to match the two static
- * Partners cards that are owner accounts and never leave the server.
+ * Rows leave as { public_slug, listed_by_name, partner_key }. partner_key marks the two portal accounts that used to have
+ * static Partners entries (by owner id), so the page can keep their vehicles and notes on their dynamic card. Owner ids
+ * never leave the server. An owner without a public slug is omitted because the card needs its anchor.
  */
 import type { PortalD1 } from "./d1";
-import { validateDisplayName } from "./public-name";
+import { publicOwnerName } from "./public-name";
 import {
   PARTNER_OWNER_KEYS,
   type PartnerOwnerKey,
@@ -23,8 +21,8 @@ import {
 } from "../public/partner-owners";
 
 /**
- * Static entry key -> portal owner account (production ids). Those two cards carry their own cars and notes; every other
- * owner gets a plain card.
+ * Static entry key -> portal owner account (production ids, checked 2026-12-07 against the owners table):
+ *   mike-volkernick -> 5, vivek -> 3.
  */
 export const PARTNER_ACCOUNTS: Readonly<Record<PartnerOwnerKey, number>> = {
   "mike-volkernick": 5,
@@ -35,13 +33,12 @@ type OwnerQueryRow = {
   account: number;
   public_slug: string | null;
   display_name: string | null;
+  owner_name: string;
 };
 
-const SELECT_HEAD = `SELECT o.id AS account, o.public_slug AS public_slug, o.public_display_name AS display_name
+const SELECT_HEAD = `SELECT o.id AS account, o.public_slug AS public_slug, o.public_display_name AS display_name, o.name AS owner_name
   FROM owners o
- WHERE o.public_slug IS NOT NULL
-   AND o.public_display_name IS NOT NULL
-   AND TRIM(o.public_display_name) <> ''`;
+ WHERE o.public_slug IS NOT NULL`;
 
 function buildQuery(useRole: boolean, useStatus: boolean): string {
   const owns = useStatus
@@ -53,7 +50,7 @@ function buildQuery(useRole: boolean, useStatus: boolean): string {
 
 function missingColumn(error: unknown, column: string): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return new RegExp(`no such column:?\\s*(\\w+\\.)?${column}`, "i").test(message);
+  return new RegExp(`no such column:?\s*(\w+\.)?${column}`, "i").test(message);
 }
 
 function missingSchema(error: unknown): boolean {
@@ -79,27 +76,22 @@ async function queryOwners(db: PortalD1): Promise<OwnerQueryRow[]> {
 
 export async function loadPartnerOwnerRows(
   db: PortalD1,
-  options: { accounts?: Readonly<Record<PartnerOwnerKey, number>> } = {},
+  options: {
+    includeListings?: boolean;
+    accounts?: Readonly<Record<PartnerOwnerKey, number>>;
+  } = {},
 ): Promise<PartnerOwnerRow[]> {
   const accounts = options.accounts ?? PARTNER_ACCOUNTS;
   try {
-    const rows = await queryOwners(db);
     const out: PartnerOwnerRow[] = [];
-    for (const row of rows) {
+    for (const row of await queryOwners(db)) {
       if (!row.public_slug) continue;
-      // Strict: the saved name or nothing. validateDisplayName also rejects emails, phone numbers and web addresses.
-      const name = validateDisplayName(row.display_name);
-      if (!name.ok) continue;
+      const picked = publicOwnerName(row.owner_name, row.display_name);
+      if (!picked) continue;
       const key = PARTNER_OWNER_KEYS.find(
-        (candidate) =>
-          Number.isInteger(accounts[candidate]) &&
-          accounts[candidate] === Number(row.account),
+        (candidate) => Number.isInteger(accounts[candidate]) && accounts[candidate] === Number(row.account),
       );
-      out.push({
-        public_slug: row.public_slug,
-        listed_by_name: name.value,
-        partner_key: key ?? null,
-      });
+      out.push({ public_slug: row.public_slug, listed_by_name: picked.name, partner_key: key ?? null });
     }
     return out.sort(
       (a, b) =>
@@ -107,7 +99,6 @@ export async function loadPartnerOwnerRows(
         a.public_slug.localeCompare(b.public_slug),
     );
   } catch (error) {
-    // Before migration 0026 there is no name column and so no names to show.
     if (missingSchema(error)) return [];
     throw error;
   }

@@ -1,9 +1,9 @@
 /**
- * GET /api/public/partners: the owners listed on the Partners page. Unauthenticated, GET and HEAD only, no query
- * parameters read, nothing written. Returns every current owner account (see lib/portal/partner-owner-rows.ts) that has
- * set a public display name; owners without one are left out and nothing stands in for a missing name. Body:
- * { owners: [{ slug, name, partner }] }, sorted by name. Noindex, cached in the browser and at the edge for a minute so a
- * rename shows up quickly.
+ * GET /api/public/partners: the public names behind the Partners page. Unauthenticated, GET and HEAD only, no query
+ * parameters read. Not gated by MARKETPLACE_PUBLIC (the Partners page is already public), but it exposes only the owners
+ * who are on /partners/ today, plus, while MARKETPLACE_PUBLIC is "1", owners with a live Marketplace listing so the
+ * card's "Listed by" link has an anchor to land on. Body: { owners: [{ slug, name, partner }] }. Noindex, cached for a
+ * minute at the edge so a rename shows up quickly.
  */
 import type { PortalD1 } from "../portal/d1";
 import {
@@ -16,9 +16,7 @@ import {
   type PartnerOwnersResponse,
 } from "./partner-owners";
 
-export type PartnersEnv = { DB?: PortalD1 };
-
-const CACHE = "public, max-age=60, s-maxage=60";
+export type PartnersEnv = { DB?: PortalD1; MARKETPLACE_PUBLIC?: string };
 
 const BASE_HEADERS = {
   "content-type": "application/json; charset=utf-8",
@@ -52,14 +50,17 @@ export async function handlePartners(
     return reply(
       { owners: [] } satisfies PartnersResponseShape,
       200,
-      CACHE,
+      "public, s-maxage=60",
     );
   try {
-    const rows = await loadPartnerOwnerRows(env.DB, { accounts });
+    const rows = await loadPartnerOwnerRows(env.DB, {
+      includeListings: env.MARKETPLACE_PUBLIC === "1",
+      accounts,
+    });
     return reply(
       { owners: buildPartnerOwners(rows) } satisfies PartnersResponseShape,
       200,
-      CACHE,
+      "public, s-maxage=60",
     );
   } catch {
     return reply({ error: "server_error" }, 500, "no-store");

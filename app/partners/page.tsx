@@ -1,9 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+
 import { Fragment } from "react";
 
-import { OtherOwnerCards } from "@/components/partners/owner-cards";
-import { OwnerArticle, OwnerName } from "@/components/partners/owner-partner";
+import { DynamicOwnerCards } from "@/components/partners/owner-cards";
 import { Button } from "@/components/ui/button";
 import { SITE_NAME, socialMetadata } from "@/lib/seo";
 import { fleetPartners, planAccentBar, planAccentBorder } from "@/lib/site";
@@ -23,11 +23,6 @@ export const metadata: Metadata = {
 };
 
 export default function PartnersPage() {
-  // The live owner cards (static owner entries plus every other owner with a public display name) come first, then the
-  // static non-owner entries in their existing order.
-  const firstStaticIndex = fleetPartners.findIndex(
-    (partner) => !("ownerKey" in partner),
-  );
   return (
     <div className="mx-auto max-w-3xl px-4 py-14 sm:px-6 sm:py-20">
       <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
@@ -38,6 +33,10 @@ export default function PartnersPage() {
       </h1>
       <ul className="mt-10 grid gap-6">
         {fleetPartners.map((partner, index) => {
+          // Owner accounts (Mike, Vivek) are no longer fixed cards: they come from the dynamic owner list below.
+          if ("ownerKey" in partner) return null;
+          const firstStatic =
+            fleetPartners.findIndex((p) => !("ownerKey" in p)) === index;
           const cardClass = cn(
             "rounded-xl border-l-4 bg-navy-mid p-6 ring-1 ring-white/10 sm:p-8",
             planAccentBorder[partner.accent],
@@ -58,16 +57,10 @@ export default function PartnersPage() {
                   : null}
               </p>
               <h2 className="mt-2 text-2xl font-bold text-white">
-                {"ownerKey" in partner ? (
-                  <OwnerName ownerKey={partner.ownerKey} />
-                ) : (
-                  <>
-                    {partner.name}
-                    {"shortName" in partner && partner.shortName
-                      ? ` (${partner.shortName})`
-                      : null}
-                  </>
-                )}
+                {partner.name}
+                {"shortName" in partner && partner.shortName
+                  ? ` (${partner.shortName})`
+                  : null}
               </h2>
               {partner.note ? (
                 <p className="mt-4 text-base leading-relaxed text-white/75">
@@ -121,16 +114,10 @@ export default function PartnersPage() {
           );
           return (
             <Fragment key={partner.slug}>
-              {index === firstStaticIndex ? <OtherOwnerCards /> : null}
-              {"ownerKey" in partner ? (
-                <OwnerArticle ownerKey={partner.ownerKey} className={cardClass}>
-                  {body}
-                </OwnerArticle>
-              ) : (
-                <li>
-                  <article className={cardClass}>{body}</article>
-                </li>
-              )}
+              {firstStatic ? <DynamicOwnerCards /> : null}
+              <li>
+                <article className={cardClass}>{body}</article>
+              </li>
             </Fragment>
           );
         })}

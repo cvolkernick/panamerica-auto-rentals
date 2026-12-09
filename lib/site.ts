@@ -156,9 +156,10 @@ export type OwnerPlan = typeof managementPlan;
 export const fleetPartners = [
   {
     slug: "mike-volkernick",
-    // A portal owner account: the card shows only when the owner has set a public display name, and shows that name,
-    // read live from /api/public/partners. There is no static or fallback name.
+    // A portal owner account: the name shown is the owner's public name, read live from /api/public/partners.
+    // This is the safe fallback (the same first-name-plus-last-initial default), never the legal name.
     ownerKey: "mike-volkernick" as const,
+    name: "Mike V.",
     accent: "gold" as const,
     vehicles: [
       // Grok 2026-12-07 5:01 AM ET: the 2022 Model 3 and both Corollas are owner 6's now; this card is only Mike's 2020 Model 3.
@@ -171,6 +172,7 @@ export const fleetPartners = [
   {
     slug: "vivek",
     ownerKey: "vivek" as const,
+    name: "Vivek V.",
     accent: "red" as const,
     vehicles: ["Rivian R1S 2023"],
     note: "2023 Rivian R1S owner / partner.",
