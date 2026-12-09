@@ -405,8 +405,6 @@ describe("POST /owners/:id/payouts", () => {
       ["reference with a space", { ...base, reference: "XM TXN" }, "reference"],
       ["reference with a newline", { ...base, reference: "XM\nTXN" }, "reference"],
       ["reference with non-ASCII", { ...base, reference: "XM-é" }, "reference"],
-      ["zero amount", { ...base, amountCents: 0 }, "amountCents"],
-      ["negative amount", { ...base, amountCents: -5 }, "amountCents"],
       ["fractional amount", { ...base, amountCents: 10.5 }, "amountCents"],
       ["text amount", { ...base, amountCents: "ten" }, "amountCents"],
       ["bad month", { ...base, periodMonth: "2026-13" }, "periodMonth"],
@@ -442,6 +440,98 @@ describe("POST /owners/:id/payouts", () => {
     assert.equal(res.data?.reason, "period_closed");
     assert.equal(await count(env, "payouts"), 0);
     assert.equal(await count(env, "team_write_log", "action = 'owner_payout.create'"), 0);
+  });
+});
+
+describe("amount cap on POST /owners/:id/payouts", () => {
+  async function due(env: PortalEnv, month = MONTH): Promise<number> {
+    const res = await team(env, PAYOUT, "GET", stmtPath(CHRIS, month));
+    assert.equal(res.status, 200, res.text);
+    return Number(res.data?.amountDueCents);
+  }
+  async function counts(env: PortalEnv) {
+    return {
+      payouts: await count(env, "payouts"),
+      log: await count(env, "team_write_log", "action = 'owner_payout.create'"),
+    };
+  }
+
+  test("an amount above the current amount due is 422 amount_exceeds_due and writes nothing", async () => {
+    const { env } = await seed();
+    const owed = await due(env);
+    assert.ok(owed > 1);
+    const before = await counts(env);
+    for (const amount of [owed + 1, owed * 2]) {
+      const res = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(amount, "XM-OVER-" + amount));
+      assert.equal(res.status, 422, res.text);
+      assert.equal(res.data?.error, "amount_exceeds_due");
+      assert.equal(res.data?.amountDueCents, owed);
+      assert.equal(res.data?.amountCents, amount);
+    }
+    assert.deepEqual(await counts(env), before);
+    // Paying exactly what is owed is allowed.
+    assert.equal((await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(owed, "XM-EXACT"))).status, 201);
+  });
+
+  test("zero and negative amounts are 422 invalid_amount and write nothing", async () => {
+    const { env } = await seed();
+    const before = await counts(env);
+    for (const amount of [0, -1, -5000, "0", "-5", -0.5]) {
+      const res = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", { ...payoutBody(1000, "XM-ZERO"), amountCents: amount });
+      assert.equal(res.status, 422, String(amount) + ": " + res.text);
+      assert.equal(res.data?.error, "invalid_amount");
+    }
+    assert.deepEqual(await counts(env), before);
+  });
+
+  test("after a partial payout a second POST can pay the remainder, and one cent more is 422", async () => {
+    const { env } = await seed();
+    const owed = await due(env);
+    const part = Math.floor(owed / 3);
+    assert.ok(part > 0 && part < owed);
+    const first = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(part, "XM-PART-1"));
+    assert.equal(first.status, 201, first.text);
+
+    const remainder = await due(env);
+    assert.equal(remainder, owed - part);
+
+    const over = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(remainder + 1, "XM-PART-OVER"));
+    assert.equal(over.status, 422, over.text);
+    assert.equal(over.data?.error, "amount_exceeds_due");
+    assert.equal(over.data?.amountDueCents, remainder);
+    assert.equal(await count(env, "payouts"), 1);
+    assert.equal(await count(env, "team_write_log", "action = 'owner_payout.create'"), 1);
+
+    const second = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(remainder, "XM-PART-2"));
+    assert.equal(second.status, 201, second.text);
+    assert.equal(await due(env), 0);
+
+    // Nothing more is owed: any positive amount is refused.
+    const third = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(1, "XM-PART-3"));
+    assert.equal(third.status, 422);
+    assert.equal(third.data?.error, "amount_exceeds_due");
+    assert.equal(third.data?.amountDueCents, 0);
+  });
+
+  test("a retry with the same reference after the payout landed is still 409 duplicate_reference, not 422", async () => {
+    const { env } = await seed();
+    const owed = await due(env);
+    assert.equal((await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(owed, "XM-RETRY"))).status, 201);
+    const retry = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", payoutBody(owed, "XM-RETRY"));
+    assert.equal(retry.status, 409, retry.text);
+    assert.equal(retry.data?.reason, "duplicate_reference");
+  });
+
+  test("the cap is per period month: a payout for an earlier month is capped by that month's amount due", async () => {
+    const { env } = await seed();
+    const nov = await due(env, "2026-11");
+    assert.ok(nov > 0);
+    const res = await team(env, PAYOUT, "POST", "/owners/" + CHRIS + "/payouts", {
+      ...payoutBody(nov + 1, "XM-MONTH"),
+      periodMonth: "2026-11",
+    });
+    assert.equal(res.status, 422);
+    assert.equal(res.data?.error, "amount_exceeds_due");
   });
 });
 

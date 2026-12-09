@@ -163,6 +163,15 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
             f"Portal refused {method} {path}: a payout with this reference already exists. Nothing was saved. "
             f"Read the statement to see it. {resp.text[:200]}"
         )
+    if resp.status_code == 422 and _error_code(resp) == "amount_exceeds_due":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the payout is more than the owner is currently owed for that month. "
+            f"Nothing was saved. Read the owner balance again and use amountDueCents. {resp.text[:200]}"
+        )
+    if resp.status_code == 422 and _error_code(resp) == "invalid_amount":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a payout must be a positive whole number of cents. Nothing was saved."
+        )
     if resp.status_code == 403 and _error_reason(resp) == "expense_token_scope":
         raise CarConnectorError(
             f"Portal refused {method} {path}: the expense token can only read, propose expense batches, "

@@ -7,7 +7,9 @@
  * Only the payout token (PORTAL_TEAM_PAYOUT_TOKEN) reaches these, and only for the owner ids in
  * team-payout-scope.ts. Every other owner id answers 404 not_found, the same as an owner that does not exist.
  * The POST mirrors the admin owner-payout route (same validation, same anchor car, same ledger effect through
- * the same statement code) and adds a required, unique `reference` (the X Money transaction id). The payout and
+ * the same statement code) and adds a required, unique `reference` (the X Money transaction id). The amount is
+ * capped at the owner's current amountDueCents for the period month (422 amount_exceeds_due); zero or less is
+ * 422 invalid_amount. The payout and
  * its team_write_log row (action owner_payout.create) are written in one D1 batch.
  */
 import { getOwnerById, listOwnedCars, type CarRow } from "./db";
@@ -56,6 +58,45 @@ export function parsePayoutReference(value: unknown, fields: FieldErrors): strin
     return;
   }
   return text;
+}
+
+
+/**
+ * amountCents as a number when the body carries a plain number or a numeric string, else null. Used to answer
+ * 422 invalid_amount for zero and below before the admin parser turns it into a generic 400.
+ */
+function numericAmount(value: unknown): number | null {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  if (typeof value === "string" && /^-?\d+(\.\d+)?$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function invalidAmount(): Response {
+  return json(
+    { error: "invalid_amount", reason: "A payout must be a positive whole number of cents. Nothing was saved." },
+    422
+  );
+}
+
+/**
+ * The owner's current amount due for periodMonth, computed by the same fleetStatement() the GET route and the
+ * admin statement use: net to date, minus payouts through the month, plus owner repayments, floored at zero.
+ */
+async function currentAmountDue(db: PortalD1, cars: CarRow[], ownerId: number, periodMonth: string): Promise<number> {
+  const data = await fleetStatement(db, cars, periodMonth, currentMonthEastern(), ownerId);
+  return data.amountDueCents;
+}
+
+function amountExceedsDue(amountCents: number, amountDueCents: number): Response {
+  return json(
+    {
+      error: "amount_exceeds_due",
+      reason: "The payout is more than this owner is currently owed for that month. Nothing was saved.",
+      amountCents,
+      amountDueCents,
+    },
+    422
+  );
 }
 
 function isMissingReferenceColumn(error: unknown): boolean {
@@ -122,6 +163,8 @@ async function postPayout(
   }
   const record = raw as Record<string, unknown>;
   const reference = parsePayoutReference(record.reference, fields);
+  const amount = numericAmount(record.amountCents);
+  if (amount !== null && amount <= 0) return invalidAmount();
   const parsed = parsePayoutCreate(raw, currentMonthEastern());
   if (!parsed.ok) Object.assign(fields, parsed.fields);
   if (Object.keys(fields).length > 0 || !parsed.ok || reference === undefined) return validationError(fields);
@@ -140,6 +183,11 @@ async function postPayout(
     if (isMissingReferenceColumn(error)) return migrationPending();
     throw error;
   }
+
+  // Cap (Grok gate on #121): never record more than the owner is currently owed for the payout's period month.
+  // Checked after the duplicate-reference check, so a retry of a payout that already landed is still the plain 409.
+  const dueCents = await currentAmountDue(db, cars, ownerId, parsed.value.periodMonth);
+  if (parsed.value.amountCents > dueCents) return amountExceedsDue(parsed.value.amountCents, dueCents);
 
   const actorId = await teamActorId(db);
   if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);

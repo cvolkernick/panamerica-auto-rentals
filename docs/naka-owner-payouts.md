@@ -24,7 +24,8 @@ repayments. The month defaults to the current month (America/New_York).
 ```
 
 - `periodMonth`: this month or earlier, not before the owner's ledger start. `paidDate`: a real date, not before
-  the ledger start. `amountCents`: a positive whole number. `note`: same rules as the admin note (80 characters,
+  the ledger start. `amountCents`: a positive whole number, **at most the owner's current `amountDueCents` for
+  `periodMonth`** (see "Amount cap" below). `note`: same rules as the admin note (80 characters,
   no emails, no long digit runs). Unknown fields are refused.
 - `reference`: **required**. The X Money transaction id. Printable ASCII, no spaces, 1 to 256 characters. The
   note's 80-character and digit-run limits do not apply to it. It is case-sensitive and trimmed.
@@ -35,6 +36,24 @@ repayments. The month defaults to the current month (America/New_York).
 - The payout and its `team_write_log` row (`action: owner_payout.create`, the `X-Agent-Name`, car id of the anchor
   car, entity id = payout id, `after_json` with the owner id, fields and reference) are one D1 batch: a payout never
   lands unlogged.
+
+### Amount cap
+
+`amountCents` can never be more than what the owner is currently owed for the payout's `periodMonth`. The cap is the
+`amountDueCents` that `GET /owners/:id/fleet-statement?month=<periodMonth>` returns, computed by the same
+`fleetStatement()` (net to date, minus payouts through the month, plus owner repayments, floored at zero). So after a
+partial payout, the next POST can record at most the remainder.
+
+- More than that: `422 {"error":"amount_exceeds_due", amountCents, amountDueCents}`. Nothing is saved and no
+  write-log row is added.
+- Zero or negative: `422 {"error":"invalid_amount"}`. Nothing is saved and no write-log row is added.
+- Equal to the amount due is allowed.
+- The duplicate-reference check runs before the cap, so a retry of a payout that already landed is still the plain
+  `409 duplicate_reference`, even though the amount due is now lower.
+- Other malformed amounts (a fraction, text) stay `400 validation`.
+
+The cap is checked just before the insert, not inside the insert, so two POSTs sent at the same moment could both
+pass it. Naka sends one payout at a time.
 
 Other answers: `400 validation` (field errors), `409 period_closed` (the owner's books are closed through that
 month), `409 migration_pending` (0030 not applied; nothing saved), `404 not_found` (any owner id that is not

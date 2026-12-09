@@ -361,3 +361,18 @@ def test_owner_tools_are_registered_with_the_right_inputs():
         "owner_id", "period_month", "paid_date", "amount_cents", "reference", "note"}
     assert set(tools["panam_record_owner_payout"].inputSchema["required"]) == {
         "owner_id", "period_month", "paid_date", "amount_cents", "reference"}
+
+
+def test_amount_exceeds_due_is_a_clean_error():
+    body = {"error": "amount_exceeds_due", "amountCents": 200, "amountDueCents": 100}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.record_owner_payout(6, "2026-12", "2026-12-14", 200, "XM-1", transport=_transport(422, body))
+    assert "more than the owner is currently owed" in str(ei.value) and "Nothing was saved" in str(ei.value)
+    assert TOKEN not in str(ei.value)
+
+
+def test_invalid_amount_is_a_clean_error():
+    body = {"error": "invalid_amount"}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "XM-1", transport=_transport(422, body))
+    assert "positive whole number" in str(ei.value) and "Nothing was saved" in str(ei.value)
