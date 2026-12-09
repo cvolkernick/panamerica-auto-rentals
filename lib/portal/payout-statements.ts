@@ -26,7 +26,6 @@ import {
   tripStatementDate,
   type StatementTripInput,
 } from "./statement";
-import { reconcileTrip, type Reconcile } from "./reconcile";
 
 /** First day the payment-based method applies (Chris, 2026-12-09). */
 export const WHEELBASE_PAYMENT_CUTOVER = "2026-11-01";
@@ -72,8 +71,6 @@ export type PaymentLineInfo = {
    * line in its end month. False on every other line of the trip.
    */
   countsAsTrip: boolean;
-  /** Open, Settled or Flagged, with a one-line reason in owner terms (tax excluded), as the columns show. */
-  reconcile: Reconcile;
 };
 
 export type PaymentTripLine = StatementTripInput & { payment: PaymentLineInfo };
@@ -239,12 +236,6 @@ function paymentLines(
   const sortedMonths = [...months.keys()].sort();
   const endMonth = trip.endDate ? monthOf(trip.endDate) : null;
   const countMonth = endMonth !== null && months.has(endMonth) ? endMonth : sortedMonths[sortedMonths.length - 1];
-  // Same basis as the columns: owner income (tax excluded). Expected = the trip row's payout minus tax.
-  const depositedIncomeCents = deposited.reduce((sum, row) => sum + row.incomeCents, 0);
-  const reconcile = reconcileTrip(
-    { endDate: trip.endDate, tripPayoutCents: trip.incomeCents, depositedCents: depositedIncomeCents, pendingCount: pending.length },
-    today
-  );
   const lines: PaymentTripLine[] = [];
   let paidEarlier = 0;
   for (const month of sortedMonths) {
@@ -273,7 +264,6 @@ function paymentLines(
         ended,
         previousRateBps: isTrueUp && earlierRates.length > 0 ? earlierRates : null,
         countsAsTrip: month === countMonth,
-        reconcile,
       },
     });
     paidEarlier += entry.income;
