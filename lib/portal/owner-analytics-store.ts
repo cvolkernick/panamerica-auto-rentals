@@ -16,6 +16,7 @@ import { isMissingPayoutOwnerColumn } from "./car-history";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { inWindow, monthInWindow, ownerCarWindows, type OwnerCarWindow } from "./owner-car-windows";
 import { listOwnerRepayments, repaymentInputs } from "./owner-repayments";
+import { paymentInputsForTrips } from "./wheelbase-payments";
 import type {
   OwnerCarInput,
   OwnerDataInput,
@@ -284,8 +285,10 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
     paidDate: row.paid_date,
     amountCents: Number(row.amount_cents),
   }));
+  // FE-76: stored Wheelbase payments, so owner analytics count by deposit month like the statement.
+  const payments = await paymentInputsForTrips(db, trips);
   // Owner repayments (0022) are the owner's own entries; they count in the pooled balance.
   return repaymentRows
-    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows) }
-    : { cars, trips, expenses, payouts };
+    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments }
+    : { cars, trips, expenses, payouts, payments };
 }

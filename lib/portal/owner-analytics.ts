@@ -14,8 +14,10 @@
  */
 import { EXPENSE_CATEGORY_LABELS, isExpenseCategory, type ExpenseCategory } from "./expenses";
 import { summarizeFleet, type FleetRepaymentInput } from "./fleet-summary";
+import { expandPaymentTrips, type PaymentInput } from "./payout-statements";
 import {
   buildStatements,
+  tripStatementDate,
   nextMonth,
   statementForMonth,
   type MonthStatement,
@@ -90,6 +92,8 @@ export type OwnerDataInput = {
   payouts: OwnerPayoutInput[];
   /** Owner repayments (0022): count in the pooled balance. Absent before the migration. */
   repayments?: FleetRepaymentInput[];
+  /** FE-76: stored Wheelbase payments by booking id. Absent = trip-end rule for every trip. */
+  payments?: ReadonlyMap<string, readonly PaymentInput[]>;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -278,7 +282,15 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       incomeCents: trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0),
       hasPending: false,
       pendingPayoutCents: null,
+      passThroughCents: (trip.taxCents ?? 0) + (trip.deliveryCents ?? 0),
     }));
+    // FE-76: same payment-month lines as the owner statement (statement-store), clipped to the window.
+    const statementTrips = input.payments
+      ? expandPaymentTrips(tripInputs, input.payments, { today, floor: car.ledgerStart }).filter((trip) => {
+          const date = tripStatementDate(trip);
+          return date >= car.ledgerStart && (!car.windowEnd || date < car.windowEnd);
+        })
+      : tripInputs;
     const expenseInputs: StatementExpenseInput[] = expenses.map((expense) => ({
       id: expense.id,
       entryDate: expense.entryDate,
@@ -290,7 +302,7 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       car,
       trips,
       expenses,
-      statements: buildStatements({ trips: tripInputs, expenses: expenseInputs, payouts: [], lastMonth, currentMonth }),
+      statements: buildStatements({ trips: statementTrips, expenses: expenseInputs, payouts: [], lastMonth, currentMonth }),
       incomeTrips: trips.map((trip) => ({
         startDate: trip.startDate,
         endDate: trip.endDate,
@@ -377,7 +389,8 @@ function carMonth(owner: OwnerContext, ctx: CarContext, month: string): CarMonth
     ctx,
     statement,
     util,
-    tripCount: statement.trips.filter((trip) => trip.countsAsIncome).length,
+    // A payment-based trip has a line in each month with money; it counts once (see PaymentLineInfo.countsAsTrip).
+    tripCount: statement.trips.filter((trip) => trip.countsAsIncome && (!trip.payment || trip.payment.countsAsTrip)).length,
     revenueCents: statement.incomeCents,
     loggedExpenseCents: statement.expenseCents,
     feeCents: statement.managementFeeCents,

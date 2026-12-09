@@ -19,6 +19,10 @@ import type { PortalD1 } from "./d1";
 import { normalizeLoginEmail } from "./email";
 import { carLedgerStart } from "./ledger-start";
 import { feeForTrip, tripStatementDate, tripStatementMonth, type StatementTripInput } from "./statement";
+import { todayEastern } from "./ledger";
+import { applyMonthLocks, expandPaymentTrips, type MonthAdjustment } from "./payout-statements";
+import { listLocks } from "./statement-locks";
+import { paymentInputsForTrips } from "./wheelbase-payments";
 
 export const MANAGER_NAME_MAX = 80;
 export const MAX_SHARE_BPS = 10000;
@@ -390,9 +394,20 @@ export type AccrualTrip = {
   shareCents: number;
   /** The delivery part of shareCents. */
   deliveryShareCents: number;
+  /** FE-76: the date this line counts on (a Wheelbase payment month). Missing = end date. */
+  statementDate?: string;
+  /** FE-76: false on the extra monthly lines of a payment-based trip, so the trip is counted once. */
+  countsAsTrip?: boolean;
 };
 
-export type AccrualMonth = { month: string; tripCount: number; feeCents: number; shareCents: number };
+export type AccrualMonth = {
+  month: string;
+  tripCount: number;
+  feeCents: number;
+  shareCents: number;
+  /** FE-76: month-lock lines inside shareCents. Absent when none. */
+  adjustmentCents?: number;
+};
 export type AccrualCar = { carId: number; tripCount: number; feeCents: number; shareCents: number };
 
 export type ManagerAccrual = {
@@ -402,7 +417,14 @@ export type ManagerAccrual = {
   months: AccrualMonth[];
   cars: AccrualCar[];
   trips: AccrualTrip[];
+  /** FE-76: month-lock lines (held at amount paid / adjustment for a month). Absent when none. */
+  adjustments?: MonthAdjustment[];
 };
+
+/** Share of a fee that may be negative (a Wheelbase fee true-up), rounded half up on its size. */
+function signedShareCents(feeCents: number, shareBps: number): number {
+  return feeCents < 0 ? -managerShareCents(-feeCents, shareBps) : managerShareCents(feeCents, shareBps);
+}
 
 /**
  * Pure. Trips per car come in with the statement input shape. Only trips that count as
@@ -421,7 +443,8 @@ export function buildManagerAccrual(input: {
       if (!trip.countsAsIncome || !assignmentCovers(assignment, trip.startDate)) continue;
       const fee = feeForTrip(trip);
       const deliveryCents = Math.max(0, trip.deliveryCents ?? 0);
-      if (fee.feeCents <= 0 && deliveryCents <= 0) continue;
+      // A payment-based line can carry a negative fee true-up; it still counts.
+      if ((trip.payment ? fee.feeCents === 0 : fee.feeCents <= 0) && deliveryCents <= 0) continue;
       const shareBps = rateOn(input.rates, trip.startDate) ?? 0;
       const deliveryShareCents = managerShareCents(deliveryCents, shareBps);
       trips.push({
@@ -437,8 +460,10 @@ export function buildManagerAccrual(input: {
         feeCents: fee.feeCents,
         deliveryCents,
         shareBps,
-        shareCents: managerShareCents(fee.feeCents, shareBps) + deliveryShareCents,
+        shareCents: signedShareCents(fee.feeCents, shareBps) + deliveryShareCents,
         deliveryShareCents,
+        ...(trip.statementDate ? { statementDate: trip.statementDate } : {}),
+        ...(trip.payment && !trip.payment.countsAsTrip ? { countsAsTrip: false } : {}),
       });
     }
   }
@@ -452,18 +477,18 @@ export function buildManagerAccrual(input: {
   for (const trip of trips) {
     const month = tripStatementMonth(trip);
     const m = months.get(month) ?? { month, tripCount: 0, feeCents: 0, shareCents: 0 };
-    m.tripCount += 1;
+    if (trip.countsAsTrip !== false) m.tripCount += 1;
     m.feeCents += trip.feeCents;
     m.shareCents += trip.shareCents;
     months.set(month, m);
     const c = cars.get(trip.carId) ?? { carId: trip.carId, tripCount: 0, feeCents: 0, shareCents: 0 };
-    c.tripCount += 1;
+    if (trip.countsAsTrip !== false) c.tripCount += 1;
     c.feeCents += trip.feeCents;
     c.shareCents += trip.shareCents;
     cars.set(trip.carId, c);
   }
   return {
-    tripCount: trips.length,
+    tripCount: trips.filter((trip) => trip.countsAsTrip !== false).length,
     feeCents: trips.reduce((sum, trip) => sum + trip.feeCents, 0),
     accruedCents: trips.reduce((sum, trip) => sum + trip.shareCents, 0),
     months: [...months.values()].sort((a, b) => (a.month < b.month ? -1 : 1)),
@@ -872,7 +897,9 @@ type TripRow = {
 /** Same income rule as statement-store: counted income = payout - pass-through tax - delivery. */
 export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<number, StatementTripInput[]>> {
   const map = new Map<number, StatementTripInput[]>();
+  const today = todayEastern();
   for (const carId of [...new Set(carIds)]) {
+    const floor = await carLedgerStart(db, carId);
     const result = await db
       .prepare(
         `SELECT id, car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
@@ -880,11 +907,9 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
            FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
            ORDER BY COALESCE(end_date, start_date), id`
       )
-      .bind(carId, await carLedgerStart(db, carId))
+      .bind(carId, floor)
       .all<TripRow>();
-    map.set(
-      carId,
-      result.results.map((row) => ({
+    const inputs: StatementTripInput[] = result.results.map((row) => ({
         id: Number(row.id),
         platform: row.platform,
         externalTripId: row.external_trip_id,
@@ -899,18 +924,60 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
         deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents),
         hasPending: Number(row.has_pending) === 1,
         pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
-      }))
+        passThroughCents:
+          (row.tax_cents === null ? 0 : Number(row.tax_cents)) +
+          (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
+      }));
+    // FE-76: Wheelbase trips from the cutover accrue by deposit month (same lines as the owner statement).
+    map.set(
+      carId,
+      expandPaymentTrips(inputs, await paymentInputsForTrips(db, inputs), { today, floor }).filter(
+        (trip) => tripStatementDate(trip) >= floor
+      )
     );
   }
   return map;
 }
 
-export async function managerAccrual(db: PortalD1, rates: RateRow[], assignments: AssignmentRow[]) {
+/**
+ * A manager's accrual. With managerId, months locked at the share actually paid (statement_month_locks)
+ * stay at that amount and the difference is carried into the next month as an adjustment line.
+ */
+export async function managerAccrual(
+  db: PortalD1,
+  rates: RateRow[],
+  assignments: AssignmentRow[],
+  managerId?: number
+): Promise<ManagerAccrual> {
   const tripsByCar = await tripsForCars(
     db,
     assignments.map((row) => Number(row.car_id))
   );
-  return buildManagerAccrual({ rates, assignments, tripsByCar });
+  const accrual = buildManagerAccrual({ rates, assignments, tripsByCar });
+  if (managerId === undefined) return accrual;
+  return withManagerLocks(accrual, await listLocks(db, "manager", managerId));
+}
+
+/** Pure: fold month-lock lines into the accrual months. Total accrued is unchanged. */
+export function withManagerLocks(accrual: ManagerAccrual, locks: readonly { month: string; lockedCents: number }[]): ManagerAccrual {
+  if (locks.length === 0) return accrual;
+  const adjustments = applyMonthLocks(
+    accrual.months.map((row) => ({ month: row.month, cents: row.shareCents })),
+    locks
+  );
+  if (adjustments.length === 0) return accrual;
+  const months = new Map(accrual.months.map((row) => [row.month, { ...row }]));
+  for (const line of adjustments) {
+    const row = months.get(line.month) ?? { month: line.month, tripCount: 0, feeCents: 0, shareCents: 0 };
+    row.shareCents += line.cents;
+    row.adjustmentCents = (row.adjustmentCents ?? 0) + line.cents;
+    months.set(line.month, row);
+  }
+  return {
+    ...accrual,
+    months: [...months.values()].sort((a, b) => (a.month < b.month ? -1 : 1)),
+    adjustments,
+  };
 }
 
 // ---------- json ----------
