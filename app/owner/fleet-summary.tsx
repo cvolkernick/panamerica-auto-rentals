@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import type { FleetStatementJson } from "@/lib/portal/types";
 import { utilizationDetail } from "@/lib/portal/utilization";
 import { dollarsToCents, formatMonthLabel, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
+import { moneyToneClass } from "@/lib/portal/money-tone";
 
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
@@ -154,7 +155,7 @@ export function FleetSummary({
               Total P&amp;L, all cars · {monthLabel}
               {data.open ? " (month open)" : ""}
             </p>
-            <p className="mt-2 text-4xl font-bold text-white tabular-nums" data-fleet-net>
+            <p className={`mt-2 text-4xl font-bold tabular-nums ${moneyToneClass(totals.ownerNetCents)}`} data-fleet-net>
               {signed(totals.ownerNetCents)}
             </p>
             <p className="mt-1 text-sm text-white/65">Owner net for the month, after expenses and the Panamerica share.</p>
@@ -222,7 +223,7 @@ export function FleetSummary({
                       <dt className="text-white/70">Panamerica share</dt>
                       <dd className="text-right">{signed(-row.panamericaShareCents)}</dd>
                       <dt className="border-t border-white/10 pt-1 font-bold">Owner net</dt>
-                      <dd className="border-t border-white/10 pt-1 text-right font-bold">{signed(row.ownerNetCents)}</dd>
+                      <dd className={`border-t border-white/10 pt-1 text-right font-bold ${moneyToneClass(row.ownerNetCents)}`}>{signed(row.ownerNetCents)}</dd>
                     </dl>
                     {onOpenCar ? (
                       <button
@@ -245,7 +246,7 @@ export function FleetSummary({
                     <dt>Panamerica share</dt>
                     <dd className="text-right">{signed(-totals.panamericaShareCents)}</dd>
                     <dt className="border-t border-white/10 pt-1">Owner net</dt>
-                    <dd className="border-t border-white/10 pt-1 text-right">{signed(totals.ownerNetCents)}</dd>
+                    <dd className={`border-t border-white/10 pt-1 text-right ${moneyToneClass(totals.ownerNetCents)}`}>{signed(totals.ownerNetCents)}</dd>
                   </dl>
                 </li>
               </ul>
@@ -287,7 +288,7 @@ export function FleetSummary({
                         <td className="px-3 py-2 text-right">{formatUsdFromCents(row.grossCents)}</td>
                         <td className="px-3 py-2 text-right">{signed(-row.expenseCents)}</td>
                         <td className="px-3 py-2 text-right">{signed(-row.panamericaShareCents)}</td>
-                        <td className="px-3 py-2 text-right">{signed(row.ownerNetCents)}</td>
+                        <td className={`px-3 py-2 text-right ${moneyToneClass(row.ownerNetCents)}`}>{signed(row.ownerNetCents)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -297,7 +298,7 @@ export function FleetSummary({
                       <td className="px-3 py-3 text-right">{formatUsdFromCents(totals.grossCents)}</td>
                       <td className="px-3 py-3 text-right">{signed(-totals.expenseCents)}</td>
                       <td className="px-3 py-3 text-right">{signed(-totals.panamericaShareCents)}</td>
-                      <td className="px-3 py-3 text-right">{signed(totals.ownerNetCents)}</td>
+                      <td className={`px-3 py-3 text-right ${moneyToneClass(totals.ownerNetCents)}`}>{signed(totals.ownerNetCents)}</td>
                     </tr>
                   </tfoot>
                 </table>
@@ -310,7 +311,7 @@ export function FleetSummary({
             <dl className="mt-4 grid gap-3 text-sm text-white tabular-nums">
               <div className="flex justify-between gap-4">
                 <dt className="text-white/80">Fleet net through {monthLabel}</dt>
-                <dd>{signed(totals.netToDateCents)}</dd>
+                <dd className={moneyToneClass(totals.netToDateCents)}>{signed(totals.netToDateCents)}</dd>
               </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-white/80">Payouts made</dt>
@@ -318,12 +319,12 @@ export function FleetSummary({
               </div>
               <div className="flex justify-between gap-4 border-t border-white/10 pt-3 text-base font-bold" data-fleet-due>
                 <dt>{data.balanceCents < 0 ? "Amount due (shortfall still being covered)" : "Net amount due, all cars"}</dt>
-                <dd>{formatUsdFromCents(data.amountDueCents)}</dd>
+                <dd className={moneyToneClass(data.amountDueCents)}>{formatUsdFromCents(data.amountDueCents)}</dd>
               </div>
               {data.balanceCents < 0 ? (
                 <div className="flex justify-between gap-4 text-white/70">
                   <dt>Shortfall carried forward</dt>
-                  <dd>{signed(data.balanceCents)}</dd>
+                  <dd className={moneyToneClass(data.balanceCents)}>{signed(data.balanceCents)}</dd>
                 </div>
               ) : null}
             </dl>
