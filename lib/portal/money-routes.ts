@@ -1,5 +1,6 @@
 import { ownerCarArchive } from "./car-archive";
 import { getCarById, getOwnerById, listOwnedCars } from "./db";
+import { payoutAnchorCar, payoutLedgerStartErrors } from "./owner-payouts";
 import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
@@ -7,7 +8,7 @@ import { ownerExpenseView, ownerFleetStatementView, ownerReportView, ownerStatem
 import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
-import { beforeLedgerStartMessage, carLedgerStart, ledgerStartGuard } from "./ledger-start";
+import { ledgerStartGuard } from "./ledger-start";
 import {
   assignImportLine,
   carMoneyReport,
@@ -377,14 +378,10 @@ async function ownerPayoutRoutes(
   if (!body.ok) return body.response;
   const parsed = parsePayoutCreate(body.value, currentMonthEastern());
   if (!parsed.ok) return validationError(parsed.fields);
-  const anchor = cars.reduce((low, car) => (Number(car.id) < Number(low.id) ? car : low));
+  const anchor = payoutAnchorCar(cars);
   // A payout dated before every car's ledger start would never count.
-  const starts = await Promise.all(cars.map((car) => carLedgerStart(db, Number(car.id))));
-  const earliest = starts.reduce((low, value) => (value < low ? value : low));
-  const fields: Record<string, string> = {};
-  if (parsed.value.periodMonth < earliest.slice(0, 7)) fields.periodMonth = beforeLedgerStartMessage(earliest);
-  if (parsed.value.paidDate < earliest) fields.paidDate = beforeLedgerStartMessage(earliest);
-  if (Object.keys(fields).length > 0) return validationError(fields);
+  const ledgerErrors = await payoutLedgerStartErrors(db, cars, parsed.value);
+  if (ledgerErrors) return validationError(ledgerErrors);
   let id: number;
   try {
     id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);

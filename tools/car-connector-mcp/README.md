@@ -66,8 +66,14 @@ one item per car in car-id order. `owner_type` is `company` when the car's owner
 account (Panamerica-owned) and `client` otherwise. No owner names, no emails, and no phone
 numbers are returned; map `contact_ref` to a contact in your own address book.
 
+Owner payout tools (payout token only, see `docs/naka-owner-payouts.md`):
+`panam_get_owner_balance(owner_id, month?)` (`GET /owners/:id/fleet-statement`) and
+`panam_record_owner_payout(owner_id, period_month, paid_date, amount_cents, reference, note?)`
+(`POST /owners/:id/payouts`, `reference` = the X Money transaction id, unique). They work only for the owner ids
+the server allow-lists, and the payout token can call nothing else.
+
 Not available, on purpose: creating or deleting cars, moving a car to another owner,
-payouts, period close, owner records (car data carries `ownerId` only), guest data,
+payouts (apart from the payout-token tools above), period close, owner records (car data carries `ownerId` only), guest data,
 manager emails or phone numbers, assigning or changing a car's manager,
 and `commission` expenses (the management fee is computed by the statement from trip
 income; existing commission rows are admin-only). Each entry is capped at 5,000,000

@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-05",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches",
+  updated: "2026-12-09",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -113,6 +113,17 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     summary: "Read today's manager for every car, to route car questions to the right person.",
   },
   {
+    name: "panam_get_owner_balance",
+    access: "read",
+    summary: "Payout token only: read what one allow-listed owner account is owed (amount due, balance, payouts).",
+  },
+  {
+    name: "panam_record_owner_payout",
+    access: "write",
+    summary:
+      "Payout token only: record one owner payout with its X Money transaction id as a unique reference. Only for the allow-listed owner id; a repeated reference is refused.",
+  },
+  {
     name: "panam_get_write_log",
     access: "read",
     summary: "Read recent connector writes with the agent name, action, before and after.",
@@ -133,7 +144,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Deleting expenses or income an admin entered.",
   "Creating or deleting cars, or moving a car to another owner.",
   "Owners, invites, logins, or trip imports.",
-  "Payouts, period close, or changing the fee tiers.",
+  "Payouts for any owner except the one allow-listed for the payout token, period close, or changing the fee tiers.",
 ];
 
 /** Rules every write follows. */
@@ -144,6 +155,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Each car is self-contained. Nothing moves between cars.",
   "Access needs the team service token. Requests are rate limited.",
   "A read-only team token can use the read tools only. Write tools answer with a read-only error and nothing is saved or logged.",
+  "The payout token can do two things only: read the fleet statement of an allow-listed owner and record that owner's payout. It cannot reach any other owner, car, expense or income route, and a repeated reference is refused.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
 ];
 
