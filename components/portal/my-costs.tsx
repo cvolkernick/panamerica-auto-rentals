@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
@@ -232,7 +232,118 @@ export function ChangeAmountForm({
   );
 }
 
+// ---------- ROI before / after your costs (Chris 2026-12-09 6:09 AM ET) ----------
+
+export type RoiMode = "standard" | "costs";
+
+/** The ROI choice lives in the URL (?roi=standard | ?roi=costs), never on the server. */
+export const ROI_PARAM = "roi";
+
+export function parseRoiMode(value: string | null | undefined): RoiMode | null {
+  return value === "standard" || value === "costs" ? value : null;
+}
+
+/** Default: after costs when the owner has entered costs on this car, otherwise Standard. */
+export function defaultRoiMode(hasEntries: boolean): RoiMode {
+  return hasEntries ? "costs" : "standard";
+}
+
+export function resolveRoiMode(urlValue: string | null | undefined, hasEntries: boolean): RoiMode {
+  return parseRoiMode(urlValue) ?? defaultRoiMode(hasEntries);
+}
+
+const roiListeners = new Set<() => void>();
+
+function subscribeRoi(listener: () => void): () => void {
+  roiListeners.add(listener);
+  window.addEventListener("popstate", listener);
+  return () => {
+    roiListeners.delete(listener);
+    window.removeEventListener("popstate", listener);
+  };
+}
+
+function readRoiParam(): string | null {
+  return new URLSearchParams(window.location.search).get(ROI_PARAM);
+}
+
+/** The ROI choice from the URL, shared by every ROI on the page (car page and Account page). */
+export function useRoiMode(hasEntries: boolean): [RoiMode, (next: RoiMode) => void] {
+  const raw = useSyncExternalStore(subscribeRoi, readRoiParam, () => null);
+  const setMode = (next: RoiMode) => {
+    const url = new URL(window.location.href);
+    url.searchParams.set(ROI_PARAM, next);
+    window.history.replaceState(window.history.state, "", url.toString());
+    for (const listener of roiListeners) listener();
+  };
+  return [resolveRoiMode(raw, hasEntries), setMode];
+}
+
+const roiToggleBase = "h-9 rounded-md px-3 font-heading text-[0.7rem] tracking-[0.14em] uppercase ring-1";
+
+/** Same pattern and labels as the owner statement toggle: Standard / Including my costs. */
+export function RoiModeToggle({ mode, onChange }: { mode: RoiMode; onChange?: (next: RoiMode) => void }) {
+  return (
+    <div role="radiogroup" aria-label="ROI view" data-roi-toggle className="flex flex-wrap gap-1.5">
+      {(
+        [
+          ["standard", "Standard"],
+          ["costs", "Including my costs"],
+        ] as const
+      ).map(([key, text]) => (
+        <button
+          key={key}
+          type="button"
+          role="radio"
+          aria-checked={mode === key}
+          onClick={() => onChange?.(key)}
+          className={roiToggleBase + " " + (mode === key ? "bg-gold text-navy ring-gold" : "bg-transparent text-white ring-white/25 hover:bg-white/10")}
+        >
+          {text}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export type Editing = { kind: "none" } | { kind: "add" } | { kind: "correct"; entryId: number } | { kind: "change"; entryId: number };
+
+function EntryActions({
+  entry,
+  ended,
+  readOnly,
+  className,
+  onEdit,
+  onRemove,
+}: {
+  entry: OwnerCostEntryJson;
+  ended: boolean;
+  /** Past owner: corrections and amount changes stay available for entries inside their ownership period; add and remove do not. */
+  readOnly: boolean;
+  className: string;
+  onEdit?: (next: Editing) => void;
+  onRemove?: (entryId: number) => void;
+}) {
+  const canCorrect = !readOnly || entry.correctable;
+  if (!canCorrect) return null;
+  return (
+    <span className={className}>
+      {entry.frequency !== "once" && !ended ? (
+        <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "change", entryId: entry.id })}>
+          Change amount
+        </button>
+      ) : null}
+      <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "correct", entryId: entry.id })}>
+        Correct
+      </button>
+      {readOnly ? null : (
+        <button type="button" className={ghostButton} onClick={() => onRemove?.(entry.id)}>
+          Remove
+        </button>
+      )}
+    </span>
+  );
+}
 
 function Line({ label, value, strong, tone }: { label: string; value: string; strong?: boolean; tone?: "neg" | "pos" }) {
   return (
@@ -255,9 +366,14 @@ export function MyCostsView({
   onCorrect,
   onChangeAmount,
   onRemove,
+  roiMode,
+  onRoiMode,
 }: {
   data: OwnerCostsJson;
   ownerShareCents: number;
+  /** ROI view; defaults to after costs when the owner has entries. */
+  roiMode?: RoiMode;
+  onRoiMode?: (next: RoiMode) => void;
   editing?: Editing;
   busy?: boolean;
   error?: string;
@@ -270,6 +386,9 @@ export function MyCostsView({
   const monthName = formatMonthLabel(data.month);
   const monthNet = netAfterCostsCents(ownerShareCents, data.monthCosts.totalCents);
   const life = data.lifetime;
+  const roiView = roiMode ?? defaultRoiMode(data.entries.length > 0);
+  const after = roiView === "costs";
+  const shownRoi = after ? life.roiAfterCosts : life.roiBeforeCosts;
   const cancel = () => onEdit?.({ kind: "none" });
   return (
     <section data-my-costs aria-labelledby="my-costs-title" className="mt-6 min-w-0 rounded-lg bg-navy-mid p-4 ring-1 ring-white/10 sm:p-5">
@@ -290,6 +409,13 @@ export function MyCostsView({
           </button>
         )}
       </div>
+
+      {data.readOnly ? (
+        <Note tone="hint" testId="past-owner-note">
+          This car is no longer yours. You can still correct costs from your ownership period, or change their amount. You can&apos;t add or
+          remove costs here. Only you see these costs.
+        </Note>
+      ) : null}
 
       {data.notes.insuranceOverlap ? (
         <Note tone="info" testId="insurance-overlap-note">
@@ -321,21 +447,7 @@ export function MyCostsView({
                   {FREQUENCY_LABEL[entry.frequency]} ·{" "}
                   {entry.frequency === "once" ? longDate(entry.startDate) : longDate(entry.startDate) + " – " + (entry.endDate ? longDate(entry.endDate) : "ongoing")}
                 </p>
-                {data.readOnly ? null : (
-                  <span className="mt-2 flex flex-wrap gap-1.5">
-                    {entry.frequency !== "once" && !ended ? (
-                      <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "change", entryId: entry.id })}>
-                        Change amount
-                      </button>
-                    ) : null}
-                    <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "correct", entryId: entry.id })}>
-                      Correct
-                    </button>
-                    <button type="button" className={ghostButton} onClick={() => onRemove?.(entry.id)}>
-                      Remove
-                    </button>
-                  </span>
-                )}
+                <EntryActions entry={entry} ended={ended} readOnly={data.readOnly} className="mt-2 flex flex-wrap gap-1.5" onEdit={onEdit} onRemove={onRemove} />
               </li>
             );
           })}
@@ -370,21 +482,7 @@ export function MyCostsView({
                         : longDate(entry.startDate) + " – " + (entry.endDate ? longDate(entry.endDate) : "ongoing")}
                     </td>
                     <td className="py-2 pl-3">
-                      {data.readOnly ? null : (
-                        <span className="flex flex-wrap justify-end gap-1.5">
-                          {entry.frequency !== "once" && !ended ? (
-                            <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "change", entryId: entry.id })}>
-                              Change amount
-                            </button>
-                          ) : null}
-                          <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "correct", entryId: entry.id })}>
-                            Correct
-                          </button>
-                          <button type="button" className={ghostButton} onClick={() => onRemove?.(entry.id)}>
-                            Remove
-                          </button>
-                        </span>
-                      )}
+                      <EntryActions entry={entry} ended={ended} readOnly={data.readOnly} className="flex flex-wrap justify-end gap-1.5" onEdit={onEdit} onRemove={onRemove} />
                     </td>
                   </tr>
                 );
@@ -424,17 +522,24 @@ export function MyCostsView({
           </dl>
         </div>
         <div data-roi-after-costs>
-          <p className="font-heading text-xs tracking-[0.16em] text-gold uppercase">Lifetime P&amp;L after your costs</p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-heading text-xs tracking-[0.16em] text-gold uppercase">
+              {after ? "Lifetime P&L after your costs" : "Lifetime P&L before your costs"}
+            </p>
+            <RoiModeToggle mode={roiView} onChange={onRoiMode} />
+          </div>
           <dl className="mt-2">
             <Line label={"Lifetime net since " + longDate(life.fromDate)} value={usd(life.statementNetCents)} />
-            <Line label="Your costs" value={"(" + formatUsdFromCents(life.costCents) + ")"} />
-            <Line label="Net after your costs" value={usd(life.netAfterCostsCents)} strong tone={life.netAfterCostsCents < 0 ? "neg" : "pos"} />
-            {life.roiAfterCosts ? (
-              <Line label="ROI after your costs" value={life.roiAfterCosts.percentLabel} strong tone={life.roiAfterCosts.ratio < 0 ? "neg" : "pos"} />
+            {after ? <Line label="Your costs" value={"(" + formatUsdFromCents(life.costCents) + ")"} /> : null}
+            {after ? (
+              <Line label="Net after your costs" value={usd(life.netAfterCostsCents)} strong tone={life.netAfterCostsCents < 0 ? "neg" : "pos"} />
+            ) : null}
+            {shownRoi ? (
+              <Line label={after ? "ROI after your costs" : "ROI before your costs"} value={shownRoi.percentLabel} strong tone={shownRoi.ratio < 0 ? "neg" : "pos"} />
             ) : null}
           </dl>
           <p className="mt-2 text-xs leading-relaxed text-white/55">
-            {life.roiAfterCosts ? life.roiAfterCosts.label : "Add a purchase price on your Account page to see ROI after your costs."}
+            {shownRoi ? shownRoi.label : "Add a purchase price on your Account page to see ROI."}
           </p>
         </div>
       </div>
@@ -485,6 +590,8 @@ export function MyCosts({ carId, month, ownerShareCents }: { carId: number; mont
     };
   }, [base, month, reload]);
 
+  const [roiMode, setRoiMode] = useRoiMode(data ? data.entries.length > 0 : false);
+
   if (!data) return null;
 
   async function send(path: string, method: string, body?: unknown) {
@@ -504,6 +611,8 @@ export function MyCosts({ carId, month, ownerShareCents }: { carId: number; mont
     <MyCostsView
       data={data}
       ownerShareCents={ownerShareCents}
+      roiMode={roiMode}
+      onRoiMode={setRoiMode}
       editing={editing}
       busy={busy}
       error={error}

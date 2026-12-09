@@ -4,7 +4,9 @@ import { describe, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
-import { dollarsToCents, MyCostsView, StatementOwnerCosts } from "../../components/portal/my-costs";
+import { dollarsToCents, MyCostsView, parseRoiMode, resolveRoiMode, StatementOwnerCosts } from "../../components/portal/my-costs";
+import { AccountRoiView } from "../../components/portal/account-roi";
+import { buildCarRoi } from "../../lib/portal/roi";
 import type { OwnerCostsJson } from "../../lib/portal/owner-costs-store";
 
 function fixture(over: Partial<OwnerCostsJson> = {}): OwnerCostsJson {
@@ -15,12 +17,13 @@ function fixture(over: Partial<OwnerCostsJson> = {}): OwnerCostsJson {
     today: "2026-12-09",
     readOnly: false,
     window: { start: "2026-11-01", end: null },
+    windows: [{ start: "2026-11-01", end: null }],
     entries: [
-      { id: 1, name: "GPS tracker", category: null, amountCents: 2000, startDate: "2026-11-05", frequency: "monthly", endDate: null, replacesId: null, looksLikeInsurance: false, looksLikeLoan: false },
+      { id: 1, name: "GPS tracker", category: null, amountCents: 2000, startDate: "2026-11-05", frequency: "monthly", endDate: null, replacesId: null, looksLikeInsurance: false, looksLikeLoan: false, correctable: true },
     ],
     notes: { insuranceOverlap: null, loan: null },
     monthCosts: { lines: [{ entryId: 1, name: "GPS tracker", date: "2026-11-05", amountCents: 2000 }], totalCents: 2000 },
-    lifetime: { fromDate: "2026-11-01", throughDate: "2026-12-09", statementNetCents: 100000, costCents: 4000, netAfterCostsCents: 96000, purchasePriceCents: 2000000, roiAfterCosts: null },
+    lifetime: { fromDate: "2026-11-01", throughDate: "2026-12-09", statementNetCents: 100000, costCents: 4000, netAfterCostsCents: 96000, purchasePriceCents: 2000000, roiBeforeCosts: null, roiAfterCosts: null },
     ...over,
   };
 }
@@ -57,10 +60,7 @@ describe("My costs section", () => {
     assert.match(html, /principal, which builds equity/);
   });
 
-  test("a past owner's section is read-only (no add, correct or remove buttons)", () => {
-    const html = render(createElement(MyCostsView, { data: fixture({ readOnly: true }), ownerShareCents: 0 }));
-    assert.doesNotMatch(html, /Add a cost|Correct|Remove/);
-  });
+
 
   test("statement section lists the month's costs and the Net after your costs total", () => {
     const html = render(createElement(StatementOwnerCosts, { data: fixture(), monthNetCents: 30000 }));
@@ -73,5 +73,67 @@ describe("My costs section", () => {
     assert.equal(dollarsToCents("$1,234.5"), 123450);
     assert.equal(dollarsToCents("0"), null);
     assert.equal(dollarsToCents("1.234"), null);
+  });
+});
+
+describe("ROI before / after your costs toggle", () => {
+  const roi = (net: number, label: string) => buildCarRoi(net, 2000000, "2026-11-01") && { ...buildCarRoi(net, 2000000, "2026-11-01"), label };
+
+  test("URL value wins; otherwise after costs when the owner has entries, else Standard", () => {
+    assert.equal(resolveRoiMode("standard", true), "standard");
+    assert.equal(resolveRoiMode("costs", false), "costs");
+    assert.equal(resolveRoiMode(null, true), "costs");
+    assert.equal(resolveRoiMode(null, false), "standard");
+    assert.equal(resolveRoiMode("bogus", false), "standard");
+    assert.equal(parseRoiMode("x"), null);
+  });
+
+  test("car page: Standard shows ROI before costs, Including my costs shows ROI after costs, same toggle labels as the statement", () => {
+    const data = fixture();
+    data.lifetime.roiBeforeCosts = roi(100000, "before label");
+    data.lifetime.roiAfterCosts = roi(96000, "after label");
+    const std = renderToStaticMarkup(createElement(MyCostsView, { data, ownerShareCents: 0, roiMode: "standard" }));
+    assert.match(std, /ROI before your costs/);
+    assert.match(std, /before label/);
+    assert.doesNotMatch(std, /after label/);
+    assert.match(std, />Standard</);
+    assert.match(std, />Including my costs</);
+    const after = renderToStaticMarkup(createElement(MyCostsView, { data, ownerShareCents: 0, roiMode: "costs" }));
+    assert.match(after, /ROI after your costs/);
+    assert.match(after, /after label/);
+    // no explicit mode: entries exist, so after costs
+    const dflt = renderToStaticMarkup(createElement(MyCostsView, { data, ownerShareCents: 0 }));
+    assert.match(dflt, /after label/);
+  });
+
+  test("Account page: toggle between ROI before and after costs; no toggle before My costs is available", () => {
+    const standard = buildCarRoi(100000, 2000000, "2026-11-01");
+    const none = renderToStaticMarkup(createElement(AccountRoiView, { carId: 7, standardRoi: standard, costs: null, mode: "costs" }));
+    assert.doesNotMatch(none, /data-roi-toggle/);
+    assert.match(none, />ROI</);
+    const data = fixture();
+    data.lifetime.roiAfterCosts = roi(96000, "after label");
+    const std = renderToStaticMarkup(createElement(AccountRoiView, { carId: 7, standardRoi: standard, costs: data, mode: "standard" }));
+    assert.match(std, /data-account-roi="standard"/);
+    assert.match(std, /ROI before your costs/);
+    assert.match(std, new RegExp(standard.percentLabel.replace(".", "\\.")));
+    const after = renderToStaticMarkup(createElement(AccountRoiView, { carId: 7, standardRoi: standard, costs: data, mode: "costs" }));
+    assert.match(after, /data-account-roi="costs"/);
+    assert.match(after, /ROI after your costs/);
+    assert.match(after, /after label/);
+  });
+
+  test("past owner view: correct and change amount stay, add and remove go, with a note", () => {
+    const data = fixture({ readOnly: true });
+    const html = renderToStaticMarkup(createElement(MyCostsView, { data, ownerShareCents: 0 }));
+    assert.match(html, /past-owner-note/);
+    assert.match(html, />Correct</);
+    assert.match(html, />Change amount</);
+    assert.doesNotMatch(html, />Remove</);
+    assert.doesNotMatch(html, /Add a cost/);
+    const locked = fixture({ readOnly: true });
+    locked.entries[0].correctable = false;
+    const html2 = renderToStaticMarkup(createElement(MyCostsView, { data: locked, ownerShareCents: 0 }));
+    assert.doesNotMatch(html2, />Correct</);
   });
 });

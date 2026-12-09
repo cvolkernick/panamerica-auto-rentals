@@ -109,7 +109,7 @@ describe("insurance double-coverage heads-up", () => {
 });
 
 type Summary = {
-  entries: { id: number; name: string; amountCents: number; startDate: string; endDate: string | null; replacesId: number | null }[];
+  entries: { id: number; name: string; amountCents: number; startDate: string; endDate: string | null; replacesId: number | null; correctable?: boolean }[];
   readOnly: boolean;
   notes: { insuranceOverlap: string | null; loan: string | null };
   monthCosts: { totalCents: number; lines: { date: string; amountCents: number }[] };
@@ -275,13 +275,80 @@ describe("My costs API", () => {
     assert.equal(s.readOnly, true);
     assert.equal(s.entries[0].name, SECRET);
     assert.equal(s.monthCosts.totalCents, 2000);
+    const id = s.entries[0].id;
+    // ...but the old owner can still correct it and change its amount (Chris 2026-12-09 6:07 AM ET).
+    assert.equal(s.entries[0].correctable, true);
+    const fixed = await call(a, "PATCH", base + "/" + id, { amountCents: 2200 });
+    assert.equal(fixed.status, 200, fixed.text);
+    assert.equal((fixed.data as { entry: { amountCents: number } }).entry.amountCents, 2200);
+    // Changing the amount keeps history: the old entry ends the day before, and the new one stops at the end of
+    // the old owner's period (transfer 2026-12-01), so it never runs into the new owner's time.
+    const changed = await call(a, "POST", base + "/" + id + "/change-amount", { amountCents: 2500, effectiveDate: "2026-11-20" });
+    assert.equal(changed.status, 201, changed.text);
+    const c2 = changed.data as unknown as { ended: { endDate: string }; entry: { startDate: string; endDate: string | null } };
+    assert.equal(c2.ended.endDate, "2026-11-19");
+    assert.deepEqual({ start: c2.entry.startDate, end: c2.entry.endDate }, { start: "2026-11-20", end: "2026-11-30" });
+    // An amount change dated after the transfer is outside the old owner's period. (Use the new segment, which
+    // still runs to the end of the old owner's period.)
+    const segId = (changed.data as unknown as { entry: { id: number } }).entry.id;
+    const late = await call(a, "POST", base + "/" + segId + "/change-amount", { amountCents: 2600, effectiveDate: "2026-12-05" });
+    assert.equal(late.status, 409, late.text);
+    assert.equal((late.data as { reason: string }).reason, "outside_ownership");
+    // Correcting the start date to after the transfer is rejected too.
+    const moved = await call(a, "PATCH", base + "/" + segId, { startDate: "2026-12-03" });
+    assert.equal(moved.status, 409, moved.text);
+    assert.equal((moved.data as { reason: string }).reason, "outside_ownership");
+    // Add and Remove stay closed for a past owner.
+    assert.equal((await call(a, "DELETE", base + "/" + id)).status, 409);
+
     const dec = (await call(a, "GET", base + "?month=2026-12")).data as unknown as Summary;
     assert.equal(dec.monthCosts.totalCents, 0);
-    assert.equal(dec.lifetime.costCents, 2000);
+    // Lifetime inside the old owner's period: Nov 5 at the corrected 2200, plus Nov 20 at the new 2500.
+    assert.equal(dec.lifetime.costCents, 4700);
     assert.equal((await call(a, "POST", base, { name: "x", amountCents: 1, startDate: "2026-11-05", frequency: "once" })).status, 409);
 
     // The new owner adds their own; the old owner never sees it.
-    await addCost(c, car, { name: "New owner GPS", amountCents: 1500, startDate: "2026-12-02", frequency: "monthly" });
+    const newId = await addCost(c, car, { name: "New owner GPS", amountCents: 1500, startDate: "2026-12-02", frequency: "monthly" });
     assert.ok(!(await call(a, "GET", base + "?month=2026-12")).text.includes("New owner GPS"));
+
+    // The new owner cannot see or edit the old owner's entries, and other owners and admins cannot either.
+    for (const env of [c, as(fx, OWNER_B), as(fx, ADMIN), as(fx, MGR_ONLY)]) {
+      for (const res of [
+        await call(env, "PATCH", base + "/" + id, { amountCents: 1 }),
+        await call(env, "POST", base + "/" + id + "/change-amount", { amountCents: 1, effectiveDate: "2026-11-20" }),
+      ]) {
+        assert.equal(res.status, 404, res.text);
+        assert.ok(!res.text.includes(SECRET));
+      }
+    }
+    // The old owner cannot edit the new owner's entry.
+    assert.equal((await call(a, "PATCH", base + "/" + newId, { amountCents: 1 })).status, 404);
+    // The new owner can edit their own entry (they hold the car).
+    assert.equal((await call(c, "PATCH", base + "/" + newId, { amountCents: 1600 })).status, 200);
+  });
+});
+
+describe("past owner: entries dated outside their ownership period", () => {
+  test("an old owner's entry that starts after the transfer can't be corrected or changed", async () => {
+    const fx = await seed();
+    const a = as(fx, OWNER_A);
+    const car = fx.ids.carA1;
+    const base = "/api/portal/cars/" + car + "/my-costs";
+    await moveCarOwner(fx.db, car, fx.ids.c, "2026-12-01");
+    // Planted directly (the API would not let a past owner add one): starts after A's period ended.
+    const planted = await fx.db
+      .prepare(
+        "INSERT INTO owner_private_costs (owner_id, car_id, name, amount_cents, start_date, frequency) VALUES (?, ?, 'Late entry', 1000, '2026-12-10', 'monthly')"
+      )
+      .bind(fx.ids.a, car)
+      .run();
+    const id = Number(planted.meta.last_row_id);
+    const list = (await call(a, "GET", base + "?month=2026-12")).data as unknown as Summary;
+    assert.equal(list.entries.find((e) => e.id === id)?.correctable, false);
+    const patch = await call(a, "PATCH", base + "/" + id, { amountCents: 1100 });
+    assert.equal(patch.status, 409, patch.text);
+    assert.equal((patch.data as { reason: string }).reason, "outside_ownership");
+    const change = await call(a, "POST", base + "/" + id + "/change-amount", { amountCents: 1100, effectiveDate: "2026-12-20" });
+    assert.equal(change.status, 409, change.text);
   });
 });
