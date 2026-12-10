@@ -18,7 +18,7 @@ export type ConnectorTool = {
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
   updated: "2026-12-09",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -124,6 +124,27 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
       "Payout token only: record one owner payout with its X Money transaction id as a unique reference. Only for the allow-listed owner id; a repeated reference is refused.",
   },
   {
+    name: "panam_list_renter_charges",
+    access: "read",
+    summary: "Full token only: list renter charges with totals (paid versus open), by renter, car, booking, platform or status.",
+  },
+  { name: "panam_get_renter_charge", access: "read", summary: "Full token only: read one renter charge with its card attempts." },
+  {
+    name: "panam_create_renter_charge",
+    access: "write",
+    summary: "Full token only: log a charge billed to a renter (toll, fuel, fee, damage, other) with amount, tax and evidence.",
+  },
+  {
+    name: "panam_update_renter_charge_status",
+    access: "write",
+    summary: "Full token only: waive a renter charge, or reopen a waived one. Paid and failed follow the attempts.",
+  },
+  {
+    name: "panam_log_renter_charge_attempt",
+    access: "write",
+    summary: "Full token only: log one card attempt (brand and last 4 digits only, amount, result, error).",
+  },
+  {
     name: "panam_get_write_log",
     access: "read",
     summary: "Read recent connector writes with the agent name, action, before and after.",
@@ -138,7 +159,8 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Owner names, emails, or any other owner PII. Cars carry the owner id only.",
   "Manager emails or phone numbers. The manager lookup gives a contact reference only.",
   "Assigning or changing a car's manager (admin only).",
-  "Guest data of any kind. Expense notes with an email or phone number are refused.",
+  "Guest data of any kind, except the renter name on a renter charge (full team token only). Expense notes with an email or phone number are refused.",
+  "Full card numbers anywhere. A card attempt stores the brand and last 4 digits only; 13 to 19 digits in a row are refused.",
   "Entries over $50,000 per expense or income entry.",
   "Editing or deleting imported Turo or Wheelbase trips. Fix those with a corrected re-import.",
   "Deleting expenses or income an admin entered.",
@@ -156,6 +178,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Access needs the team service token. Requests are rate limited.",
   "A read-only team token can use the read tools only. Write tools answer with a read-only error and nothing is saved or logged.",
   "The payout token can do two things only: read the fleet statement of an allow-listed owner and record that owner's payout. It cannot reach any other owner, car, expense or income route, and a repeated reference is refused.",
+  "Renter charges are reachable with the full team token only. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
 ];
 

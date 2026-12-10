@@ -51,6 +51,7 @@ import { routeOwnerRepayments } from "./owner-repayments";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
+import { RENTER_CHARGES_ADMIN_PREFIX, routeRenterCharges } from "./renter-charges";
 import { routeOwnerAnalytics } from "./owner-analytics-routes";
 import { receiptDownload } from "./receipts";
 import { readUsageRecord, storageStatusJson } from "./receipts-usage";
@@ -405,6 +406,14 @@ async function routeAdmin(
     const bound = env.RECEIPTS;
     const record = bound && typeof bound.get === "function" ? await readUsageRecord(bound) : null;
     return json({ storage: storageStatusJson(record) });
+  }
+
+  // Renter charges ledger (migration 0031): admin session only here; owners and managers stop at not_admin above.
+  if (path === RENTER_CHARGES_ADMIN_PREFIX || path.startsWith(RENTER_CHARGES_ADMIN_PREFIX + "/")) {
+    const charges = await routeRenterCharges(request, db, path.slice(RENTER_CHARGES_ADMIN_PREFIX.length), method, "admin:" + actorId, {
+      includePlate: true,
+    });
+    return charges ?? notFound();
   }
 
   const utilization = await routeAdminUtilization(request, db, path, method);

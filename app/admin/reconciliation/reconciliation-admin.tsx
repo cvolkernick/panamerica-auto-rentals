@@ -94,7 +94,15 @@ function Table({ data }: { data: Payload }) {
         <tbody>
           {data.rows.map((row) => (
             <tr key={row.bookingId} className="border-t border-white/10 align-top">
-              <td className="py-1.5 pr-2 tabular-nums">{row.bookingId}</td>
+              <td className="py-1.5 pr-2 tabular-nums">
+                {row.bookingId}
+                <Link
+                  href={"/admin/renter-charges/?booking=" + encodeURIComponent(row.bookingId)}
+                  className="mt-1 block text-xs text-gold hover:underline"
+                >
+                  Renter charges
+                </Link>
+              </td>
               <td className="py-1.5 pr-2">{row.licensePlate ?? "—"}</td>
               <td className="py-1.5 pr-2">
                 {row.startDate ? row.startDate + (row.endDate ? " – " + row.endDate : "") : "—"}
