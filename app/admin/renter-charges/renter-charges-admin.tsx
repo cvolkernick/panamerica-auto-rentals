@@ -61,7 +61,7 @@ function queryFor(filters: Filters): string {
 }
 
 function easternTime(iso: string | null): string {
-  if (!iso) return "—";
+  if (!iso) return "â";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   return (
@@ -181,7 +181,7 @@ export function RenterChargesAdmin() {
                 <option value="">All cars</option>
                 {cars.map((car) => (
                   <option key={car.id} value={String(car.id)}>
-                    {car.year} {car.make} {car.model} · {car.licensePlate}
+                    {car.year} {car.make} {car.model} Â· {car.licensePlate}
                   </option>
                 ))}
               </select>
@@ -220,7 +220,7 @@ function Totals({ totals }: { totals: RenterChargeTotals }) {
   const cards = [
     { label: "Billed", value: formatUsdFromCents(totals.totalCents), note: totals.count + (totals.count === 1 ? " charge" : " charges") },
     { label: "Paid", value: formatUsdFromCents(totals.paidCents), note: totals.byStatus.paid + " paid in full" },
-    { label: "Open", value: formatUsdFromCents(totals.openCents), note: totals.byStatus.open + " open · " + totals.byStatus.failed + " failed" },
+    { label: "Open", value: formatUsdFromCents(totals.openCents), note: totals.byStatus.open + " open Â· " + totals.byStatus.failed + " failed" },
     { label: "Waived", value: formatUsdFromCents(totals.waivedCents), note: totals.byStatus.waived + " waived" },
   ];
   return (
@@ -265,7 +265,7 @@ function ChargeTable({ charges, onOpen }: { charges: RenterChargeJson[]; onOpen:
                 {charge.car?.licensePlate ? <span className="block text-xs text-white/60">{charge.car.licensePlate}</span> : null}
               </td>
               <td className="py-2 pr-2 tabular-nums">
-                {charge.bookingId ?? "—"}
+                {charge.bookingId ?? "â"}
                 <span className="block text-xs text-white/60">{PLATFORM_LABEL[charge.platform] ?? charge.platform}</span>
               </td>
               <td className="py-2 pr-2">
@@ -300,6 +300,7 @@ const EVIDENCE_LABEL: Record<string, string> = {
   estimateBasis: "Estimate basis",
   screenshots: "Screenshots",
   sunpassTransactionIds: "SunPass transaction ids",
+  sunpass_txn_id: "SunPass transaction id",
   excluded: "Excluded",
   taxNote: "Tax",
   note: "Note",
@@ -319,7 +320,7 @@ function evidenceScalar(key: string, value: unknown): string {
 
 /** One evidence item: a plain value, a list, or an object shown as "key value" pairs (amounts in dollars). */
 function EvidenceValue({ value }: { value: unknown }) {
-  if (value === null || value === undefined) return <>—</>;
+  if (value === null || value === undefined) return <>â</>;
   if (typeof value !== "object") return <>{String(value)}</>;
   if (Array.isArray(value)) {
     if (value.length === 0) return <>None</>;
@@ -337,7 +338,7 @@ function EvidenceValue({ value }: { value: unknown }) {
     <span>
       {Object.entries(value as Record<string, unknown>)
         .map(([key, inner]) => (BARE_EVIDENCE_KEYS.has(key) ? "" : evidenceLabel(key) + " ") + evidenceScalar(key, inner))
-        .join(" · ")}
+        .join(" Â· ")}
     </span>
   );
 }
@@ -346,12 +347,12 @@ function Detail({ data, onBooking }: { data: DetailPayload; onBooking: (booking:
   const { charge, attempts } = data;
   const rows: [string, ReactNode][] = [
     ["Renter", charge.renter],
-    ["Car", (charge.car?.label ?? "Car " + charge.carId) + (charge.car?.licensePlate ? " · " + charge.car.licensePlate : "")],
+    ["Car", (charge.car?.label ?? "Car " + charge.carId) + (charge.car?.licensePlate ? " Â· " + charge.car.licensePlate : "")],
     [
       "Booking",
       charge.bookingId ? (
         <button type="button" className="text-gold hover:underline" onClick={() => onBooking(charge.bookingId as string)}>
-          {PLATFORM_LABEL[charge.platform] ?? charge.platform} {charge.bookingId} · all charges for this booking
+          {PLATFORM_LABEL[charge.platform] ?? charge.platform} {charge.bookingId} Â· all charges for this booking
         </button>
       ) : (
         PLATFORM_LABEL[charge.platform] ?? charge.platform
@@ -360,7 +361,7 @@ function Detail({ data, onBooking }: { data: DetailPayload; onBooking: (booking:
     ["Type", TYPE_LABEL[charge.type] ?? charge.type],
     ["Description", charge.description],
     ["Logged", easternTime(charge.createdAt) + " by " + charge.createdBy],
-    ["Last change", charge.updatedBy ? easternTime(charge.updatedAt) + " by " + charge.updatedBy : "—"],
+    ["Last change", charge.updatedBy ? easternTime(charge.updatedAt) + " by " + charge.updatedBy : "â"],
   ];
   if (charge.statusNote) rows.push(["Status note", charge.statusNote]);
   return (
@@ -430,7 +431,7 @@ function Detail({ data, onBooking }: { data: DetailPayload; onBooking: (booking:
                 <tr key={attempt.id} className="border-t border-white/10 align-top">
                   <td className="py-2 pr-2 whitespace-nowrap">{easternTime(attempt.attemptedAt)}</td>
                   <td className="py-2 pr-2 whitespace-nowrap">
-                    {BRAND_LABEL[attempt.cardBrand] ?? attempt.cardBrand} ···· {attempt.cardLast4}
+                    {BRAND_LABEL[attempt.cardBrand] ?? attempt.cardBrand} Â·Â·Â·Â· {attempt.cardLast4}
                   </td>
                   <td className="py-2 pr-2 text-right tabular-nums">{formatUsdFromCents(attempt.amountCents)}</td>
                   <td className="py-2 pr-2">
@@ -443,7 +444,7 @@ function Detail({ data, onBooking }: { data: DetailPayload; onBooking: (booking:
                       {attempt.result === "success" ? "Success" : attempt.result === "declined" ? "Declined" : "Error"}
                     </span>
                   </td>
-                  <td className="py-2 pr-2 text-white/80">{attempt.error ?? "—"}</td>
+                  <td className="py-2 pr-2 text-white/80">{attempt.error ?? "â"}</td>
                   <td className="py-2 text-white/70">{attempt.createdBy}</td>
                 </tr>
               ))}

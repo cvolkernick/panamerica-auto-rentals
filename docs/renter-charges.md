@@ -31,6 +31,13 @@ other card column.
 Full card numbers: every text field, every string in the evidence and every attempt field is refused (400) when it
 holds 13 to 19 digits in a row (spaces or dashes between digits allowed). The MCP client refuses them before sending.
 
+**SunPass exemption (only one):** a SunPass transaction id may be 13 or more digits, so it is allowed in the
+evidence under the top-level key `sunpass_txn_id` only. Its format: a string of 1 to 24 ASCII digits, or a non-empty list of such
+strings (one per toll). It must be text, not a JSON number. Spaces, dashes, letters, an empty string, an empty list,
+more than 24 digits and objects are refused with 400 (`evidence.sunpass_txn_id`). The same key nested deeper in the evidence (for
+example inside `tolls[]`), any other evidence key (for example `sunpassTransactionIds`), the description, the renter, the booking id and
+every attempt field keep the 13 to 19 digit guard. The MCP client (`panam_create_renter_charge`) applies the same rule before sending.
+
 ## Status model
 
 | status | meaning |

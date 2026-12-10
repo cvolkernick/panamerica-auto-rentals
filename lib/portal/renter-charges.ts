@@ -15,7 +15,8 @@
  *
  * Card data: an attempt stores the brand and the last 4 digits only. Every text field, and every string inside
  * the evidence JSON, is refused when it holds 13 to 19 digits in a row (spaces or dashes between digits allowed):
- * that looks like a full card number (PAN).
+ * that looks like a full card number (PAN). One exemption: the top-level evidence key "sunpass_txn_id" (see
+ * SUNPASS_TXN_ID_KEY).
  */
 import type { D1Prepared, PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
@@ -58,6 +59,48 @@ export function containsPan(value: unknown, depth = 0): boolean {
 }
 
 const PAN_MESSAGE = "This looks like a full card number. Store the card brand and last 4 digits only.";
+
+/**
+ * The one exemption from the card-number guard (Grok gate, 2026-12-09): a SunPass transaction id can be 13+ digits,
+ * so it may be stored in the evidence under the top-level key "sunpass_txn_id" only. Format: a string of 1 to 24
+ * ASCII digits, or a non-empty list of such strings (one per toll). Numbers, spaces, dashes, letters, empty lists
+ * and nested objects are refused. The same key nested deeper in the evidence, any other evidence key, and every
+ * other field keep the 13 to 19 digit guard.
+ */
+export const SUNPASS_TXN_ID_KEY = "sunpass_txn_id";
+export const SUNPASS_TXN_ID_MAX_DIGITS = 24;
+const SUNPASS_TXN_ID = /^\d{1,24}$/;
+const SUNPASS_TXN_ID_MESSAGE =
+  "Use the SunPass transaction id as text with digits only (1 to " + SUNPASS_TXN_ID_MAX_DIGITS + " digits), or a list of them.";
+
+export function isSunpassTxnId(value: unknown): boolean {
+  if (typeof value === "string") return SUNPASS_TXN_ID.test(value);
+  if (Array.isArray(value)) {
+    return value.length > 0 && value.every((item) => typeof item === "string" && SUNPASS_TXN_ID.test(item));
+  }
+  return false;
+}
+
+/**
+ * Card-number check for the evidence object: like containsPan, except the value of the top-level
+ * "sunpass_txn_id" key (its format is checked by isSunpassTxnId). The key name itself is still checked.
+ */
+export function evidenceContainsPan(evidence: Record<string, unknown>): boolean {
+  return Object.entries(evidence).some(([key, item]) => {
+    if (looksLikePan(key)) return true;
+    if (key === SUNPASS_TXN_ID_KEY) return false;
+    return containsPan(item);
+  });
+}
+
+/** Card-number check for a whole charge body, with the same top-level evidence.sunpass_txn_id exemption. */
+export function chargeBodyContainsPan(body: Record<string, unknown>): boolean {
+  return Object.entries(body).some(([key, item]) => {
+    if (looksLikePan(key)) return true;
+    if (key === "evidence" && isRecord(item)) return evidenceContainsPan(item);
+    return containsPan(item);
+  });
+}
 
 export type ChargeWrite = {
   renter: string;
@@ -152,7 +195,11 @@ function evidenceValue(value: unknown, fields: FieldErrors): Record<string, unkn
     fields.evidence = "Evidence is at most " + EVIDENCE_MAX_CHARS + " characters of JSON.";
     return undefined;
   }
-  if (containsPan(value)) {
+  if (Object.prototype.hasOwnProperty.call(value, SUNPASS_TXN_ID_KEY) && !isSunpassTxnId(value[SUNPASS_TXN_ID_KEY])) {
+    fields["evidence." + SUNPASS_TXN_ID_KEY] = SUNPASS_TXN_ID_MESSAGE;
+    return undefined;
+  }
+  if (evidenceContainsPan(value)) {
     fields.evidence = PAN_MESSAGE;
     return undefined;
   }
@@ -166,7 +213,7 @@ export function parseChargeCreate(body: unknown): { ok: true; value: ChargeWrite
   const fields: FieldErrors = {};
   for (const key of Object.keys(body)) if (!CHARGE_FIELDS.includes(key)) fields[key] = "Not a renter charge field.";
   // Unknown fields could smuggle a card number past the named checks: refuse a PAN anywhere in the body.
-  if (containsPan(body) && Object.keys(fields).length === 0) fields.body = PAN_MESSAGE;
+  if (chargeBodyContainsPan(body) && Object.keys(fields).length === 0) fields.body = PAN_MESSAGE;
   const renter = text(body.renter, "renter", 120, fields, true);
   const platform = oneOf(body.platform, RENTER_CHARGE_PLATFORMS, "platform", fields);
   const bookingId = text(body.bookingId, "bookingId", 64, fields, false);

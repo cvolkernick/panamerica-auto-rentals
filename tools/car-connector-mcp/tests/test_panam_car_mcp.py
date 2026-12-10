@@ -17,7 +17,7 @@ TOKEN = "test-team-token-0123456789abcdefghij"
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("PANAM_TEAM_TOKEN", TOKEN)
-    monkeypatch.setenv("PANAM_AGENT_NAME", "Forge ⚡")
+    monkeypatch.setenv("PANAM_AGENT_NAME", "Forge â¡")
     monkeypatch.setenv("PANAM_API_BASE", "https://portal.test/")
 
 
@@ -423,6 +423,44 @@ def test_renter_charge_bad_input_or_pan_is_refused_before_sending(call):
     seen = []
     with pytest.raises(pm.CarConnectorError):
         call(_transport(201, {}, seen))
+    assert seen == []
+
+
+LONG_SUNPASS_ID = "1234567890123456"  # 16 digits: looks like a card number to the guard
+
+
+def test_create_renter_charge_accepts_long_sunpass_txn_id_in_dedicated_evidence_field():
+    for sunpass in (LONG_SUNPASS_ID, [LONG_SUNPASS_ID, "987654321098765"]):
+        seen = []
+        pm.create_renter_charge("Test Renter", "wheelbase", 3, "toll", "Tolls", 600, booking_id="TESTBOOK-1",
+                                evidence={"sunpass_txn_id": sunpass}, transport=_transport(201, {"charge": {}}, seen))
+        assert json.loads(seen[0].content)["evidence"] == {"sunpass_txn_id": sunpass}
+
+
+@pytest.mark.parametrize("evidence,description", [
+    ({"sunpassTransactionIds": [LONG_SUNPASS_ID]}, "Tolls"),
+    ({"Sunpass_txn_id": LONG_SUNPASS_ID}, "Tolls"),
+    ({"tolls": [{"sunpass_txn_id": LONG_SUNPASS_ID}]}, "Tolls"),
+    ({"sunpass_txn_id": LONG_SUNPASS_ID, "note": "ref " + LONG_SUNPASS_ID}, "Tolls"),
+    ({"sunpass_txn_id": LONG_SUNPASS_ID}, "Toll txn " + LONG_SUNPASS_ID),
+])
+def test_create_renter_charge_still_refuses_long_digits_outside_sunpass_txn_id(evidence, description):
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="card number"):
+        pm.create_renter_charge("Test Renter", "wheelbase", 3, "toll", description, 600, booking_id="TESTBOOK-1",
+                                evidence=evidence, transport=_transport(201, {}, seen))
+    assert seen == []
+
+
+@pytest.mark.parametrize("bad", [
+    "1234-5678-9012-3456", "TXN 123", "", "1" * 25, 1234567890123456, [], [LONG_SUNPASS_ID, "12a"], None,
+    {"id": LONG_SUNPASS_ID},
+])
+def test_create_renter_charge_refuses_malformed_sunpass_txn_id(bad):
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="sunpass_txn_id"):
+        pm.create_renter_charge("Test Renter", "wheelbase", 3, "toll", "Tolls", 600, booking_id="TESTBOOK-1",
+                                evidence={"sunpass_txn_id": bad}, transport=_transport(201, {}, seen))
     assert seen == []
 
 

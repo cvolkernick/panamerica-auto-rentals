@@ -21,7 +21,9 @@ INSERT INTO renter_charges (renter, platform, booking_id, car_id, type, descript
 SELECT '<RENTER NAME>', 'wheelbase', '<BOOKING_ID_1>',
        (SELECT car_id FROM trips WHERE platform = 'wheelbase' AND external_trip_id = '<BOOKING_ID_1>'),
        'toll', '<DESCRIPTION>', <AMOUNT_CENTS>, <TAX_CENTS>, '<paid|open|failed>',
-       json('<EVIDENCE JSON OBJECT: tolls [{date,time,plaza,amountCents}], sunpassTransactionIds [], screenshots []>'),
+       -- SunPass transaction ids go in the evidence under the top-level key "sunpass_txn_id": digits-only text,
+       -- 1 to 24 digits, or a list of those. Any other key with 13-19 digits is refused by the API (not by SQL).
+       json('<EVIDENCE JSON OBJECT: tolls [{date,time,plaza,amountCents}], sunpass_txn_id "<DIGITS>" or ["<DIGITS>"], screenshots []>'),
        '<BACKFILL LABEL, e.g. backfill-YYYY-MM-DD>'
 WHERE NOT EXISTS (
   SELECT 1 FROM renter_charges WHERE platform = 'wheelbase' AND booking_id = '<BOOKING_ID_1>'

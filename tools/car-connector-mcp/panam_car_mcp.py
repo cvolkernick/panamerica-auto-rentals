@@ -450,6 +450,45 @@ def _refuse_pan(value: Any, where: str = "input") -> None:
             _refuse_pan(v, where)
 
 
+# The one exemption from the card-number guard (portal twin: SUNPASS_TXN_ID_KEY in lib/portal/renter-charges.ts):
+# a SunPass transaction id goes in the evidence under the top-level key "sunpass_txn_id" only. Format: a string of
+# 1 to 24 ASCII digits, or a non-empty list of such strings. The same key nested deeper, other evidence keys and
+# every other field keep the 13-19 digit guard.
+SUNPASS_TXN_ID_KEY = "sunpass_txn_id"
+SUNPASS_TXN_ID_MAX_DIGITS = 24
+_SUNPASS_TXN_ID = re.compile(r"[0-9]{1,24}")
+
+
+def _is_sunpass_txn_id(value: Any) -> bool:
+    if isinstance(value, str):
+        return _SUNPASS_TXN_ID.fullmatch(value) is not None
+    if isinstance(value, list):
+        return len(value) > 0 and all(isinstance(v, str) and _SUNPASS_TXN_ID.fullmatch(v) for v in value)
+    return False
+
+
+def _check_evidence_sunpass(evidence: Any) -> None:
+    if isinstance(evidence, dict) and SUNPASS_TXN_ID_KEY in evidence and not _is_sunpass_txn_id(evidence[SUNPASS_TXN_ID_KEY]):
+        raise CarConnectorError(
+            f"evidence.{SUNPASS_TXN_ID_KEY} must be the SunPass transaction id as text with digits only "
+            f"(1 to {SUNPASS_TXN_ID_MAX_DIGITS} digits), or a list of them. Nothing was sent."
+        )
+
+
+def _refuse_pan_body(body: dict, where: str = "input") -> None:
+    """_refuse_pan over a charge body, skipping only the value of the top-level evidence.sunpass_txn_id."""
+    for k, v in body.items():
+        _refuse_pan(str(k), where)
+        if k == "evidence" and isinstance(v, dict):
+            for ek, ev in v.items():
+                _refuse_pan(str(ek), where)
+                if ek == SUNPASS_TXN_ID_KEY:
+                    continue
+                _refuse_pan(ev, where)
+        else:
+            _refuse_pan(v, where)
+
+
 def _choice(name: str, value: Any, allowed: tuple[str, ...]) -> str:
     if not isinstance(value, str) or value.strip().lower() not in allowed:
         raise CarConnectorError(f"{name} must be one of {', '.join(allowed)}")
@@ -491,7 +530,8 @@ def create_renter_charge(renter: str, platform: str, car_id: int, charge_type: s
         "type": _choice("charge_type", charge_type, RENTER_CHARGE_TYPES), "description": description,
         "amountCents": amount_cents, "taxCents": tax_cents, "evidence": evidence,
     })
-    _refuse_pan({k: v for k, v in body.items() if k not in ("amountCents", "taxCents", "carId")})
+    _check_evidence_sunpass(evidence)
+    _refuse_pan_body({k: v for k, v in body.items() if k not in ("amountCents", "taxCents", "carId")})
     return request("POST", "/renter-charges", body=body, transport=transport)
 
 
@@ -721,7 +761,8 @@ def build_server():
         platform wheelbase/turo/direct (booking_id required unless direct). charge_type toll/fuel/fee/damage/other.
         amount_cents before tax; tax_cents the tax the platform added. evidence is an object: SunPass transaction
         ids, toll lines (date, time, plaza, amount), estimate-basis text, screenshot refs. Never card numbers:
-        anything with 13-19 digits in a row is refused.
+        anything with 13-19 digits in a row is refused. Exception: put SunPass transaction ids in
+        evidence.sunpass_txn_id (digits only, 1-24 digits, as text or a list of such strings).
         """
         return create_renter_charge(renter, platform, car_id, charge_type, description, amount_cents, tax_cents,
                                     booking_id, evidence)

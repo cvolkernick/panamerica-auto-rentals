@@ -5,7 +5,13 @@ import { beforeEach, describe, test } from "node:test";
 
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
-import { containsPan, deriveStatus, looksLikePan } from "../../lib/portal/renter-charges";
+import {
+  containsPan,
+  deriveStatus,
+  isSunpassTxnId,
+  looksLikePan,
+  parseChargeCreate,
+} from "../../lib/portal/renter-charges";
 import { resetTeamRateLimit } from "../../lib/portal/team";
 import { createMemoryD1, loadMigrationSql } from "./memory-d1";
 import { call } from "./support";
@@ -317,6 +323,69 @@ describe("renter charges: full card numbers are refused everywhere", () => {
       db.prepare("INSERT INTO renter_charge_attempts (charge_id, attempted_at, card_brand, card_last4, amount_cents, result, created_by) VALUES (1, '2026-12-09T10:00:00.000Z', 'visa', '41111', 100, 'success', 't')").bind().run(),
       /CHECK constraint failed/
     );
+  });
+});
+
+describe("renter charges: SunPass transaction id exemption (top-level evidence.sunpass_txn_id only)", () => {
+  const LONG_ID = "1234567890123456"; // 16 digits: looks like a card number to the guard
+
+  test("isSunpassTxnId: digits-only text of 1 to 24 digits, or a non-empty list of those", () => {
+    for (const ok of ["1", LONG_ID, "000000000000000000000001", ["111111111111111", "2222222222222222"]]) {
+      assert.equal(isSunpassTxnId(ok), true, JSON.stringify(ok));
+    }
+    for (const bad of [
+      "",
+      "1234 5678 9012 3456",
+      "1234-5678-9012-3456",
+      "TXN123456789012345",
+      "1".repeat(25),
+      1234567890123456,
+      [],
+      [LONG_ID, 12],
+      [{ id: LONG_ID }],
+      null,
+      { id: LONG_ID },
+    ]) {
+      assert.equal(isSunpassTxnId(bad), false, JSON.stringify(bad));
+    }
+  });
+
+  test("a long numeric sunpass_txn_id in the evidence is accepted and stored", async () => {
+    const fx = await seed();
+    const env = teamEnv(fx);
+    for (const sunpass of [LONG_ID, [LONG_ID, "987654321098765"]]) {
+      const response = await team(env, FULL, "POST", "/renter-charges", charge(fx.ids.carA1, { evidence: { sunpass_txn_id: sunpass } }));
+      assert.equal(response.status, 201, JSON.stringify(sunpass) + ": " + response.text);
+      assert.deepEqual(response.data!.charge.evidence.sunpass_txn_id, sunpass);
+    }
+  });
+
+  test("the same digits under any other evidence key, nested, in the description or at the body top level are refused", async () => {
+    const fx = await seed();
+    const env = teamEnv(fx);
+    for (const extra of [
+      { evidence: { sunpassTransactionIds: [LONG_ID] } },
+      { evidence: { sunpass_txn_ids: LONG_ID } },
+      { evidence: { Sunpass_txn_id: LONG_ID } },
+      { evidence: { tolls: [{ sunpass_txn_id: LONG_ID }] } },
+      { evidence: { sunpass_txn_id: LONG_ID, note: "ref " + LONG_ID } },
+      { description: "Toll txn " + LONG_ID },
+      { sunpass_txn_id: LONG_ID },
+    ]) {
+      const response = await team(env, FULL, "POST", "/renter-charges", charge(fx.ids.carA1, extra));
+      assert.equal(response.status, 400, JSON.stringify(extra) + ": " + response.text);
+    }
+    const counts = await fx.db.prepare("SELECT COUNT(*) AS n FROM renter_charges").bind().first<{ n: number }>();
+    assert.equal(Number(counts?.n), 0);
+  });
+
+  test("a sunpass_txn_id with non-digits, the wrong type or too many digits is refused with a format message", () => {
+    for (const bad of ["1234-5678-9012-3456", "TXN 123", "", "1".repeat(25), 1234567890123456, [], [LONG_ID, "12a"], null]) {
+      const parsed = parseChargeCreate(charge(1, { evidence: { sunpass_txn_id: bad } }));
+      assert.equal(parsed.ok, false, JSON.stringify(bad));
+      if (!parsed.ok) assert.match(parsed.fields["evidence.sunpass_txn_id"] ?? "", /digits only/, JSON.stringify(bad));
+    }
+    assert.equal(parseChargeCreate(charge(1, { evidence: { sunpass_txn_id: LONG_ID } })).ok, true);
   });
 });
 
