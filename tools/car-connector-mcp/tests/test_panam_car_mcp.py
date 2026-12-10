@@ -17,7 +17,7 @@ TOKEN = "test-team-token-0123456789abcdefghij"
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setenv("PANAM_TEAM_TOKEN", TOKEN)
-    monkeypatch.setenv("PANAM_AGENT_NAME", "Forge â¡")
+    monkeypatch.setenv("PANAM_AGENT_NAME", "Forge ⚡")
     monkeypatch.setenv("PANAM_API_BASE", "https://portal.test/")
 
 
