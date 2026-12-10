@@ -376,3 +376,69 @@ def test_invalid_amount_is_a_clean_error():
     with pytest.raises(pm.CarConnectorError) as ei:
         pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "XM-1", transport=_transport(422, body))
     assert "positive whole number" in str(ei.value) and "Nothing was saved" in str(ei.value)
+
+
+# --- renter charges (full team token only) ---------------------------------------------------------------
+
+PAN = "4111111111111111"
+
+
+def test_create_renter_charge_body():
+    seen = []
+    pm.create_renter_charge("Test Renter", "wheelbase", 3, "toll", "Tolls during the rental", 600, 69,
+                            booking_id="TESTBOOK-1", evidence={"tolls": [{"plaza": "Test", "amountCents": 200}]},
+                            transport=_transport(201, {"charge": {}}, seen))
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/renter-charges"
+    assert json.loads(req.content) == {
+        "renter": "Test Renter", "platform": "wheelbase", "bookingId": "TESTBOOK-1", "carId": 3, "type": "toll",
+        "description": "Tolls during the rental", "amountCents": 600, "taxCents": 69,
+        "evidence": {"tolls": [{"plaza": "Test", "amountCents": 200}]}}
+
+
+def test_log_attempt_sends_brand_and_last4_only():
+    seen = []
+    pm.log_renter_charge_attempt(7, "Visa", "0000", 669, "declined", error="Insufficient funds",
+                                 attempted_at="2026-12-09T21:50:00-05:00", transport=_transport(201, {}, seen))
+    req = seen[0]
+    assert req.url.path == "/api/portal/team/renter-charges/7/attempts"
+    assert json.loads(req.content) == {"cardBrand": "visa", "cardLast4": "0000", "amountCents": 669,
+                                       "result": "declined", "error": "Insufficient funds",
+                                       "attemptedAt": "2026-12-09T21:50:00-05:00"}
+
+
+@pytest.mark.parametrize("call", [
+    lambda t: pm.create_renter_charge("Renter " + PAN, "turo", 1, "fee", "x", 100, booking_id="B", transport=t),
+    lambda t: pm.create_renter_charge("R", "turo", 1, "fee", "x", 100, booking_id="B",
+                                      evidence={"note": "4111 1111 1111 1111"}, transport=t),
+    lambda t: pm.log_renter_charge_attempt(1, "visa", PAN, 100, "success", transport=t),
+    lambda t: pm.log_renter_charge_attempt(1, "visa", "123", 100, "success", transport=t),
+    lambda t: pm.log_renter_charge_attempt(1, "visa", "1234", 100, "success", error="card " + PAN, transport=t),
+    lambda t: pm.log_renter_charge_attempt(1, "diners", "1234", 100, "success", transport=t),
+    lambda t: pm.update_renter_charge_status(1, "paid", transport=t),
+    lambda t: pm.create_renter_charge("R", "cash", 1, "fee", "x", 100, transport=t),
+])
+def test_renter_charge_bad_input_or_pan_is_refused_before_sending(call):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        call(_transport(201, {}, seen))
+    assert seen == []
+
+
+def test_list_renter_charges_filters():
+    seen = []
+    pm.list_renter_charges(renter="test", car_id=2, booking="B1", status="open", transport=_transport(200, {}, seen))
+    assert seen[0].method == "GET"
+    assert dict(seen[0].url.params) == {"renter": "test", "carId": "2", "booking": "B1", "status": "open"}
+
+
+@pytest.mark.parametrize("status,body,needle", [
+    (403, {"error": "forbidden", "reason": "renter_charges_scope"}, "full team token"),
+    (422, {"error": "amount_exceeds_balance", "reason": "amount_exceeds_balance", "balanceCents": 3000}, "balance"),
+    (409, {"error": "conflict", "reason": "charge_paid"}, "already paid"),
+    (409, {"error": "conflict", "reason": "charge_waived"}, "already waived"),
+])
+def test_renter_charge_refusals_are_clean_errors(status, body, needle):
+    with pytest.raises(pm.CarConnectorError, match=needle):
+        pm.log_renter_charge_attempt(1, "visa", "1234", 100, "success", transport=_transport(status, body))

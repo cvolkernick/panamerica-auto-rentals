@@ -11,6 +11,8 @@
  * - Income: list all trips; add, edit, and delete only manual (connector) income.
  *   Imported Turo/Wheelbase trips are read-only here; they change by re-import.
  * - Statements: read-only. No payouts, no period close, no owner or guest data.
+ * - Renter charges (migration 0031, renter-charges.ts): list, read, create, waive/reopen, log card attempts
+ *   (brand + last 4 only). Full token only; renter names are guest data, so no other token reaches them.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -45,6 +47,7 @@ import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
+import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
 export { noteLooksLikePii };
 import { carStatement } from "./statement-store";
 import {
@@ -156,7 +159,7 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write",
   read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved",
@@ -243,6 +246,17 @@ async function authorize(
   } else if (isOwnerPath(rest)) {
     return json(
       { error: "forbidden", reason: "payout_token_only", detail: "Owner payout routes need the payout token." },
+      403
+    );
+  }
+  // Renter charges carry renter names: the full team token only (Helm). Read, expense and payout tokens never reach them.
+  if (scope !== "full" && isTeamRenterChargePath(rest)) {
+    return json(
+      {
+        error: "forbidden",
+        reason: "renter_charges_scope",
+        detail: "Renter charges need the full team token. Nothing was read or saved.",
+      },
       403
     );
   }
@@ -430,6 +444,12 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   const method = request.method.toUpperCase();
 
   if (isOwnerPath(rest)) return handleTeamOwnerRoute(request, db, rest, agent);
+  if (isTeamRenterChargePath(rest)) {
+    const charges = await routeRenterCharges(request, db, rest.slice(RENTER_CHARGES_TEAM_REST.length), method, agent, {
+      includePlate: false,
+    });
+    return charges ?? notFound();
+  }
 
   if (isBatchPath(rest)) {
     // Unreachable for the payout token (refused in authorize); this narrows the type.

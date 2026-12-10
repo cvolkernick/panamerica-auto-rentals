@@ -343,6 +343,14 @@ export function CarMoney({
                   {trip.countsAsIncome ? null : (
                     <span className="mt-1 block text-white/60">Not in income yet</span>
                   )}
+                  {mode === "admin" && trip.externalTripId ? (
+                    <a
+                      href={"/admin/renter-charges/?booking=" + encodeURIComponent(trip.externalTripId)}
+                      className="mt-1 block text-xs text-gold hover:underline"
+                    >
+                      Renter charges for booking {trip.externalTripId}
+                    </a>
+                  ) : null}
                   {mode === "admin" && trip.hasPending ? (
                     <span className="mt-1 block text-white/60">
                       Pending deposit {money(trip.pendingPayoutCents ?? null)}

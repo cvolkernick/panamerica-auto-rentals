@@ -164,6 +164,11 @@ proposer, the approving admin (`decided_by`, `decided_at`) and `committed_at`.
    and link `/admin/expense-approvals/`; Helm commits only after the batch shows `approved` (every line
    decided, at least one approved), and it reports the written and declined lines from the response.
 
+## Renter charges
+
+The full team token also reaches `/renter-charges` (list, read, create, waive or reopen, log card attempts with the
+brand and last 4 digits only). No other token does. See `docs/renter-charges.md`.
+
 ## Admin docs page
 
 `/admin/connector/` shows what the connector can and can't do. The static page is only a loader. After the admin session check it fetches `GET /api/portal/admin/connector-capabilities`, which goes through the same server-side admin check as the other admin APIs: 401 when signed out (the team token does not count), 403 for non-admins.

@@ -6,7 +6,7 @@ import { useEffect, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { PortalLogout } from "@/components/portal/ui";
 
-export type AdminNavCurrent = "home" | "imports" | "managers" | "w9" | "approvals" | "other";
+export type AdminNavCurrent = "home" | "imports" | "managers" | "w9" | "approvals" | "charges" | "other";
 
 const linkClass = "inline-flex items-center font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white";
 
@@ -16,6 +16,7 @@ const ITEMS: { href: string; label: string; current: AdminNavCurrent }[] = [
   { href: "/admin/managers/", label: "Managers", current: "managers" },
   { href: "/admin/w9/", label: "W-9s", current: "w9" },
   { href: "/admin/expense-approvals/", label: "Expense approvals", current: "approvals" },
+  { href: "/admin/renter-charges/", label: "Renter charges", current: "charges" },
 ];
 
 type CountResponse = { pendingLineCount?: number; batches?: { pendingLines?: number }[] };

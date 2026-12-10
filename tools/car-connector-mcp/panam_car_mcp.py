@@ -172,6 +172,20 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(
             f"Portal refused {method} {path}: a payout must be a positive whole number of cents. Nothing was saved."
         )
+    if resp.status_code == 403 and _error_reason(resp) == "renter_charges_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: renter charges need the full team token. Nothing was read or saved."
+        )
+    if resp.status_code == 422 and _error_reason(resp) == "amount_exceeds_balance":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a successful attempt cannot be more than the balance still due. "
+            f"Nothing was saved. {resp.text[:200]}"
+        )
+    if resp.status_code == 409 and _error_reason(resp) in ("charge_paid", "charge_waived"):
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the charge is already {_error_reason(resp).split('_')[1]}, so no attempt "
+            "can be logged. Nothing was saved."
+        )
     if resp.status_code == 403 and _error_reason(resp) == "expense_token_scope":
         raise CarConnectorError(
             f"Portal refused {method} {path}: the expense token can only read, propose expense batches, "
@@ -409,6 +423,102 @@ def record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount
     return request("POST", f"/owners/{_id('owner_id', owner_id)}/payouts", body=body, transport=transport)
 
 
+RENTER_CHARGE_PLATFORMS = ("wheelbase", "turo", "direct")  # keep equal to lib/portal/renter-charges.ts
+RENTER_CHARGE_TYPES = ("toll", "fuel", "fee", "damage", "other")
+CARD_BRANDS = ("visa", "mastercard", "amex", "discover", "other")
+ATTEMPT_RESULTS = ("success", "declined", "error")
+_PAN_LIKE = re.compile(r"(?:\d[ -]?){12,18}\d")  # 13-19 digits: looks like a full card number
+
+
+def _refuse_pan(value: Any, where: str = "input") -> None:
+    """Client-side twin of the portal check: never send anything that looks like a full card number."""
+    if isinstance(value, str):
+        if _PAN_LIKE.search(value):
+            raise CarConnectorError(
+                f"{where} looks like a full card number. Send the card brand and last 4 digits only. Nothing was sent."
+            )
+    elif isinstance(value, bool):
+        return
+    elif isinstance(value, int):
+        _refuse_pan(str(abs(value)), where)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            _refuse_pan(str(k), where)
+            _refuse_pan(v, where)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            _refuse_pan(v, where)
+
+
+def _choice(name: str, value: Any, allowed: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or value.strip().lower() not in allowed:
+        raise CarConnectorError(f"{name} must be one of {', '.join(allowed)}")
+    return value.strip().lower()
+
+
+def list_renter_charges(renter: str | None = None, car_id: int | None = None, booking: str | None = None,
+                        platform: str | None = None, status: str | None = None, transport=None):
+    """All renter charges, newest first, with totals. Filters are optional. Full team token only."""
+    params: dict[str, str] = {}
+    if renter:
+        params["renter"] = renter
+    if car_id is not None:
+        params["carId"] = str(_id("car_id", car_id))
+    if booking:
+        params["booking"] = booking
+    if platform:
+        params["platform"] = _choice("platform", platform, RENTER_CHARGE_PLATFORMS)
+    if status:
+        params["status"] = _choice("status", status, ("open", "paid", "waived", "failed"))
+    return request("GET", "/renter-charges", params=params, transport=transport)
+
+
+def get_renter_charge(charge_id: int, transport=None):
+    return request("GET", f"/renter-charges/{_id('charge_id', charge_id)}", transport=transport)
+
+
+def create_renter_charge(renter: str, platform: str, car_id: int, charge_type: str, description: str,
+                         amount_cents: int, tax_cents: int = 0, booking_id: str | None = None,
+                         evidence: dict | None = None, transport=None):
+    """Log one renter charge (status starts open). Full team token only."""
+    _check_cents("amount_cents", amount_cents)
+    _check_cents("tax_cents", tax_cents, positive=False)
+    if evidence is not None and not isinstance(evidence, dict):
+        raise CarConnectorError("evidence must be an object")
+    body = _clean({
+        "renter": renter, "platform": _choice("platform", platform, RENTER_CHARGE_PLATFORMS),
+        "bookingId": booking_id, "carId": _id("car_id", car_id),
+        "type": _choice("charge_type", charge_type, RENTER_CHARGE_TYPES), "description": description,
+        "amountCents": amount_cents, "taxCents": tax_cents, "evidence": evidence,
+    })
+    _refuse_pan({k: v for k, v in body.items() if k not in ("amountCents", "taxCents", "carId")})
+    return request("POST", "/renter-charges", body=body, transport=transport)
+
+
+def update_renter_charge_status(charge_id: int, status: str, note: str | None = None, transport=None):
+    """Waive a charge, or reopen a waived one. Paid and failed come from attempts only."""
+    if status not in ("waived", "open"):
+        raise CarConnectorError("status must be waived, or open to reopen a waived charge (paid/failed come from attempts)")
+    body = _clean({"status": status, "note": note})
+    _refuse_pan(body)
+    return request("PATCH", f"/renter-charges/{_id('charge_id', charge_id)}", body=body, transport=transport)
+
+
+def log_renter_charge_attempt(charge_id: int, card_brand: str, card_last4: str, amount_cents: int, result: str,
+                              error: str | None = None, attempted_at: str | None = None, transport=None):
+    """Log one card attempt: brand and last 4 digits ONLY. The charge's status follows the attempts."""
+    if not isinstance(card_last4, str) or not re.fullmatch(r"\d{4}", card_last4):
+        raise CarConnectorError("card_last4 must be exactly the last 4 digits, as text")
+    _check_cents("amount_cents", amount_cents)
+    body = _clean({
+        "cardBrand": _choice("card_brand", card_brand, CARD_BRANDS), "cardLast4": card_last4,
+        "amountCents": amount_cents, "result": _choice("result", result, ATTEMPT_RESULTS),
+        "error": error, "attemptedAt": attempted_at,
+    })
+    _refuse_pan({k: v for k, v in body.items() if k != "amountCents"})
+    return request("POST", f"/renter-charges/{_id('charge_id', charge_id)}/attempts", body=body, transport=transport)
+
+
 TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
@@ -417,6 +527,8 @@ TOOL_NAMES = (
     "panam_get_car_manager", "panam_list_car_managers",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
     "panam_get_owner_balance", "panam_record_owner_payout",
+    "panam_list_renter_charges", "panam_get_renter_charge", "panam_create_renter_charge",
+    "panam_update_renter_charge_status", "panam_log_renter_charge_attempt",
 )
 
 
@@ -584,6 +696,51 @@ def build_server():
         whole number. note is optional, 80 characters or fewer, with no account numbers.
         """
         return record_owner_payout(owner_id, period_month, paid_date, amount_cents, reference, note)
+
+    @mcp.tool()
+    def panam_list_renter_charges(renter: str | None = None, car_id: int | None = None, booking: str | None = None,
+                                  platform: str | None = None, status: str | None = None) -> dict:
+        """List renter charges (tolls, fuel, fees, damage) with totals: paid versus open. Full team token only.
+
+        Filters are optional: renter (part of the name), car_id, booking (exact booking id), platform
+        (wheelbase/turo/direct), status (open/paid/waived/failed). Returns {totals, charges: [...]}.
+        """
+        return list_renter_charges(renter, car_id, booking, platform, status)
+
+    @mcp.tool()
+    def panam_get_renter_charge(charge_id: int) -> dict:
+        """Read one renter charge with every card attempt (brand, last 4, amount, result, error)."""
+        return get_renter_charge(charge_id)
+
+    @mcp.tool()
+    def panam_create_renter_charge(renter: str, platform: str, car_id: int, charge_type: str, description: str,
+                                   amount_cents: int, tax_cents: int = 0, booking_id: str | None = None,
+                                   evidence: dict | None = None) -> dict:
+        """Log one charge billed to a renter, as part of charging them. Status starts open.
+
+        platform wheelbase/turo/direct (booking_id required unless direct). charge_type toll/fuel/fee/damage/other.
+        amount_cents before tax; tax_cents the tax the platform added. evidence is an object: SunPass transaction
+        ids, toll lines (date, time, plaza, amount), estimate-basis text, screenshot refs. Never card numbers:
+        anything with 13-19 digits in a row is refused.
+        """
+        return create_renter_charge(renter, platform, car_id, charge_type, description, amount_cents, tax_cents,
+                                    booking_id, evidence)
+
+    @mcp.tool()
+    def panam_update_renter_charge_status(charge_id: int, status: str, note: str | None = None) -> dict:
+        """Waive a renter charge (status waived), or reopen a waived one (status open). Paid/failed follow attempts."""
+        return update_renter_charge_status(charge_id, status, note)
+
+    @mcp.tool()
+    def panam_log_renter_charge_attempt(charge_id: int, card_brand: str, card_last4: str, amount_cents: int,
+                                        result: str, error: str | None = None, attempted_at: str | None = None) -> dict:
+        """Log one card attempt on a renter charge, after trying the card. Brand and last 4 digits ONLY.
+
+        card_brand visa/mastercard/amex/discover/other; card_last4 exactly 4 digits; result success/declined/error;
+        error is the decline text; attempted_at ISO time with zone (default now). A success may not exceed the
+        balance due. The charge becomes paid when successes cover the total, failed when the latest attempt failed.
+        """
+        return log_renter_charge_attempt(charge_id, card_brand, card_last4, amount_cents, result, error, attempted_at)
 
     return mcp
 
