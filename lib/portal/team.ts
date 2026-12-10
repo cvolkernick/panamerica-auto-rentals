@@ -162,13 +162,26 @@ export const TEAM_SCOPES: Record<TeamScope, string> = {
   full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write",
   read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read",
   expense:
-    "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved",
+    "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt",
   payout: "owner_fleet_statement:read,owner_payouts:create",
 };
 
 /** Read-only token callers may use GET only. */
 export function readTokenAllows(method: string): boolean {
   return method.toUpperCase() === "GET";
+}
+
+const EXPENSE_STATUS_PATH = /^\/renter-charges\/[1-9]\d*$/;
+
+/**
+ * Expense token on renter charges (Grok option 2, 2026-12-09): GET list, GET one charge, GET its attempts,
+ * POST a charge, POST an attempt. PATCH (waive/reopen) and anything else is not allowed.
+ */
+export function expenseTokenRenterChargeAllowed(method: string, rest: string): boolean {
+  const m = method.toUpperCase();
+  if (m === "GET") return /^\/renter-charges(?:\/[1-9]\d*(?:\/attempts)?)?$/.test(rest);
+  if (m === "POST") return /^\/renter-charges(?:\/[1-9]\d*\/attempts)?$/.test(rest);
+  return false;
 }
 
 /**
@@ -249,18 +262,36 @@ async function authorize(
       403
     );
   }
-  // Renter charges carry renter names: the full team token only (Helm). Read, expense and payout tokens never reach them.
+  // Renter charges carry renter names. The full team token reaches every renter-charge route. The create-only
+  // expense token (Helm) reaches only create, log attempt and read (list, get, list attempts); waive/reopen
+  // (PATCH) stays full-token or admin only. Read and payout tokens never reach them.
   if (scope !== "full" && isTeamRenterChargePath(rest)) {
-    return json(
-      {
-        error: "forbidden",
-        reason: "renter_charges_scope",
-        detail: "Renter charges need the full team token. Nothing was read or saved.",
-      },
-      403
-    );
+    const method = request.method.toUpperCase();
+    if (scope === "expense" && expenseTokenRenterChargeAllowed(method, rest)) {
+      // allowed: falls through to the agent-name check
+    } else if (scope === "expense" && method === "PATCH" && EXPENSE_STATUS_PATH.test(rest)) {
+      return json(
+        {
+          error: "forbidden",
+          reason: "renter_charge_status_scope",
+          detail:
+            "Waiving or reopening a renter charge needs the full team token or an admin. The expense token can create charges, log card attempts and read. Attempts already set open, paid and failed. Nothing was saved.",
+        },
+        403
+      );
+    } else {
+      return json(
+        {
+          error: "forbidden",
+          reason: "renter_charges_scope",
+          detail:
+            "Renter charges need the full team token, or the expense token for create, log attempt and read. Nothing was read or saved.",
+        },
+        403
+      );
+    }
   }
-  if (scope === "expense") {
+  if (scope === "expense" && !(isTeamRenterChargePath(rest) && expenseTokenRenterChargeAllowed(request.method, rest))) {
     const decision = expenseTokenDecision(request.method, rest);
     if (decision === "approval_required") {
       return json(

@@ -166,7 +166,7 @@ proposer, the approving admin (`decided_by`, `decided_at`) and `committed_at`.
 
 ## Renter charges
 
-The full team token also reaches `/renter-charges` (list, read, create, waive or reopen, log card attempts with the
+The full team token reaches every `/renter-charges` route; the expense token reaches create, log attempt and read only (not waive or reopen). Routes: list, read, create, waive or reopen, log card attempts with the
 brand and last 4 digits only). No other token does. See `docs/renter-charges.md`.
 
 ## Admin docs page

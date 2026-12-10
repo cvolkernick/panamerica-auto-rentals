@@ -11,8 +11,11 @@ attempt for them. Migration 0031. Owners and managers never see it.
   `/admin/renter-charges/?booking=<booking id>`.
 - Admin API: `/api/portal/admin/renter-charges` (GET list, POST create), `/:id` (GET, PATCH status),
   `/:id/attempts` (GET, POST). Owner, manager and dual-role non-admin sessions get 403 `not_admin`; no session 401.
-- Team API (Helm): `/api/portal/team/renter-charges` with the same routes, **full team token only**. The read,
-  expense and payout tokens get 403 (`renter_charges_scope` / `payout_token_scope`). No new secret.
+- Team API (Helm): `/api/portal/team/renter-charges` with the same routes. The **full team token** reaches every
+  route. The **expense token** (Helm's token) may create a charge (POST), log a card attempt (POST `/:id/attempts`)
+  and read (GET list, GET `/:id`, GET `/:id/attempts`). Waive and reopen (PATCH `/:id`) answer 403
+  `renter_charge_status_scope` to the expense token; they stay full-token or admin only. The read and payout tokens
+  get 403 on every renter-charge route (`renter_charges_scope` / `payout_token_scope`). No new secret.
 - MCP tools (tools/car-connector-mcp): `panam_list_renter_charges`, `panam_get_renter_charge`,
   `panam_create_renter_charge`, `panam_update_renter_charge_status`, `panam_log_renter_charge_attempt`.
 

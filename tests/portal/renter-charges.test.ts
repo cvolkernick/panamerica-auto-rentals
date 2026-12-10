@@ -12,7 +12,7 @@ import {
   looksLikePan,
   parseChargeCreate,
 } from "../../lib/portal/renter-charges";
-import { resetTeamRateLimit } from "../../lib/portal/team";
+import { expenseTokenRenterChargeAllowed, resetTeamRateLimit } from "../../lib/portal/team";
 import { createMemoryD1, loadMigrationSql } from "./memory-d1";
 import { call } from "./support";
 import { ADMIN, as, DUAL, MGR_ONLY, OWNER_A, seed, type Fixture } from "./owner-analytics-fixture";
@@ -117,12 +117,12 @@ describe("renter charges: who may call the API", () => {
     assert.equal(denied.text.includes("Test Renter One"), false);
   });
 
-  test("team API: full token only; read, expense and payout tokens get 403 renter_charges_scope; no token 401", async () => {
+  test("team API: read and payout tokens get 403 on renter-charge routes; no token 401", async () => {
     const fx = await seed();
     const env = teamEnv(fx);
     const ok = await team(env, FULL, "GET", "/renter-charges");
     assert.equal(ok.status, 200, ok.text);
-    for (const token of [READ, EXPENSE]) {
+    for (const token of [READ]) {
       for (const [method, path, body] of [
         ["GET", "/renter-charges", undefined],
         ["POST", "/renter-charges", charge(fx.ids.carA1)],
@@ -140,6 +140,69 @@ describe("renter charges: who may call the API", () => {
     assert.equal(none.status, 401);
     const wrong = await team(env, "x".repeat(40), "GET", "/renter-charges");
     assert.equal(wrong.status, 401);
+  });
+
+  test("expense token: create, log attempt and read work; waive/reopen is 403 renter_charge_status_scope and changes nothing", async () => {
+    const fx = await seed();
+    const env = teamEnv(fx);
+    const created = await team(env, EXPENSE, "POST", "/renter-charges", charge(fx.ids.carA1));
+    assert.equal(created.status, 201, created.text);
+    const id = created.data!.charge.id;
+    assert.equal(created.data!.charge.status, "open");
+
+    const declined = await team(env, EXPENSE, "POST", "/renter-charges/" + id + "/attempts", attempt({ result: "declined" }));
+    assert.equal(declined.status, 201, declined.text);
+    assert.equal(declined.data!.charge.status, "failed");
+
+    for (const path of ["/renter-charges", "/renter-charges?status=failed", "/renter-charges/" + id, "/renter-charges/" + id + "/attempts"]) {
+      const read = await team(env, EXPENSE, "GET", path);
+      assert.equal(read.status, 200, path + ": " + read.text);
+    }
+
+    for (const status of ["waived", "open"]) {
+      const denied = await team(env, EXPENSE, "PATCH", "/renter-charges/" + id, { status, note: "x" });
+      assert.equal(denied.status, 403, status + ": " + denied.text);
+      assert.equal(denied.data?.reason, "renter_charge_status_scope");
+    }
+    const after = await team(env, FULL, "GET", "/renter-charges/" + id);
+    assert.equal(after.data!.charge.status, "failed", "the refused waive changed nothing");
+    const waived = await team(env, FULL, "PATCH", "/renter-charges/" + id, { status: "waived" });
+    assert.equal(waived.status, 200, "full token still waives: " + waived.text);
+  });
+
+  test("read and payout tokens get 403 on every renter-charge route, status changes included", async () => {
+    const fx = await seed();
+    const env = teamEnv(fx);
+    const created = await team(env, FULL, "POST", "/renter-charges", charge(fx.ids.carA1));
+    const id = created.data!.charge.id;
+    const routes = [
+      ["GET", "/renter-charges", undefined],
+      ["POST", "/renter-charges", charge(fx.ids.carA1)],
+      ["GET", "/renter-charges/" + id, undefined],
+      ["PATCH", "/renter-charges/" + id, { status: "waived" }],
+      ["GET", "/renter-charges/" + id + "/attempts", undefined],
+      ["POST", "/renter-charges/" + id + "/attempts", attempt()],
+    ] as const;
+    for (const token of [READ, PAYOUT]) {
+      for (const [method, path, body] of routes) {
+        const denied = await team(env, token, method, path, body);
+        assert.equal(denied.status, 403, token.slice(-6) + " " + method + " " + path + ": " + denied.text);
+      }
+    }
+    const counts = await fx.db
+      .prepare("SELECT (SELECT COUNT(*) FROM renter_charges) AS c, (SELECT COUNT(*) FROM renter_charge_attempts) AS a")
+      .bind()
+      .first<{ c: number; a: number }>();
+    assert.deepEqual([Number(counts?.c), Number(counts?.a)], [1, 0]);
+  });
+
+  test("expenseTokenRenterChargeAllowed: create, log attempt and reads only", () => {
+    for (const [m, p] of [["GET", "/renter-charges"], ["GET", "/renter-charges/3"], ["GET", "/renter-charges/3/attempts"], ["POST", "/renter-charges"], ["POST", "/renter-charges/3/attempts"]]) {
+      assert.equal(expenseTokenRenterChargeAllowed(m, p), true, m + " " + p);
+    }
+    for (const [m, p] of [["PATCH", "/renter-charges/3"], ["DELETE", "/renter-charges/3"], ["POST", "/renter-charges/3"], ["PUT", "/renter-charges"], ["GET", "/renter-charges/3/other"], ["GET", "/renter-chargesx"]]) {
+      assert.equal(expenseTokenRenterChargeAllowed(m, p), false, m + " " + p);
+    }
   });
 
   test("a team token never opens the admin route, and a session never opens the team route", async () => {
