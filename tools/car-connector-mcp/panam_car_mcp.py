@@ -174,7 +174,14 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         )
     if resp.status_code == 403 and _error_reason(resp) == "renter_charges_scope":
         raise CarConnectorError(
-            f"Portal refused {method} {path}: renter charges need the full team token. Nothing was read or saved."
+            f"Portal refused {method} {path}: renter charges need the full team token, or the expense token for "
+            "create, log attempt and read. Nothing was read or saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "renter_charge_status_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: waiving or reopening a renter charge needs the full team token or an "
+            "admin. This token (the expense token) can create charges, log card attempts and read; attempts already "
+            "set open, paid and failed. Nothing was saved."
         )
     if resp.status_code == 422 and _error_reason(resp) == "amount_exceeds_balance":
         raise CarConnectorError(
@@ -497,7 +504,7 @@ def _choice(name: str, value: Any, allowed: tuple[str, ...]) -> str:
 
 def list_renter_charges(renter: str | None = None, car_id: int | None = None, booking: str | None = None,
                         platform: str | None = None, status: str | None = None, transport=None):
-    """All renter charges, newest first, with totals. Filters are optional. Full team token only."""
+    """All renter charges, newest first, with totals. Filters are optional. Full or expense team token."""
     params: dict[str, str] = {}
     if renter:
         params["renter"] = renter
@@ -519,7 +526,7 @@ def get_renter_charge(charge_id: int, transport=None):
 def create_renter_charge(renter: str, platform: str, car_id: int, charge_type: str, description: str,
                          amount_cents: int, tax_cents: int = 0, booking_id: str | None = None,
                          evidence: dict | None = None, transport=None):
-    """Log one renter charge (status starts open). Full team token only."""
+    """Log one renter charge (status starts open). Full or expense team token."""
     _check_cents("amount_cents", amount_cents)
     _check_cents("tax_cents", tax_cents, positive=False)
     if evidence is not None and not isinstance(evidence, dict):
@@ -740,7 +747,7 @@ def build_server():
     @mcp.tool()
     def panam_list_renter_charges(renter: str | None = None, car_id: int | None = None, booking: str | None = None,
                                   platform: str | None = None, status: str | None = None) -> dict:
-        """List renter charges (tolls, fuel, fees, damage) with totals: paid versus open. Full team token only.
+        """List renter charges (tolls, fuel, fees, damage) with totals: paid versus open. Full or expense team token.
 
         Filters are optional: renter (part of the name), car_id, booking (exact booking id), platform
         (wheelbase/turo/direct), status (open/paid/waived/failed). Returns {totals, charges: [...]}.
@@ -769,7 +776,10 @@ def build_server():
 
     @mcp.tool()
     def panam_update_renter_charge_status(charge_id: int, status: str, note: str | None = None) -> dict:
-        """Waive a renter charge (status waived), or reopen a waived one (status open). Paid/failed follow attempts."""
+        """Waive a renter charge (status waived), or reopen a waived one (status open). Paid/failed follow attempts.
+
+        Full team token only: the expense token is refused (renter_charge_status_scope).
+        """
         return update_renter_charge_status(charge_id, status, note)
 
     @mcp.tool()

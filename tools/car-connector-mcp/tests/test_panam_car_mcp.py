@@ -464,6 +464,14 @@ def test_create_renter_charge_refuses_malformed_sunpass_txn_id(bad):
     assert seen == []
 
 
+def test_expense_token_status_change_gets_clear_error():
+    body = {"error": "forbidden", "reason": "renter_charge_status_scope"}
+    with pytest.raises(pm.CarConnectorError) as err:
+        pm.update_renter_charge_status(1, "waived", transport=_transport(403, body))
+    msg = str(err.value)
+    assert "waiving or reopening" in msg and "full team token or an admin" in msg and "expense token" in msg
+
+
 def test_list_renter_charges_filters():
     seen = []
     pm.list_renter_charges(renter="test", car_id=2, booking="B1", status="open", transport=_transport(200, {}, seen))
