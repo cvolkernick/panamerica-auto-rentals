@@ -118,6 +118,21 @@ export default function InsurancePage() {
       </ol>
 
       <div className={"mt-6 border-l-4 border-gold " + card}>
+        <p className={body + " break-words"}>
+          Want to learn more about how rental car insurance works? GEICO has a
+          helpful guide:{" "}
+          <a
+            href="https://www.geico.com/living/everything-you-need-to-know-about-rental-car-insurance/#what-is-rental-car-insurance"
+            target="_blank"
+            rel="noopener noreferrer"
+            className={link}
+          >
+            https://<wbr />www.geico.com/living/everything-you-need-to-know-about-rental-car-insurance/#what-is-rental-car-insurance
+          </a>
+        </p>
+      </div>
+
+      <div className={"mt-6 border-l-4 border-gold " + card}>
         <p className={body}>
           If you&apos;ll be driving for rideshare or delivery, make sure your
           coverage includes it. Many policies exclude that unless you add it,
