@@ -13,6 +13,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
   `PORTAL_TEAM_TOKEN` set to be enabled at all. `/whoami` reports `tokenScope`
   (`full` or `read`) and the matching `scope` list.
 - Payout token (optional, Naka only, its own Pages secret `PORTAL_TEAM_PAYOUT_TOKEN`, 32+ chars, never equal to another team token): reads one allow-listed owner's fleet statement and records that owner's payout, and nothing else. `/whoami` reports `tokenScope: "payout"`. See [naka-owner-payouts.md](./naka-owner-payouts.md). The other three tokens get `403 payout_token_only` on those two routes.
+- Ops payout token (optional, Helm only, its own Pages secret `PORTAL_TEAM_OPS_PAYOUT_TOKEN`, 32+ chars, never equal to any other team token; if it collides it never matches): the same two owner routes plus `/whoami`, and nothing else, but for **any owner row in D1** (the `owners` table has no status column) instead of only the allow-listed ids. Same 422 amount cap, 409 duplicate-reference and period guards. `/whoami` reports `tokenScope: "ops_payout"`. Recommended token file `~/.config/panam-car-connector/ops-payout-token` (mode 600), loaded by the MCP through `PANAM_PAYOUT_TOKEN_FILE`. It does not change the payout token. See [naka-owner-payouts.md](./naka-owner-payouts.md#ops-payout-token-helm-any-owner).
 - Expense token (optional, **create-only**): `Authorization: Bearer <PORTAL_TEAM_EXPENSE_TOKEN>`
   (its own Pages secret, 32+ chars, never equal to another team token). See "Expense token and
   approval" below. `/whoami` reports `tokenScope: "expense"`.
@@ -55,7 +56,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
 
-There are no period-close, import, or car create/delete routes, and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids only; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
+There are no period-close, import, or car create/delete routes, and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids for the payout token, any owner for the ops payout token; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
 
 ## Expense token and approval
 

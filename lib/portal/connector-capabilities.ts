@@ -115,13 +115,13 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_get_owner_balance",
     access: "read",
-    summary: "Payout token only: read what one allow-listed owner account is owed (amount due, balance, payouts).",
+    summary: "Payout token (one allow-listed owner) or ops payout token (any owner): read what an owner account is owed (amount due, balance, payouts).",
   },
   {
     name: "panam_record_owner_payout",
     access: "write",
     summary:
-      "Payout token only: record one owner payout with its X Money transaction id as a unique reference. Only for the allow-listed owner id; a repeated reference is refused.",
+      "Payout token (one allow-listed owner) or ops payout token (any owner): record one owner payout with its X Money transaction id as a unique reference. A repeated reference is refused; the amount cannot exceed what the owner is owed.",
   },
   {
     name: "panam_list_renter_charges",
@@ -166,7 +166,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Deleting expenses or income an admin entered.",
   "Creating or deleting cars, or moving a car to another owner.",
   "Owners, invites, logins, or trip imports.",
-  "Payouts for any owner except the one allow-listed for the payout token, period close, or changing the fee tiers.",
+  "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
 ];
 
 /** Rules every write follows. */
@@ -178,6 +178,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Access needs the team service token. Requests are rate limited.",
   "A read-only team token can use the read tools only. Write tools answer with a read-only error and nothing is saved or logged.",
   "The payout token can do two things only: read the fleet statement of an allow-listed owner and record that owner's payout. It cannot reach any other owner, car, expense or income route, and a repeated reference is refused.",
+  "The ops payout token does the same two things for any owner in the portal and nothing else (no car, expense, income, renter charge or admin route). It has the same cap (never more than the owner is owed) and the same duplicate-reference refusal.",
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
 ];

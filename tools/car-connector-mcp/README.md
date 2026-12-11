@@ -66,11 +66,12 @@ one item per car in car-id order. `owner_type` is `company` when the car's owner
 account (Panamerica-owned) and `client` otherwise. No owner names, no emails, and no phone
 numbers are returned; map `contact_ref` to a contact in your own address book.
 
-Owner payout tools (payout token only, see `docs/naka-owner-payouts.md`):
+Owner payout tools (payout token or ops payout token only, see `docs/naka-owner-payouts.md`):
 `panam_get_owner_balance(owner_id, month?)` (`GET /owners/:id/fleet-statement`) and
 `panam_record_owner_payout(owner_id, period_month, paid_date, amount_cents, reference, note?)`
-(`POST /owners/:id/payouts`, `reference` = the X Money transaction id, unique). They work only for the owner ids
-the server allow-lists, and the payout token can call nothing else.
+(`POST /owners/:id/payouts`, `reference` = the X Money transaction id, unique). The payout token works only for the
+owner ids the server allow-lists (Naka, owner 6); the ops payout token works for any owner. Neither token can call
+anything else.
 
 Not available, on purpose: creating or deleting cars, moving a car to another owner,
 payouts (apart from the payout-token tools above), period close, owner records (car data carries `ownerId` only), guest data,
@@ -98,12 +99,28 @@ python3 -m venv ~/.venvs/panam-car-mcp
 |-----|---------|-------|
 | `PANAM_TEAM_TOKEN` | — | Bearer token. Takes precedence over the file. |
 | `PANAM_TEAM_TOKEN_FILE` | `~/.config/panam-car-connector/token` | Keep it mode 600. Never commit it. |
+| `PANAM_PAYOUT_TOKEN_FILE` | unset | Optional, e.g. `~/.config/panam-car-connector/ops-payout-token` (mode 600). When set, `panam_get_owner_balance` and `panam_record_owner_payout` read their bearer token from this file only; every other tool keeps using `PANAM_TEAM_TOKEN` / `PANAM_TEAM_TOKEN_FILE`. If the file is missing or empty those two tools raise an error; they never fall back to the team token. When unset, one token serves every tool, as before (Naka's single-token payout session is unchanged). |
 | `PANAM_AGENT_NAME` | — | Required. Your agent name; stored on every write. |
 | `PANAM_API_BASE` | `https://www.panamericafleet.com` | |
 | `PANAM_TIMEOUT` | `20` | seconds |
 
 The server side reads the same secret as `PORTAL_TEAM_TOKEN` (a Pages secret). Unset
 or shorter than 32 characters means `/api/portal/team` answers 404.
+
+### Ops payout token (one session for car ops and any-owner payouts)
+
+Helm keeps its normal team token for car and trip tools and adds a separate ops payout token for owner payouts:
+
+```
+PANAM_TEAM_TOKEN_FILE=~/.config/panam-car-connector/token
+PANAM_PAYOUT_TOKEN_FILE=~/.config/panam-car-connector/ops-payout-token   # mode 600, server secret PORTAL_TEAM_OPS_PAYOUT_TOKEN
+PANAM_AGENT_NAME=Helm
+```
+
+The two owner tools send the ops token (it reads any owner and records any owner's payout, capped at the amount due,
+with a unique `reference`); all other tools send the team token. If only `PANAM_PAYOUT_TOKEN_FILE` is set, the owner
+tools work and the others report that no team token is configured. `GET /whoami` with the ops token reports
+`tokenScope: "ops_payout"`. Naka sets only `PANAM_TEAM_TOKEN_FILE` (payout token file) as before.
 
 ### Read-only token
 
