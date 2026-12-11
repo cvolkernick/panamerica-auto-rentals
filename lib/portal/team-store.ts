@@ -16,14 +16,21 @@ export type TeamAction =
   | "income.create"
   | "income.update"
   | "income.delete"
-  | "owner_payout.create";
+  | "owner_payout.create"
+  | "trip_import.preview"
+  | "trip_import.row_match"
+  | "trip_import.row_skip"
+  | "trip_import.row_discard"
+  | "trip_import.commit"
+  | "trip_import.discard";
 
 export type WriteLogRow = {
   id: number;
   created_at: string;
   agent_name: string;
   action: TeamAction;
-  car_id: number;
+  /** NULL only on trip_import.* rows (migration 0032): an import is not one car. */
+  car_id: number | null;
   entity_id: number;
   before_json: string | null;
   after_json: string | null;
@@ -80,7 +87,8 @@ export const MAX_ENTRY_CENTS = 5_000_000;
 type LogEntry = {
   agentName: string;
   action: TeamAction;
-  carId: number;
+  /** null only for trip_import.* actions (migration 0032). */
+  carId: number | null;
   /** "last_insert" binds to the row the previous statement in the same batch inserted. */
   entityId: number | "last_insert";
   before: unknown;
@@ -194,7 +202,7 @@ export function writeLogJson(row: WriteLogRow) {
     createdAt: row.created_at,
     agentName: row.agent_name,
     action: row.action,
-    carId: Number(row.car_id),
+    carId: row.car_id === null ? null : Number(row.car_id),
     entityId: Number(row.entity_id),
     before: parseJson(row.before_json),
     after: parseJson(row.after_json),

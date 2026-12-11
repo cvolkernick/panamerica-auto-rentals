@@ -13,6 +13,10 @@
  * - Statements: read-only. No payouts, no period close, no owner or guest data.
  * - Renter charges (migration 0031, renter-charges.ts): list, read, create, waive/reopen, log card attempts
  *   (brand + last 4 only). Full token only; renter names are guest data, so no other token reaches them.
+ * - Trip imports (team-trip-imports.ts, migration 0032): stage a Wheelbase (2 CSVs) or Turo (1 CSV) preview,
+ *   match/skip/discard rows, commit, discard. The same pipeline and guards as the admin Import page. Full token
+ *   only: read and expense tokens 403 trip_import_scope, payout tokens 403 payout_token_scope. Guest data is
+ *   stripped from every response.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -50,6 +54,7 @@ import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-own
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
+import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
 export { noteLooksLikePii };
 import { carStatement } from "./statement-store";
 import {
@@ -161,7 +166,7 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write",
   read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt",
@@ -276,6 +281,18 @@ async function authorize(
   } else if (isOwnerPath(rest)) {
     return json(
       { error: "forbidden", reason: "payout_token_only", detail: "Owner payout routes need the payout token or the ops payout token." },
+      403
+    );
+  }
+  // Trip imports stage and commit platform CSVs: full team token only, for every method (GET included). The
+  // payout tokens were already refused above (payout_token_scope); a read-token POST was refused as read_only_token.
+  if (scope !== "full" && isTeamImportPath(rest)) {
+    return json(
+      {
+        error: "forbidden",
+        reason: "trip_import_scope",
+        detail: "Trip imports need the full team token. Nothing was read or saved.",
+      },
       403
     );
   }
@@ -497,6 +514,12 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
       includePlate: false,
     });
     return charges ?? notFound();
+  }
+
+  if (isTeamImportPath(rest)) {
+    // Unreachable for any token but full (refused in authorize); checked again so a future edit cannot widen it.
+    if (auth.scope !== "full") return notFound();
+    return handleTeamImports(request, db, rest, method, agent);
   }
 
   if (isBatchPath(rest)) {

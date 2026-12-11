@@ -116,7 +116,7 @@ function isResponse(value: CsvFile | null | Response): value is Response {
   return value instanceof Response;
 }
 
-async function readImportUpload(
+export async function readImportUpload(
   request: Request
 ): Promise<{ ok: true; upload: ImportUpload } | { ok: false; response: Response }> {
   const declared = Number(request.headers.get("content-length") ?? "0");
@@ -788,7 +788,7 @@ export async function routeAdminMoney(
   return null;
 }
 
-function carIdFromBody(value: unknown): number | null {
+export function carIdFromBody(value: unknown): number | null {
   if (!value || typeof value !== "object" || !("carId" in value)) return null;
   const raw = (value as { carId?: unknown }).carId;
   if (typeof raw === "number" && Number.isSafeInteger(raw) && raw > 0) return raw;

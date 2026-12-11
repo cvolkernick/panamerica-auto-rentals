@@ -8,7 +8,9 @@ Scope: list/read cars, edit car details, list/add/edit expenses, list income and
 add/edit manual income, read statements and the write log, and remove an entry
 the connector itself created (for corrections). No car create or delete, no owner
 moves, no payouts, no period close, no guest data. Receipt photos are read by the
-caller before calling; this server only takes structured fields.
+caller before calling; this server only takes structured fields. Trip imports (full team
+token only): stage a Wheelbase (2 CSVs) or Turo (1 CSV) preview from local files, resolve
+rows, commit or discard; the portal strips guest data from every import response.
 
 Env:
   PANAM_TEAM_TOKEN       bearer token (else read from PANAM_TEAM_TOKEN_FILE)
@@ -134,6 +136,16 @@ def _error_reason(resp: httpx.Response) -> str | None:
     return body.get("reason") if isinstance(body, dict) else None
 
 
+_IMPORT_CONFLICTS = {
+    "unresolved_rows": "the import still has unmatched or ambiguous rows. Match each one to a car "
+                       "(panam_resolve_import_row action=match) or skip it, then commit again.",
+    "bad_row": "a matched row is missing its payout, date, status or trip id. Skip that row, or fix the CSV and "
+               "upload it again.",
+    "import_closed": "this import is already committed or discarded. Upload the CSVs again for a new preview.",
+    "not_invalid": "only an invalid (or skipped) row can be discarded. Skip it first, or match it to a car.",
+}
+
+
 def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
             transport: httpx.BaseTransport | None = None, payout: bool = False) -> Any:
     """Call the team API and return the decoded JSON. payout=True picks the payout token (see _token)."""
@@ -217,6 +229,20 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(
             f"Portal refused {method} {path}: the expense token can only read, propose expense batches, "
             "and commit approved ones. Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "trip_import_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: trip imports need the full team token (PANAM_TEAM_TOKEN_FILE). "
+            "Nothing was read or saved."
+        )
+    if resp.status_code == 409 and _error_code(resp) == "migration_pending":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the portal database migration for this route is not applied yet. "
+            "Nothing was saved. Ask engineering to apply it."
+        )
+    if resp.status_code == 409 and _error_reason(resp) in _IMPORT_CONFLICTS:
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: {_IMPORT_CONFLICTS[_error_reason(resp)]} Nothing was saved."
         )
     if resp.status_code == 404 and path in ("/cars", "/whoami"):
         raise CarConnectorError("Portal returned 404: the team connector is not enabled on this deploy")
@@ -450,6 +476,101 @@ def record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount
     return request("POST", f"/owners/{_id('owner_id', owner_id)}/payouts", body=body, transport=transport, payout=True)
 
 
+# ---- trip imports (full team token only; never the payout token file) ----
+MAX_IMPORT_BYTES = 5 * 1024 * 1024  # keep equal to MAX_CSV_BYTES in lib/portal/money-routes.ts
+IMPORT_PLATFORMS = ("wheelbase", "turo")
+IMPORT_ROW_ACTIONS = ("match", "skip", "discard")
+
+
+def _read_csv(path: str) -> tuple[str, str]:
+    p = Path(os.path.expanduser(path))
+    if p.suffix.lower() != ".csv":
+        raise CarConnectorError(f"{p.name} is not a .csv file")
+    try:
+        raw = p.read_bytes()
+    except OSError:
+        raise CarConnectorError(f"Cannot read {p.name}") from None
+    if len(raw) > MAX_IMPORT_BYTES:
+        raise CarConnectorError(f"{p.name} is over the 5 MB import limit")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise CarConnectorError(f"{p.name} must be UTF-8 CSV") from None
+    if not text.strip():
+        raise CarConnectorError(f"{p.name} is empty")
+    return p.name, text
+
+
+def _wheelbase_kind(text: str) -> str | None:
+    header = text.splitlines()[0] if text else ""
+    if "Deposit Date" in header and "Reservation" in header:
+        return "transactions"
+    if "Booking ID" in header:
+        return "reservations"
+    return None
+
+
+def preview_trip_import(csv_paths: list[str], platform: str | None = None, transport=None):
+    """Stage a preview. One path = a Turo earnings CSV; two paths = the Wheelbase reservations and transactions
+    CSVs in any order (told apart by their header rows). Nothing is written to trips until commit."""
+    if isinstance(csv_paths, str):
+        csv_paths = [csv_paths]
+    if not isinstance(csv_paths, list) or len(csv_paths) not in (1, 2) or not all(isinstance(p, str) for p in csv_paths):
+        raise CarConnectorError("csv_paths must be 1 Turo CSV path or 2 Wheelbase CSV paths")
+    if platform is not None:
+        platform = platform.strip().lower()
+        if platform not in IMPORT_PLATFORMS:
+            raise CarConnectorError(f"platform must be one of {', '.join(IMPORT_PLATFORMS)}")
+    files = [_read_csv(p) for p in csv_paths]
+    if sum(len(text.encode("utf-8")) for _, text in files) > MAX_IMPORT_BYTES:
+        raise CarConnectorError("The CSVs together are over the 5 MB import limit")
+    if len(files) == 1:
+        if platform == "wheelbase":
+            raise CarConnectorError("Wheelbase needs both CSVs: reservations and transactions")
+        name, text = files[0]
+        body = _clean({"platform": platform, "filename": name, "csv": text})
+    else:
+        if platform == "turo":
+            raise CarConnectorError("Turo takes one earnings CSV")
+        kinds = {_wheelbase_kind(text): (name, text) for name, text in files}
+        if set(kinds) != {"reservations", "transactions"}:
+            raise CarConnectorError(
+                "Two CSVs must be the Wheelbase reservations export and the transactions export"
+            )
+        body = {
+            "platform": "wheelbase",
+            "reservationsFilename": kinds["reservations"][0],
+            "reservations": kinds["reservations"][1],
+            "transactionsFilename": kinds["transactions"][0],
+            "transactions": kinds["transactions"][1],
+        }
+    return request("POST", "/imports", body=body, transport=transport)
+
+
+def get_trip_import(import_id: int, transport=None):
+    return request("GET", f"/imports/{_id('import_id', import_id)}", transport=transport)
+
+
+def resolve_import_row(import_id: int, row_id: int, action: str, car_id: int | None = None, transport=None):
+    action = _choice("action", action, IMPORT_ROW_ACTIONS)
+    path = f"/imports/{_id('import_id', import_id)}/rows/{_id('row_id', row_id)}/{action}"
+    if action == "match":
+        if car_id is None:
+            raise CarConnectorError("action=match needs car_id")
+        return request("POST", path, body={"carId": _id("car_id", car_id)}, transport=transport)
+    if car_id is not None:
+        raise CarConnectorError(f"car_id is only for action=match, not {action}")
+    return request("POST", path, transport=transport)
+
+
+def commit_trip_import(import_id: int, transport=None):
+    return request("POST", f"/imports/{_id('import_id', import_id)}/commit", transport=transport)
+
+
+def discard_trip_import(import_id: int, transport=None):
+    return request("POST", f"/imports/{_id('import_id', import_id)}/discard", transport=transport)
+
+
 RENTER_CHARGE_PLATFORMS = ("wheelbase", "turo", "direct")  # keep equal to lib/portal/renter-charges.ts
 RENTER_CHARGE_TYPES = ("toll", "fuel", "fee", "damage", "other")
 CARD_BRANDS = ("visa", "mastercard", "amex", "discover", "other")
@@ -596,6 +717,8 @@ TOOL_NAMES = (
     "panam_get_owner_balance", "panam_record_owner_payout",
     "panam_list_renter_charges", "panam_get_renter_charge", "panam_create_renter_charge",
     "panam_update_renter_charge_status", "panam_log_renter_charge_attempt",
+    "panam_preview_trip_import", "panam_get_trip_import", "panam_resolve_import_row",
+    "panam_commit_trip_import", "panam_discard_trip_import",
 )
 
 
@@ -812,6 +935,43 @@ def build_server():
         balance due. The charge becomes paid when successes cover the total, failed when the latest attempt failed.
         """
         return log_renter_charge_attempt(charge_id, card_brand, card_last4, amount_cents, result, error, attempted_at)
+
+    @mcp.tool()
+    def panam_preview_trip_import(csv_paths: list[str], platform: str | None = None) -> dict:
+        """Stage a trip import preview from local CSV files (full team token only). Nothing is written to trips yet.
+
+        csv_paths: ONE Turo trip earnings CSV, or TWO Wheelbase CSVs (reservations + transactions, any order).
+        platform is optional (wheelbase/turo). Returns {importId, import: {status, counts: {total, matched,
+        unmatched, ambiguous, invalid, alreadyImported, new}}, rows, unmatched, ambiguous, invalid,
+        alreadyImported, reviewItems (unmapped transaction types and warnings), readyToCommit}. No guest data.
+        Resolve only unambiguous rows yourself; flag anything unclear to Chris before committing.
+        """
+        return preview_trip_import(csv_paths, platform)
+
+    @mcp.tool()
+    def panam_get_trip_import(import_id: int) -> dict:
+        """Read a staged, committed or discarded trip import: the same review payload as the preview."""
+        return get_trip_import(import_id)
+
+    @mcp.tool()
+    def panam_resolve_import_row(import_id: int, row_id: int, action: str, car_id: int | None = None) -> dict:
+        """Resolve one preview row: action match (needs car_id; the platform vehicle id is remembered for next
+        time), skip (leave it out of the commit) or discard (delete an invalid or skipped row). Returns the
+        updated review payload."""
+        return resolve_import_row(import_id, row_id, action, car_id)
+
+    @mcp.tool()
+    def panam_commit_trip_import(import_id: int) -> dict:
+        """Commit a preview: write its matched rows as trips. Safe to re-run with a fresh upload of the same CSVs
+        (trips are updated in place, never duplicated). Refused while any row is unmatched or ambiguous. Rows in
+        a closed period or on a retired car are skipped. Returns the review payload plus summary {inserted,
+        updated, skipped, skippedInvalid, skippedClosedPeriod} and the skippedClosedPeriod lines."""
+        return commit_trip_import(import_id)
+
+    @mcp.tool()
+    def panam_discard_trip_import(import_id: int) -> dict:
+        """Drop a staged preview without writing anything. A committed import cannot be discarded."""
+        return discard_trip_import(import_id)
 
     return mcp
 

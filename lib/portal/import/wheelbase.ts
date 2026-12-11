@@ -66,7 +66,7 @@ export function isOwnerRefundType(typeRaw: string): boolean {
   return typeRaw.trim().toLowerCase().replace(/[\s_-]+/g, "") === "ownerrefund";
 }
 
-const TRANSACTION_DETAIL_KEYS = [
+export const TRANSACTION_DETAIL_KEYS = [
   "Date",
   "Deposit Date",
   "Type",
@@ -83,7 +83,7 @@ const TRANSACTION_DETAIL_KEYS = [
   "Partner Commission",
 ] as const;
 
-const RESERVATION_DETAIL_KEYS = [
+export const RESERVATION_DETAIL_KEYS = [
   "Booking ID",
   "Status",
   "Source",

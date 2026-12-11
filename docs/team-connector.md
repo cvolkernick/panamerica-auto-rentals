@@ -56,7 +56,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
 
-There are no period-close, import, or car create/delete routes, and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids for the payout token, any owner for the ops payout token; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
+There are no period-close or car create/delete routes (trip imports: see [Trip imports](#trip-imports-headless-trip-import), full token only), and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids for the payout token, any owner for the ops payout token; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
 
 ## Expense token and approval
 
@@ -169,6 +169,49 @@ proposer, the approving admin (`decided_by`, `decided_at`) and `committed_at`.
 
 The full team token reaches every `/renter-charges` route; the expense token reaches create, log attempt and read only (not waive or reopen). Routes: list, read, create, waive or reopen, log card attempts with the
 brand and last 4 digits only. The read and payout tokens do not reach them. See `docs/renter-charges.md`.
+
+## Trip imports (headless Trip Import)
+
+Full team token (`PORTAL_TEAM_TOKEN`) only. Same pipeline and guards as the admin Import page
+(`lib/portal/team-trip-imports.ts`). Built for Helm's Friday pre-payout routine.
+
+| Route | What it does |
+| --- | --- |
+| `POST /imports` | Stage a preview. Wheelbase: `reservations` + `transactions`; Turo: `file` (multipart, same fields as the admin upload) or JSON `{platform, csv, filename}` / `{reservations, transactions, reservationsFilename, transactionsFilename}`. `201` with the review payload. |
+| `GET /imports/:id` | The review payload of a staged, committed or discarded import (`404` if missing). |
+| `POST /imports/:id/rows/:rowId/match` | `{"carId": n}`: match an unmatched or ambiguous row (the platform vehicle id is remembered). |
+| `POST /imports/:id/rows/:rowId/skip` | Leave a row out of the commit (it becomes invalid/skipped). |
+| `POST /imports/:id/rows/:rowId/discard` | Delete an invalid or skipped row from the preview (`409 not_invalid` otherwise). |
+| `POST /imports/:id/commit` | Write the matched rows as trips. `409 unresolved_rows`, `409 bad_row`, `409 import_closed`. Rows in a closed period or on a retired car are skipped. |
+| `POST /imports/:id/discard` | Drop a preview. `409 import_closed` once committed or discarded. |
+
+Review payload: `importId`, `import` (platform, status, counts: total, matched, unmatched, ambiguous, invalid, alreadyImported, new), `rows` (each with `alreadyImported`), `unmatched`, `ambiguous`, `invalid`, `alreadyImported`, `reviewItems` (unmapped transaction types and warnings), `resolvedReviewItems`, `readyToCommit`. Commit adds
+`summary: {inserted, updated, skipped, skippedInvalid, skippedClosedPeriod}` (counts) and the `skippedClosedPeriod` lines
+(same shape as the admin route). Every POST response carries `writeLogId`.
+
+Idempotent: a trip is keyed on (platform, external trip id). Uploading the same CSVs again gives a new preview whose rows
+show `alreadyImported: true`; committing it updates those trips in place (`updated`), never duplicates them. Wheelbase
+payments are upserted and never deleted or zeroed. Re-committing the same import is `409 import_closed`.
+
+Tokens: read and expense tokens get `403 trip_import_scope` on every import route (a read-token POST is `403 read_only_token`
+first); the payout and ops payout tokens get `403 payout_token_scope`. All before any D1 read.
+
+Guest data: the Turo mapper drops Guest and pickup/return locations, and the Wheelbase mapper reads only allow-listed
+columns (no First/Last Name, Phone, Email, Address, or the guest name in the transactions "Reservation" cell). On top
+of that every team import response keeps only allow-listed review-detail keys and redacts any email address or phone
+number in the filename, row errors and review detail.
+
+Write log: one row per POST (`trip_import.preview`, `trip_import.row_match`, `trip_import.row_skip`, `trip_import.row_discard`, `trip_import.commit`, `trip_import.discard`),
+`entity_id` = the import id, `car_id` NULL (the matched car on a row match), with the X-Agent-Name and counts only.
+Migration `0032_team_trip_imports.sql` adds those actions and makes `team_write_log.car_id` nullable for trip_import rows only
+(table rebuilt like 0030; every row and id kept). Until it is applied every import POST answers `409 migration_pending`
+and stages nothing.
+
+### Go-live (not done by the PR)
+
+1. D1 Time Travel bookmark on `panamerica-portal`, then apply `migrations/0032_team_trip_imports.sql` once with `wrangler d1 execute panamerica-portal --remote --file migrations/0032_team_trip_imports.sql`.
+2. Deploy `main` the normal way. No new secret: the routes use the existing `PORTAL_TEAM_TOKEN`.
+3. Check: `GET /whoami` (full token) lists `trip_imports:write`; payout and ops payout tokens get `403 payout_token_scope` on `GET /imports/1`.
 
 ## Admin docs page
 
