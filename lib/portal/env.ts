@@ -40,6 +40,15 @@ export type PortalEnv = DriveEnv & {
    */
   PORTAL_TEAM_PAYOUT_TOKEN?: string;
   /**
+   * Ops payout token (Helm, optional, its own secret, 32+ chars, never equal to any other team token): the same
+   * two owner routes as the payout token (GET /owners/:id/fleet-statement, POST /owners/:id/payouts) and
+   * GET /whoami, nothing else, but for ANY owner that exists in D1 instead of only the ids in
+   * team-payout-scope.ts. Same 422 amount cap, 409 duplicate-reference and period guards. Unset, short or equal
+   * to another team token means it never matches (fail closed); it never affects the payout token. The team API
+   * stays disabled unless PORTAL_TEAM_TOKEN is set.
+   */
+  PORTAL_TEAM_OPS_PAYOUT_TOKEN?: string;
+  /**
    * W-9 encryption key (docs/w9.md): 32 random bytes, base64 or base64url, set as an encrypted
    * Pages secret. Separate from PORTAL_PEPPER. Unset or malformed means W-9s cannot be saved or
    * read; nothing falls back to plaintext.

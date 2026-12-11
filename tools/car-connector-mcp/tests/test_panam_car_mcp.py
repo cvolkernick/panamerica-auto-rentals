@@ -488,3 +488,94 @@ def test_list_renter_charges_filters():
 def test_renter_charge_refusals_are_clean_errors(status, body, needle):
     with pytest.raises(pm.CarConnectorError, match=needle):
         pm.log_renter_charge_attempt(1, "visa", "1234", 100, "success", transport=_transport(status, body))
+
+
+# ---- PANAM_PAYOUT_TOKEN_FILE routing (ops payout token for Helm) ----
+PAYOUT_FILE_TOKEN = "test-ops-payout-token-0123456789abcdefg"
+
+
+def _payout_file(tmp_path, monkeypatch, text=PAYOUT_FILE_TOKEN + "\n"):
+    f = tmp_path / "ops-payout-token"
+    f.write_text(text)
+    monkeypatch.setenv("PANAM_PAYOUT_TOKEN_FILE", str(f))
+    return f
+
+
+def test_payout_tools_use_the_payout_token_file_and_other_tools_keep_the_team_token(monkeypatch, tmp_path):
+    _payout_file(tmp_path, monkeypatch)
+    seen = []
+    pm.get_owner_balance(3, "2026-11", transport=_transport(200, {"ownerId": 3}, seen))
+    pm.record_owner_payout(3, "2026-12", "2026-12-09", 2500, "XM-1", transport=_transport(201, {"payout": {}}, seen))
+    pm.list_cars(transport=_transport(body={"cars": []}, seen=seen))
+    pm.get_statement(2, "2026-11", transport=_transport(body={}, seen=seen))
+    balance, payout, cars, statement = seen
+    assert balance.url.path == "/api/portal/team/owners/3/fleet-statement"
+    assert payout.url.path == "/api/portal/team/owners/3/payouts"
+    assert balance.headers["authorization"] == f"Bearer {PAYOUT_FILE_TOKEN}"
+    assert payout.headers["authorization"] == f"Bearer {PAYOUT_FILE_TOKEN}"
+    assert cars.headers["authorization"] == f"Bearer {TOKEN}"
+    assert statement.headers["authorization"] == f"Bearer {TOKEN}"
+
+
+def test_payout_tools_fall_back_to_the_team_token_when_the_payout_file_is_unset(monkeypatch):
+    monkeypatch.delenv("PANAM_PAYOUT_TOKEN_FILE", raising=False)
+    seen = []
+    pm.get_owner_balance(6, transport=_transport(200, {"ownerId": 6}, seen))
+    pm.record_owner_payout(6, "2026-12", "2026-12-14", 100, "XM-1", transport=_transport(201, {"payout": {}}, seen))
+    assert [r.headers["authorization"] for r in seen] == [f"Bearer {TOKEN}"] * 2
+
+
+def test_payout_file_set_to_blank_counts_as_unset(monkeypatch):
+    monkeypatch.setenv("PANAM_PAYOUT_TOKEN_FILE", "   ")
+    seen = []
+    pm.get_owner_balance(6, transport=_transport(200, {}, seen))
+    assert seen[0].headers["authorization"] == f"Bearer {TOKEN}"
+
+
+def test_payout_file_alone_serves_payout_tools_and_other_tools_report_no_team_token(monkeypatch, tmp_path):
+    _payout_file(tmp_path, monkeypatch)
+    monkeypatch.delenv("PANAM_TEAM_TOKEN")
+    monkeypatch.setenv("PANAM_TEAM_TOKEN_FILE", str(tmp_path / "missing-team-token"))
+    seen = []
+    pm.get_owner_balance(3, transport=_transport(200, {}, seen))
+    assert seen[0].headers["authorization"] == f"Bearer {PAYOUT_FILE_TOKEN}"
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.list_cars(transport=_transport(body={"cars": []}, seen=seen))
+    assert "No team token" in str(ei.value)
+    assert len(seen) == 1  # the car call was refused before any request
+
+
+@pytest.mark.parametrize("text", [None, "", "  \n"])
+def test_payout_file_missing_or_empty_never_falls_back_to_the_team_token(monkeypatch, tmp_path, text):
+    f = tmp_path / "ops-payout-token"
+    if text is not None:
+        f.write_text(text)
+    monkeypatch.setenv("PANAM_PAYOUT_TOKEN_FILE", str(f))
+    seen = []
+    for call in (lambda: pm.get_owner_balance(3, transport=_transport(200, {}, seen)),
+                 lambda: pm.record_owner_payout(3, "2026-12", "2026-12-09", 100, "XM-1", transport=_transport(201, {}, seen))):
+        with pytest.raises(pm.CarConnectorError) as ei:
+            call()
+        assert "PANAM_PAYOUT_TOKEN_FILE" in str(ei.value)
+        assert TOKEN not in str(ei.value)
+    assert seen == []  # nothing was sent with the team token
+
+
+def test_payout_file_tilde_is_expanded(monkeypatch, tmp_path):
+    (tmp_path / "ops-payout-token").write_text(PAYOUT_FILE_TOKEN)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PANAM_PAYOUT_TOKEN_FILE", "~/ops-payout-token")
+    seen = []
+    pm.get_owner_balance(3, transport=_transport(200, {}, seen))
+    assert seen[0].headers["authorization"] == f"Bearer {PAYOUT_FILE_TOKEN}"
+
+
+def test_payout_file_token_never_appears_in_errors(monkeypatch, tmp_path):
+    _payout_file(tmp_path, monkeypatch)
+    body = {"error": "forbidden", "reason": "payout_token_scope"}
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.get_owner_balance(3, transport=_transport(403, body))
+    assert PAYOUT_FILE_TOKEN not in str(ei.value) and "Nothing was saved" in str(ei.value)
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.record_owner_payout(3, "2026-12", "2026-12-09", 100, "XM-1", transport=_transport(401, {}))
+    assert PAYOUT_FILE_TOKEN not in str(ei.value)

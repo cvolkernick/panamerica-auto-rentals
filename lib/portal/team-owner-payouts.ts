@@ -4,8 +4,12 @@
  *   GET  /api/portal/team/owners/:id/fleet-statement[?month=YYYY-MM]
  *   POST /api/portal/team/owners/:id/payouts
  *
- * Only the payout token (PORTAL_TEAM_PAYOUT_TOKEN) reaches these, and only for the owner ids in
- * team-payout-scope.ts. Every other owner id answers 404 not_found, the same as an owner that does not exist.
+ * Only the payout token (PORTAL_TEAM_PAYOUT_TOKEN) and the ops payout token (PORTAL_TEAM_OPS_PAYOUT_TOKEN) reach
+ * these. The payout token works only for the owner ids in team-payout-scope.ts; every other owner id answers 404
+ * not_found, the same as an owner that does not exist. The ops payout token works for any owner row in D1 (the
+ * owners table has no status column, so "active" means the row exists; an owner with no cars still cannot take a
+ * payout, see postPayout) and answers 404 not_found for an id with no owner row. Both tokens share every
+ * validation and guard below.
  * The POST mirrors the admin owner-payout route (same validation, same anchor car, same ledger effect through
  * the same statement code) and adds a required, unique `reference` (the X Money transaction id). The amount is
  * capped at the owner's current amountDueCents for the period month (422 amount_exceeds_due); zero or less is
@@ -245,17 +249,20 @@ function duplicate(existingPayoutId: number | null): Response {
   );
 }
 
-/** Caller has already authorized the payout token and the method/path; this checks the owner and runs the route. */
+/** Caller has already authorized the payout or ops payout token and the method/path; this checks the owner and runs the route. */
 export async function handleTeamOwnerRoute(
   request: Request,
   db: PortalD1,
   rest: string,
-  agent: string
+  agent: string,
+  anyOwner = false
 ): Promise<Response> {
   const match = OWNER_ROUTE.exec(rest);
   if (!match) return notFound();
   const ownerId = Number(match[1]);
-  if (!Number.isSafeInteger(ownerId) || !teamPayoutOwnerAllowed(ownerId)) return notFound();
+  if (!Number.isSafeInteger(ownerId)) return notFound();
+  // Ops payout token: any owner row. Payout token: the checked-in allow-list only.
+  if (!anyOwner && !teamPayoutOwnerAllowed(ownerId)) return notFound();
   if (!(await getOwnerById(db, ownerId))) return notFound();
   const cars = await listOwnedCars(db, ownerId);
   if (match[2] === "fleet-statement") return getStatement(request, db, ownerId, cars);

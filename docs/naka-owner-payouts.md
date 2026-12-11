@@ -1,4 +1,4 @@
-# Naka owner payouts (payout token)
+# Naka owner payouts (payout token) and the ops payout token
 
 Chris's Monday rule: Naka reads what Chris's owner account is owed for his cars, moves exactly that amount
 from Fleet to Main in X Money, then logs it as an owner payout in the portal. This is the backend for it.
@@ -59,6 +59,37 @@ Other answers: `400 validation` (field errors), `409 period_closed` (the owner's
 month), `409 migration_pending` (0030 not applied; nothing saved), `404 not_found` (any owner id that is not
 allow-listed, identical to an owner that does not exist), `403`, `401`, `400 agent_name_required`.
 
+## Ops payout token (Helm, any owner)
+
+A second, separate token covers the same two routes for **any owner**, so Helm can read a statement and log a payout
+for an owner other than owner 6 (for example a partner owner paid by hand). Naka's setup above is not touched: the
+payout token, `TEAM_PAYOUT_OWNER_IDS = [6]`, the routes, the answers and the MCP tool names are exactly as before.
+
+- **Secret.** `PORTAL_TEAM_OPS_PAYOUT_TOKEN`, its own Pages secret (32+ characters). If it is unset, shorter than
+  32 characters, or equal to any other team token (`PORTAL_TEAM_TOKEN`, `PORTAL_TEAM_READ_TOKEN`,
+  `PORTAL_TEAM_EXPENSE_TOKEN`, `PORTAL_TEAM_PAYOUT_TOKEN`), it never matches as the ops token (fail closed). The payout
+  token never looks at it, so a typo here cannot change what Naka's token does.
+- **Scope.** `GET /whoami` reports `"tokenScope":"ops_payout"`. It can call `GET /whoami`,
+  `GET /owners/:id/fleet-statement[?month=YYYY-MM]` and `POST /owners/:id/payouts`, and nothing else; every other
+  route answers `403 payout_token_scope` before any D1 read or log row. The full, read and expense tokens still get
+  `403 payout_token_only` on the two owner routes, and no team token opens `/api/portal/admin/*`.
+- **Which owners ("active").** The `owners` table has no status column (no active, disabled, archived or deleted
+  flag; only `is_admin`, `owner_role` and the public-name columns), so there is nothing to filter on. The ops token
+  works for every owner row that exists in D1, using the same `getOwnerById` lookup as the payout token. An id with no
+  owner row answers `404 not_found` (same body as the payout token's non-allow-listed answer). An owner row with no
+  cars reads as an empty statement (amount due 0) and a POST answers `400 validation` ("no cars to record a payout
+  against"); retired cars still count, so an owner whose cars were all retired can still be paid what is owed. The cap
+  below is what keeps a payout from exceeding what the books say the owner is owed.
+- **Guards, identical to the payout token** (same code path, `handleTeamOwnerRoute`): required unique `reference`
+  (`409 duplicate_reference`, unique across all owners), `amountCents` at most the current `amountDueCents`
+  (`422 amount_exceeds_due`), `422 invalid_amount`, `409 period_closed`, `409 migration_pending`, and one D1 batch for
+  the payout plus its `team_write_log` row (`owner_payout.create` with `X-Agent-Name`).
+- **Token file (recommended):** `~/.config/panam-car-connector/ops-payout-token`, mode 600, only the token. Not Naka's
+  `payout-token` file and not the full team token file.
+- **MCP:** keep `PANAM_TEAM_TOKEN_FILE` on the normal team token and add `PANAM_PAYOUT_TOKEN_FILE=~/.config/panam-car-connector/ops-payout-token`.
+  `panam_get_owner_balance` and `panam_record_owner_payout` then use the ops token file and every other tool keeps the
+  team token, in one session. See `tools/car-connector-mcp/README.md`.
+
 ## Scope: how it is enforced
 
 - **Token.** `PORTAL_TEAM_PAYOUT_TOKEN` is its own Pages secret (32+ characters, never equal to another team
@@ -104,6 +135,24 @@ nothing saved).
 `PANAM_AGENT_NAME=Naka`. Tools: `panam_get_owner_balance(owner_id, month?)` and
 `panam_record_owner_payout(owner_id, period_month, paid_date, amount_cents, reference, note?)`. A session
 with the payout token can use only these two tools and `GET /whoami`; the other tools answer 403.
+
+## Go-live for the ops payout token (not done by the PR)
+
+No D1 migration: 0030 is already applied in production, and the ops token adds no table or column.
+
+1. Create the secret `PORTAL_TEAM_OPS_PAYOUT_TOKEN` on the `panamerica-site` Pages project (production): a new random
+   value of 32+ characters that differs from all four existing team tokens. Put the same value in Helm's file
+   `~/.config/panam-car-connector/ops-payout-token` (mode 600). Neither value goes into chat, a ticket, a PR or a log.
+   Do **not** touch `PORTAL_TEAM_PAYOUT_TOKEN` or Naka's `payout-token` file.
+2. After Grok merges: fresh clone of `main`, `npm ci`, `npm run build`, snapshot, then the guarded
+   `npm run deploy -- --commit-hash <sha>` from the repo root (the log must show "Uploading Functions bundle"). Pages
+   secrets only apply to a new deployment. Do not deploy inside Naka's Monday window (9:00-9:59 AM ET).
+3. Check: `GET /whoami` with the ops token reports `"tokenScope":"ops_payout"`; `GET /owners/6/fleet-statement` and
+   `GET /owners/<another owner id>/fleet-statement` are 200; `GET /owners/99999/fleet-statement` is 404; `GET /cars` is
+   403 `payout_token_scope`; the full token on an owner route is 403 `payout_token_only`. Naka's payout token still
+   reports `"tokenScope":"payout"`, reads owner 6 (200) and gets 404 on any other owner.
+4. The first real POST is a Helm payout for a known-owed amount, or a Grok-approved test amount. Rollback: delete the
+   secret (or redeploy the previous deployment); Naka's flow is unaffected either way.
 
 ## Go-live (not done by the PR)
 

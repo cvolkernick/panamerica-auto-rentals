@@ -13,7 +13,12 @@ caller before calling; this server only takes structured fields.
 Env:
   PANAM_TEAM_TOKEN       bearer token (else read from PANAM_TEAM_TOKEN_FILE)
   PANAM_TEAM_TOKEN_FILE  default ~/.config/panam-car-connector/token (mode 600). The owner balance and payout
-                         tools need the payout token (its own file, e.g. ~/.config/panam-car-connector/payout-token)
+                         tools need a payout token (its own file, e.g. ~/.config/panam-car-connector/payout-token)
+  PANAM_PAYOUT_TOKEN_FILE  optional, e.g. ~/.config/panam-car-connector/ops-payout-token (mode 600). When set,
+                         panam_get_owner_balance and panam_record_owner_payout read their bearer token from this
+                         file ONLY (no fallback to the team token, so a bad file is an error, not a wrong-token
+                         call) and every other tool keeps using PANAM_TEAM_TOKEN / PANAM_TEAM_TOKEN_FILE. When unset,
+                         one token serves every tool, exactly as before.
   PANAM_AGENT_NAME       required; the calling agent's name, e.g. "Forge"
   PANAM_API_BASE         default https://www.panamericafleet.com
   PANAM_TIMEOUT          seconds, default 20
@@ -47,7 +52,22 @@ def _base_url() -> str:
     return os.environ.get("PANAM_API_BASE", DEFAULT_BASE).rstrip("/")
 
 
-def _token() -> str:
+def _payout_token_file() -> str:
+    return os.environ.get("PANAM_PAYOUT_TOKEN_FILE", "").strip()
+
+
+def _token(payout: bool = False) -> str:
+    """Bearer token for a call. payout=True is the owner balance and payout tools: when PANAM_PAYOUT_TOKEN_FILE
+    is set they use that file only (never the team token); otherwise they use the team token like every tool."""
+    payout_file = _payout_token_file() if payout else ""
+    if payout_file:
+        try:
+            tok = Path(os.path.expanduser(payout_file)).read_text().strip()
+        except OSError:
+            tok = ""
+        if not tok:
+            raise CarConnectorError("No payout token: PANAM_PAYOUT_TOKEN_FILE is set but the file is missing or empty")
+        return tok
     tok = os.environ.get("PANAM_TEAM_TOKEN", "").strip()
     if tok:
         return tok
@@ -115,10 +135,10 @@ def _error_reason(resp: httpx.Response) -> str | None:
 
 
 def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
-            transport: httpx.BaseTransport | None = None) -> Any:
-    """Call the team API and return the decoded JSON."""
+            transport: httpx.BaseTransport | None = None, payout: bool = False) -> Any:
+    """Call the team API and return the decoded JSON. payout=True picks the payout token (see _token)."""
     url = f"{_base_url()}/api/portal/team{path}"
-    token = _token()
+    token = _token(payout)
     headers = {
         "Authorization": f"Bearer {token}",
         "Accept": "application/json",
@@ -150,12 +170,12 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         )
     if resp.status_code == 403 and _error_reason(resp) == "payout_token_only":
         raise CarConnectorError(
-            f"Portal refused {method} {path}: the owner balance and payout routes need the payout token, "
-            "not this one. Nothing was saved."
+            f"Portal refused {method} {path}: the owner balance and payout routes need a payout token "
+            "(set PANAM_PAYOUT_TOKEN_FILE), not this one. Nothing was saved."
         )
     if resp.status_code == 403 and _error_reason(resp) == "payout_token_scope":
         raise CarConnectorError(
-            f"Portal refused {method} {path}: the payout token can only read an owner's fleet statement and "
+            f"Portal refused {method} {path}: a payout token can only read an owner's fleet statement and "
             "record that owner's payout. Nothing was saved."
         )
     if resp.status_code == 409 and _error_reason(resp) == "duplicate_reference":
@@ -406,14 +426,14 @@ _REFERENCE = re.compile(r"^[\x21-\x7E]{1,256}$")  # keep equal to lib/portal/tea
 
 
 def get_owner_balance(owner_id: int, month: str | None = None, transport=None):
-    """One owner's fleet statement: amountDueCents, balanceCents, payouts and as_of. Payout token only."""
+    """One owner's fleet statement: amountDueCents, balanceCents, payouts and as_of. Payout token or ops payout token only."""
     return request("GET", f"/owners/{_id('owner_id', owner_id)}/fleet-statement",
-                   params=_check_month(month), transport=transport)
+                   params=_check_month(month), transport=transport, payout=True)
 
 
 def record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount_cents: int, reference: str,
                         note: str | None = None, transport=None):
-    """Record one owner payout with the X Money transaction id as its unique reference. Payout token only."""
+    """Record one owner payout with the X Money transaction id as its unique reference. Payout token or ops payout token only."""
     if not isinstance(period_month, str) or not _MONTH.match(period_month):
         raise CarConnectorError(f"period_month must be YYYY-MM, got {period_month!r}")
     _check_date("paid_date", paid_date)
@@ -427,7 +447,7 @@ def record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount
         raise CarConnectorError("note must be 80 characters or fewer")
     body = _clean({"periodMonth": period_month, "paidDate": paid_date, "amountCents": amount_cents,
                    "reference": reference.strip(), "note": note})
-    return request("POST", f"/owners/{_id('owner_id', owner_id)}/payouts", body=body, transport=transport)
+    return request("POST", f"/owners/{_id('owner_id', owner_id)}/payouts", body=body, transport=transport, payout=True)
 
 
 RENTER_CHARGE_PLATFORMS = ("wheelbase", "turo", "direct")  # keep equal to lib/portal/renter-charges.ts
@@ -726,7 +746,7 @@ def build_server():
 
     @mcp.tool()
     def panam_get_owner_balance(owner_id: int, month: str | None = None) -> dict:
-        """Read what one owner account is owed (payout token only; only the allowed owner id works).
+        """Read what one owner account is owed (payout token: only its allow-listed owner id; ops payout token: any owner).
 
         Returns {ownerId, month, as_of, amountDueCents, balanceCents, payouts: [...]}. amountDueCents is
         max(0, balanceCents): the exact amount to move. month is YYYY-MM, default the current month.
@@ -736,7 +756,7 @@ def build_server():
     @mcp.tool()
     def panam_record_owner_payout(owner_id: int, period_month: str, paid_date: str, amount_cents: int,
                                   reference: str, note: str | None = None) -> dict:
-        """Record an owner payout AFTER the money has moved (payout token only; only the allowed owner id).
+        """Record an owner payout AFTER the money has moved (payout token: only its allow-listed owner id; ops payout token: any owner).
 
         reference is the X Money transaction id and must be unique: a repeat is refused with 409 and nothing is
         saved. period_month is YYYY-MM (this month or earlier), paid_date YYYY-MM-DD, amount_cents a positive
