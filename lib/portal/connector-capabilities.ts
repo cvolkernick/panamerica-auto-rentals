@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-09",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges",
+  updated: "2026-12-11",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -145,6 +145,25 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     summary: "Full token only: log one card attempt (brand and last 4 digits only, amount, result, error).",
   },
   {
+    name: "panam_preview_trip_import",
+    access: "write",
+    summary:
+      "Full token only: stage a trip import preview from one Turo CSV or the two Wheelbase CSVs. Shows matched, already imported, unmatched and invalid rows and unmapped items; writes no trips. No guest data.",
+  },
+  { name: "panam_get_trip_import", access: "read", summary: "Full token only: read a staged, committed or discarded trip import." },
+  {
+    name: "panam_resolve_import_row",
+    access: "write",
+    summary: "Full token only: match a preview row to a car, skip it, or discard an invalid row.",
+  },
+  {
+    name: "panam_commit_trip_import",
+    access: "write",
+    summary:
+      "Full token only: write a preview's matched rows as trips (inserted, updated, skipped counts). Re-imports update in place; refused while rows are unresolved; closed periods are skipped.",
+  },
+  { name: "panam_discard_trip_import", access: "write", summary: "Full token only: drop a staged trip import preview." },
+  {
     name: "panam_get_write_log",
     access: "read",
     summary: "Read recent connector writes with the agent name, action, before and after.",
@@ -165,7 +184,8 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Editing or deleting imported Turo or Wheelbase trips. Fix those with a corrected re-import.",
   "Deleting expenses or income an admin entered.",
   "Creating or deleting cars, or moving a car to another owner.",
-  "Owners, invites, logins, or trip imports.",
+  "Owners, invites or logins.",
+  "Guest names, emails, phone numbers or addresses from trip import CSVs. Import responses carry trip, car and money fields only.",
   "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
 ];
 
@@ -180,6 +200,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "The payout token can do two things only: read the fleet statement of an allow-listed owner and record that owner's payout. It cannot reach any other owner, car, expense or income route, and a repeated reference is refused.",
   "The ops payout token does the same two things for any owner in the portal and nothing else (no car, expense, income, renter charge or admin route). It has the same cap (never more than the owner is owed) and the same duplicate-reference refusal.",
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
+  "Trip imports need the full team token. A preview writes no trips; commit is refused while any row is unmatched or ambiguous, skips closed periods and retired cars, and updates a trip already imported instead of adding it.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
 ];
 

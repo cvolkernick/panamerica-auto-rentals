@@ -392,7 +392,13 @@ export async function commitTripImport(
   db: PortalD1,
   importId: number,
   actorId: number
-): Promise<{ ok: true; skippedClosedPeriod: SkippedImportLine[] } | "missing" | "closed" | "unresolved" | "bad_row"> {
+): Promise<
+  | { ok: true; skippedClosedPeriod: SkippedImportLine[]; inserted: number; updated: number; skippedInvalid: number }
+  | "missing"
+  | "closed"
+  | "unresolved"
+  | "bad_row"
+> {
   const header = await getTripImport(db, importId);
   if (!header) return "missing";
   if (header.status !== "preview") return "closed";
@@ -416,6 +422,16 @@ export async function commitTripImport(
   const skippedClosedPeriod = await closedPeriodLines(db, header.platform, ready);
   const skippedIds = new Set(skippedClosedPeriod.map((line) => line.lineId));
   const written = ready.filter((row) => !skippedIds.has(Number(row.id)));
+  // Counts only: which written lines update a trip already stored (same platform + external id). The upsert
+  // below is what makes a re-import idempotent; this read does not change what is written.
+  const storedIds = await storedTripIds(
+    db,
+    header.platform,
+    written.map((line) => line.external_trip_id).filter((id): id is string => !!id)
+  );
+  let updated = 0;
+  for (const line of written) if (line.external_trip_id && storedIds.has(line.external_trip_id)) updated += 1;
+  const inserted = written.length - updated;
   for (const line of written) {
     await db
       .prepare(
@@ -486,7 +502,25 @@ export async function commitTripImport(
     )
     .bind(importId)
     .run();
-  return { ok: true, skippedClosedPeriod };
+  const skippedInvalid = lines.filter((line) => line.match_status === "invalid").length;
+  return { ok: true, skippedClosedPeriod, inserted, updated, skippedInvalid };
+}
+
+/** External trip ids (of the given ones) already stored as trips for this platform. Chunked IN reads. */
+async function storedTripIds(db: PortalD1, platform: string, ids: string[]): Promise<Set<string>> {
+  const unique = [...new Set(ids)];
+  const found = new Set<string>();
+  for (let i = 0; i < unique.length; i += 80) {
+    const part = unique.slice(i, i + 80);
+    const result = await db
+      .prepare(
+        `SELECT external_trip_id FROM trips WHERE platform = ? AND external_trip_id IN (${part.map(() => "?").join(", ")})`
+      )
+      .bind(platform, ...part)
+      .all<{ external_trip_id: string }>();
+    for (const row of result.results) found.add(row.external_trip_id);
+  }
+  return found;
 }
 
 function lineJson(row: ImportLineRow) {

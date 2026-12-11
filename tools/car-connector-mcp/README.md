@@ -86,6 +86,24 @@ carries forward, payouts are due only on a net surplus, and the fee is figured p
 trip on the platform's net payout (under 7 days 20%, 7-21 days 15%, over 21 days 10%).
 Each car is self-contained.
 
+### Trip imports (full team token)
+
+Helm's Friday pre-payout routine can import platform CSVs without the admin browser page. These tools use the team
+token (`PANAM_TEAM_TOKEN` / `PANAM_TEAM_TOKEN_FILE`, the full token), never `PANAM_PAYOUT_TOKEN_FILE`:
+
+- `panam_preview_trip_import(csv_paths, platform=None)`: one Turo earnings CSV, or the two Wheelbase CSVs (reservations +
+  transactions, any order; told apart by their headers). Reads the local files (UTF-8, 5 MB total) and stages a preview.
+  Returns parsed rows, `alreadyImported` rows, unmatched/ambiguous/invalid rows, review items (unmapped types, warnings) and
+  `readyToCommit`. No guest data comes back.
+- `panam_get_trip_import(import_id)`: read it again.
+- `panam_resolve_import_row(import_id, row_id, action, car_id=None)`: `match` (with car_id), `skip`, or `discard` (invalid or skipped rows).
+- `panam_commit_trip_import(import_id)`: write the matched rows; returns `summary {inserted, updated, skipped, skippedInvalid, skippedClosedPeriod}`.
+  Re-uploading the same CSVs and committing again updates trips in place. Refused while rows are unresolved.
+- `panam_discard_trip_import(import_id)`: drop a preview.
+
+Resolve only unambiguous matches yourself; flag anything unclear to Chris (through Grok) before committing. The read,
+expense and payout tokens are refused on every import route. Needs migration 0032 on D1 (else `409 migration_pending`).
+
 ## Install
 
 ```bash

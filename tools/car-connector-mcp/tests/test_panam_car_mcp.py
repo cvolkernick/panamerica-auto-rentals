@@ -579,3 +579,139 @@ def test_payout_file_token_never_appears_in_errors(monkeypatch, tmp_path):
     with pytest.raises(pm.CarConnectorError) as ei:
         pm.record_owner_payout(3, "2026-12", "2026-12-09", 100, "XM-1", transport=_transport(401, {}))
     assert PAYOUT_FILE_TOKEN not in str(ei.value)
+
+
+# ---- trip imports (full team token only; never the payout token file) ----
+WB_RES = "Booking ID,Status,Vehicle Internal ID,First Name,Email\n90000001,Returned,TEST001,Synthetic,x@example.test\n"
+WB_TXN = "Date,Deposit Date,Reservation,Type,Credit,Debit\n2026-11-04,2026-11-06,#90000001 - Synthetic,Full Reservation Charge,$1.00,$0.00\n"
+
+
+def _csv(tmp_path, name, text):
+    f = tmp_path / name
+    f.write_text(text)
+    return str(f)
+
+
+def test_preview_wheelbase_sends_both_csvs_as_json_in_either_order(tmp_path):
+    seen = []
+    txn = _csv(tmp_path, "transactions.csv", WB_TXN)
+    res = _csv(tmp_path, "reservations.csv", WB_RES)
+    pm.preview_trip_import([txn, res], transport=_transport(201, {"importId": 1}, seen))
+    req = seen[0]
+    assert req.method == "POST" and req.url.path == "/api/portal/team/imports"
+    body = json.loads(req.content)
+    assert body == {"platform": "wheelbase", "reservationsFilename": "reservations.csv", "reservations": WB_RES,
+                    "transactionsFilename": "transactions.csv", "transactions": WB_TXN}
+    assert req.headers["authorization"] == f"Bearer {TOKEN}"
+
+
+def test_preview_turo_sends_one_csv_and_strips_a_bom(tmp_path):
+    seen = []
+    f = tmp_path / "trip_earnings_export.csv"
+    f.write_bytes(b"\xef\xbb\xbfReservation ID,Guest\nT1,Someone\n")
+    pm.preview_trip_import([str(f)], "Turo", transport=_transport(201, {}, seen))
+    assert json.loads(seen[0].content) == {"platform": "turo", "filename": "trip_earnings_export.csv",
+                                           "csv": "Reservation ID,Guest\nT1,Someone\n"}
+
+
+@pytest.mark.parametrize("paths,platform", [
+    ([], None),
+    (["a.csv", "b.csv", "c.csv"], None),
+    (["notes.txt"], None),
+])
+def test_preview_bad_paths_are_refused_before_sending(tmp_path, paths, platform):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.preview_trip_import([str(tmp_path / p) for p in paths], platform, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_preview_refuses_wrong_platform_mixes_and_unknown_files(tmp_path):
+    seen = []
+    res = _csv(tmp_path, "reservations.csv", WB_RES)
+    txn = _csv(tmp_path, "transactions.csv", WB_TXN)
+    other = _csv(tmp_path, "other.csv", "a,b\n1,2\n")
+    empty = _csv(tmp_path, "empty.csv", "  \n")
+    for paths, platform in (([res], "wheelbase"), ([res, txn], "turo"), ([res, other], None), ([res, res], None),
+                            ([empty], None), ([res], "outdoorsy")):
+        with pytest.raises(pm.CarConnectorError):
+            pm.preview_trip_import(paths, platform, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_preview_refuses_files_over_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(pm, "MAX_IMPORT_BYTES", 10)
+    with pytest.raises(pm.CarConnectorError, match="5 MB"):
+        pm.preview_trip_import([_csv(tmp_path, "big.csv", "x" * 50)])
+
+
+def test_import_reads_and_actions_hit_the_right_routes():
+    seen = []
+    t = _transport(200, {}, seen)
+    pm.get_trip_import(7, transport=t)
+    pm.resolve_import_row(7, 3, "match", 12, transport=t)
+    pm.resolve_import_row(7, 4, "SKIP", transport=t)
+    pm.resolve_import_row(7, 5, "discard", transport=t)
+    pm.commit_trip_import(7, transport=t)
+    pm.discard_trip_import(7, transport=t)
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("GET", "/api/portal/team/imports/7"),
+        ("POST", "/api/portal/team/imports/7/rows/3/match"),
+        ("POST", "/api/portal/team/imports/7/rows/4/skip"),
+        ("POST", "/api/portal/team/imports/7/rows/5/discard"),
+        ("POST", "/api/portal/team/imports/7/commit"),
+        ("POST", "/api/portal/team/imports/7/discard"),
+    ]
+    assert json.loads(seen[1].content) == {"carId": 12}
+    assert seen[2].content == b""
+
+
+@pytest.mark.parametrize("args", [(7, 3, "match", None), (7, 3, "skip", 12), (7, 3, "delete", None),
+                                  (0, 3, "skip", None), (7, True, "skip", None)])
+def test_resolve_row_bad_input_is_refused_before_sending(args):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.resolve_import_row(*args, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_import_tools_use_the_team_token_even_when_a_payout_file_is_set(monkeypatch, tmp_path):
+    _payout_file(tmp_path, monkeypatch)
+    seen = []
+    t = _transport(200, {}, seen)
+    pm.preview_trip_import([_csv(tmp_path, "r.csv", WB_RES), _csv(tmp_path, "t.csv", WB_TXN)], transport=t)
+    pm.get_trip_import(1, transport=t)
+    pm.resolve_import_row(1, 2, "match", 3, transport=t)
+    pm.commit_trip_import(1, transport=t)
+    pm.discard_trip_import(1, transport=t)
+    assert len(seen) == 5
+    for req in seen:
+        assert req.headers["authorization"] == f"Bearer {TOKEN}"
+        assert PAYOUT_FILE_TOKEN not in req.headers["authorization"]
+
+
+@pytest.mark.parametrize("status,body,needle", [
+    (409, {"error": "conflict", "reason": "unresolved_rows"}, "unmatched or ambiguous"),
+    (409, {"error": "conflict", "reason": "bad_row"}, "missing its payout"),
+    (409, {"error": "conflict", "reason": "import_closed"}, "already committed or discarded"),
+    (409, {"error": "conflict", "reason": "not_invalid"}, "only an invalid"),
+    (409, {"error": "migration_pending", "reason": "x"}, "migration"),
+    (403, {"error": "forbidden", "reason": "trip_import_scope"}, "full team token"),
+])
+def test_import_refusals_are_clean_errors(status, body, needle):
+    with pytest.raises(pm.CarConnectorError) as ei:
+        pm.commit_trip_import(1, transport=_transport(status, body))
+    assert needle in str(ei.value) and "Nothing was" in str(ei.value)
+    assert TOKEN not in str(ei.value)
+
+
+def test_import_tools_are_registered_with_the_right_inputs():
+    server = pm.build_server()
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert set(tools["panam_preview_trip_import"].inputSchema["properties"]) == {"csv_paths", "platform"}
+    assert set(tools["panam_preview_trip_import"].inputSchema["required"]) == {"csv_paths"}
+    assert set(tools["panam_get_trip_import"].inputSchema["properties"]) == {"import_id"}
+    assert set(tools["panam_resolve_import_row"].inputSchema["properties"]) == {"import_id", "row_id", "action", "car_id"}
+    assert set(tools["panam_resolve_import_row"].inputSchema["required"]) == {"import_id", "row_id", "action"}
+    assert set(tools["panam_commit_trip_import"].inputSchema["properties"]) == {"import_id"}
+    assert set(tools["panam_discard_trip_import"].inputSchema["properties"]) == {"import_id"}
