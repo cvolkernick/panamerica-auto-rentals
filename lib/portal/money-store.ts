@@ -1,4 +1,5 @@
 import type { PortalD1 } from "./d1";
+import { reimbursementColumnReady, selectReimbursement, withoutReimbursementWrite } from "./reimbursements";
 import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
@@ -39,6 +40,7 @@ export type ImportLineRow = {
   payout_cents: number | null;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
   counts_as_income: number;
@@ -89,6 +91,7 @@ export type ReportTripRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -98,6 +101,7 @@ type SumRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
   gross_cents: number | null;
   platform_fees_cents: number | null;
   pending_payout_cents: number;
@@ -109,6 +113,7 @@ type PlatformSumRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
 };
 
 function num(value: unknown): number | null {
@@ -164,6 +169,7 @@ export async function insertTripImportRow(
     payoutCents: number | null;
     taxCents: number | null;
     deliveryCents: number | null;
+    reimbursementCents?: number | null;
     pendingPayoutCents: number | null;
     hasPending: boolean;
     countsAsIncome: boolean;
@@ -172,14 +178,15 @@ export async function insertTripImportRow(
     error: string | null;
   }
 ): Promise<void> {
+  const ready = await reimbursementColumnReady(db);
   await db
     .prepare(
-      `INSERT INTO trip_import_rows (
+      withoutReimbursementWrite(`INSERT INTO trip_import_rows (
          import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
          start_at, end_at, start_date, end_date, status_raw, gross_cents,
-         platform_fees_cents, payout_cents, tax_cents, delivery_cents, pending_payout_cents,
+         platform_fees_cents, payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents,
          has_pending, counts_as_income, match_status, car_id, error
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, ready)
     )
     .bind(
       importId,
@@ -198,6 +205,7 @@ export async function insertTripImportRow(
       row.payoutCents,
       row.taxCents,
       row.deliveryCents,
+      ...(ready ? [row.reimbursementCents ?? null] : []),
       row.pendingPayoutCents,
       row.hasPending ? 1 : 0,
       row.countsAsIncome ? 1 : 0,
@@ -258,13 +266,14 @@ export async function listTripImports(db: PortalD1): Promise<ImportRow[]> {
 }
 
 export async function listImportLines(db: PortalD1, importId: number): Promise<ImportLineRow[]> {
+  const ready = await reimbursementColumnReady(db);
   const result = await db
     .prepare(
-      `SELECT id, import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
+      selectReimbursement(`SELECT id, import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
               start_at, end_at, start_date, end_date, status_raw, gross_cents, platform_fees_cents,
-              payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending, counts_as_income,
+              payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending, counts_as_income,
               match_status, car_id, error
-       FROM trip_import_rows WHERE import_id = ? ORDER BY row_number, id`
+       FROM trip_import_rows WHERE import_id = ? ORDER BY row_number, id`, ready)
     )
     .bind(importId)
     .all<ImportLineRow>();
@@ -432,17 +441,18 @@ export async function commitTripImport(
   let updated = 0;
   for (const line of written) if (line.external_trip_id && storedIds.has(line.external_trip_id)) updated += 1;
   const inserted = written.length - updated;
+  const reimbReady = await reimbursementColumnReady(db);
   for (const line of written) {
     await db
       .prepare(
-        `INSERT INTO trips (
+        withoutReimbursementWrite(`INSERT INTO trips (
            car_id, platform, external_trip_id, start_at, end_at, start_date, end_date,
            status, counts_as_income, gross_cents, platform_fees_cents, payout_cents,
-           tax_cents, delivery_cents, pending_payout_cents, has_pending, import_id, updated_at
+           tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending, import_id, updated_at
          ) VALUES (
            ?, ?, ?, ?, ?, ?, ?,
            ?, ?, ?, ?, ?,
-           ?, ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')
+           ?, ?, COALESCE(?, 0), ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now')
          )
          ON CONFLICT(platform, external_trip_id) DO UPDATE SET
            car_id = excluded.car_id,
@@ -457,10 +467,12 @@ export async function commitTripImport(
            payout_cents = excluded.payout_cents,
            tax_cents = excluded.tax_cents,
            delivery_cents = COALESCE(excluded.delivery_cents, trips.delivery_cents),
+           -- 0034: a line that parsed reimbursements (Turo) sets them; NULL (Wheelbase, older previews) keeps the stored value.
+           reimbursement_cents = CASE WHEN ? IS NULL THEN trips.reimbursement_cents ELSE excluded.reimbursement_cents END,
            pending_payout_cents = excluded.pending_payout_cents,
            has_pending = excluded.has_pending,
            import_id = excluded.import_id,
-           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`
+           updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`, reimbReady)
       )
       .bind(
         line.car_id,
@@ -477,9 +489,11 @@ export async function commitTripImport(
         line.payout_cents,
         line.tax_cents,
         line.delivery_cents,
+        ...(reimbReady ? [line.reimbursement_cents ?? null] : []),
         line.pending_payout_cents,
         line.has_pending ? 1 : 0,
-        importId
+        importId,
+        ...(reimbReady ? [line.reimbursement_cents ?? null] : [])
       )
       .run();
     if (line.external_vehicle_id && line.car_id !== null) {
@@ -779,6 +793,7 @@ const TRIP_SUM_SQL = `SELECT
   COALESCE(SUM(payout_cents), 0) AS payout_cents,
   SUM(tax_cents) AS tax_cents,
   COALESCE(SUM(delivery_cents), 0) AS delivery_cents,
+  COALESCE(SUM(reimbursement_cents), 0) AS reimbursement_cents,
   SUM(gross_cents) AS gross_cents,
   SUM(platform_fees_cents) AS platform_fees_cents,
   COALESCE(SUM(CASE WHEN has_pending = 1 THEN COALESCE(pending_payout_cents, 0) ELSE 0 END), 0) AS pending_payout_cents,
@@ -793,8 +808,10 @@ function totalsFrom(sum: SumRow | null, expenseCents: number) {
     ? null
     : Number(sum.tax_cents);
   const deliveryCents = Number(sum?.delivery_cents ?? 0);
-  // Owner income excludes delivery (it is inside payout but belongs to company/manager).
-  const incomeCents = payoutCents - (taxCents ?? 0) - deliveryCents;
+  const reimbursementCents = Math.max(0, Number(sum?.reimbursement_cents ?? 0));
+  // Owner income excludes delivery (company/manager money) and reimbursements (tolls, gas, EV charging):
+  // both are inside payout but are not the owner's. payout = income + tax + delivery + reimbursements.
+  const incomeCents = payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents;
   return {
     payoutCents,
     taxCents,
@@ -854,17 +871,18 @@ async function tripSum(
   const range = countedRange(ledgerStart, bounds);
   if (range.end) {
     return db
-      .prepare(`${TRIP_SUM_SQL} AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?`)
+      .prepare(`${selectReimbursement(TRIP_SUM_SQL, await reimbursementColumnReady(db))} AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?`)
       .bind(carId, range.start, range.end)
       .first<SumRow>();
   }
   return db
-    .prepare(`${TRIP_SUM_SQL} AND COALESCE(end_date, start_date) >= ?`)
+    .prepare(`${selectReimbursement(TRIP_SUM_SQL, await reimbursementColumnReady(db))} AND COALESCE(end_date, start_date) >= ?`)
     .bind(carId, range.start)
     .first<SumRow>();
 }
 
 export async function carMoneyReport(db: PortalD1, carId: number, month: string, monthRange: { start: string; end: string }) {
+  const ready = await reimbursementColumnReady(db);
   const ledgerStart = await carLedgerStart(db, carId);
   // Owner view: everything is capped at the end of the owner's window (a past owner, or a retired car).
   const viewEnd = await carViewEnd(db, carId);
@@ -881,24 +899,25 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       expenseSum(db, carId, ledgerStart, allTime),
       db
         .prepare(
-          `SELECT id, platform, external_trip_id, start_at, end_at, start_date, end_date, status,
+          selectReimbursement(`SELECT id, platform, external_trip_id, start_at, end_at, start_date, end_date, status,
                   counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents,
-                  delivery_cents, pending_payout_cents, has_pending
+                  delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
            FROM trips
            WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
-           ORDER BY COALESCE(end_date, start_date), id`
+           ORDER BY COALESCE(end_date, start_date), id`, ready)
         )
         .bind(carId, counted.start, counted.end)
         .all<ReportTripRow>(),
       listExpenses(db, carId, bounds, ledgerStart),
       db
         .prepare(
-          `SELECT platform, COALESCE(SUM(payout_cents), 0) AS payout_cents, SUM(tax_cents) AS tax_cents,
-                  COALESCE(SUM(delivery_cents), 0) AS delivery_cents
+          selectReimbursement(`SELECT platform, COALESCE(SUM(payout_cents), 0) AS payout_cents, SUM(tax_cents) AS tax_cents,
+                  COALESCE(SUM(delivery_cents), 0) AS delivery_cents,
+                  COALESCE(SUM(reimbursement_cents), 0) AS reimbursement_cents
            FROM trips
            WHERE car_id = ? AND counts_as_income = 1 AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
            GROUP BY platform
-           ORDER BY platform`
+           ORDER BY platform`, ready)
         )
         .bind(carId, counted.start, counted.end)
         .all<PlatformSumRow>(),
@@ -915,12 +934,13 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       const payoutCents = Number(row.payout_cents);
       const taxCents = row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents);
       const deliveryCents = Number(row.delivery_cents ?? 0);
+      const reimbursementCents = Math.max(0, Number(row.reimbursement_cents ?? 0));
       return {
         platform: row.platform,
         payoutCents,
         taxCents,
         deliveryCents,
-        incomeCents: payoutCents - (taxCents ?? 0) - deliveryCents,
+        incomeCents: payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents,
       };
     }),
     trips: trips.results.map((row) => ({
@@ -938,6 +958,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       payoutCents: Number(row.payout_cents),
       taxCents: num(row.tax_cents),
       deliveryCents: num(row.delivery_cents),
+      reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)),
       pendingPayoutCents: num(row.pending_payout_cents),
       hasPending: Number(row.has_pending) === 1,
     })),

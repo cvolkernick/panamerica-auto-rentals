@@ -1,0 +1,51 @@
+# Reimbursements are not owner income
+
+Rule (Chris, 2026-12-12): tolls, gas and EV charging that a renter pays back reimburse a business expense. They are
+not owner earnings. They are left out of owner income, the management-fee base and the manager-pay base everywhere.
+
+    owner income (= fee base) = payout - tax - delivery - reimbursements
+
+## Where reimbursements come from
+
+- **Turo**: `trips.reimbursement_cents` (migration 0034) = `Tolls & tickets` + `Gas reimbursement` +
+  `On-trip EV charging` + `Post-trip EV charging` from the trip earnings CSV. These are already inside
+  `Total earnings`, like Delivery. `Gas fee`, `Fines (paid to host)`, `Cleaning` and other fees are not
+  reimbursements and stay owner income. Blank cells are 0; a negative correction nets against the others and the
+  total never goes below 0; an unreadable cell is unknown and a re-import keeps the stored value.
+- **Wheelbase**: no stored column. A `Manual Charge` payment in `wheelbase_payments` is a reimbursement when it is
+  the deposit of a successful card attempt (`renter_charge_attempts.result = 'success'`) on a `toll` or `fuel`
+  renter charge of the same booking: payout + card fee equals the attempt amount and the transaction date is within
+  1 day before to 5 days after the attempt (UTC date). Each attempt claims at most one payment, so a partial payment
+  matches only its own deposit. Every other Manual Charge (rental extensions, add-ons) stays owner income. The match
+  runs when statements are read, so a charge recorded after the import is picked up with no backfill.
+
+## Consumers
+
+All money paths read the same rule: owner statements and balance owed (`statement-store.ts`, `fleetStatement`,
+which the team `fleet-statement` route and the Monday owner payout use), the admin car report
+(`money-store.ts`), owner analytics (`owner-analytics-store.ts`, `owner-analytics.ts`), manager accrual and the
+manager view (`managers.ts`, `manager-view.ts`), admin business financials (management fee and manager pay
+through `carStatementTotals` and `managerAccrual`), Wheelbase payment lines (`payout-statements.ts`
+`withoutReimbursements`), and utilization ADR.
+
+Known gap: the admin/owner car money report (`carMoneyReport`) totals trips by SQL, so it excludes Turo
+reimbursements but not linked Wheelbase Manual Charges. Statements, balances, payouts and manager pay do exclude them.
+
+## Migration and backfill
+
+1. D1 Time Travel bookmark, then apply `migrations/0034_trip_reimbursements.sql` once with
+   `wrangler d1 execute panamerica-portal --remote --file migrations/0034_trip_reimbursements.sql`.
+2. Deploy. Before 0034 the code reads reimbursements as 0 and leaves the column out of writes, so either order is
+   safe, but the numbers only change after both.
+3. Backfill Turo: re-import the all-time Turo trip earnings CSV through Trip Import (admin page or the team
+   connector) and commit. The trip upsert sets `reimbursement_cents` on every stored trip; nothing else changes
+   for a trip whose other values are the same.
+
+Closed and locked months:
+
+- Locked statement months (`statement_month_locks`) keep the amount actually paid. The difference is booked in the
+  next month as an "Adjustment for <month>" line (`applyMonthLocks`), so earlier statements are not rewritten.
+- Closed car-history windows (`car_closing_snapshots`) and retired cars: Trip Import already skips those lines and
+  reports them as skipped; such trips keep reimbursement 0 until the window is reopened.
+- Months that are only paid (not locked) recompute: the over-payment shows as a lower (or negative) running balance
+  that later rental income covers before the next payout is due. Payouts are never rewritten.

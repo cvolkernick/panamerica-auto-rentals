@@ -190,6 +190,8 @@ export type IncomeTrip = UtilizationTrip & {
   payoutCents: number;
   taxCents?: number | null;
   deliveryCents?: number | null;
+  /** Tolls, gas and EV charging reimbursements (pass-through, not owner income). */
+  reimbursementCents?: number | null;
 };
 
 /**
@@ -211,8 +213,10 @@ function dayRange(startDate: string, endDate: string | null): { first: number; l
 }
 
 /** Owner counted income: payout minus pass-through tax minus delivery. Same figure as statements. */
-export function tripIncomeCents(trip: Pick<IncomeTrip, "payoutCents" | "taxCents" | "deliveryCents">): number {
-  return trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0);
+export function tripIncomeCents(
+  trip: Pick<IncomeTrip, "payoutCents" | "taxCents" | "deliveryCents"> & { reimbursementCents?: number | null }
+): number {
+  return trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0) - Math.max(0, trip.reimbursementCents ?? 0);
 }
 
 /**

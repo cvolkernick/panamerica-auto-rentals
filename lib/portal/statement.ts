@@ -71,13 +71,15 @@ export type StatementTripInput = {
   endDate: string | null;
   status: string;
   countsAsIncome: boolean;
-  /** Owner counted income: payout minus pass-through tax minus delivery. Also the management-fee base. */
+  /** Owner counted income: payout minus pass-through tax, delivery and reimbursements. Also the management-fee base. */
   incomeCents: number;
   /** Turo delivery fee inside the payout. Not owner income and not in the fee base. Missing = 0. */
   deliveryCents?: number;
+  /** Tolls, gas and EV charging reimbursed by the renter, inside the payout. Not owner income, not in the fee base. */
+  reimbursementCents?: number;
   hasPending: boolean;
   pendingPayoutCents: number | null;
-  /** payout - incomeCents (tax and delivery). Used to split tax across Wheelbase payments. Missing = 0. */
+  /** payout - incomeCents (tax, delivery, reimbursements). Used to split tax across Wheelbase payments. Missing = 0. */
   passThroughCents?: number;
   /** FE-76: the date this line counts on. Missing = end date (or start date). */
   statementDate?: string;

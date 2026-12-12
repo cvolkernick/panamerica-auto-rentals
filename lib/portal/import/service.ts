@@ -63,6 +63,7 @@ export async function createImportPreview(
       payoutCents: trip.payoutCents,
       taxCents: trip.taxCents,
       deliveryCents: trip.deliveryCents ?? null,
+      reimbursementCents: trip.reimbursementCents ?? null,
       pendingPayoutCents: trip.pendingPayoutCents,
       hasPending: trip.hasPending,
       countsAsIncome: hit.matchStatus === "invalid" ? false : trip.countsAsIncome,

@@ -10,6 +10,7 @@
  * Optional schema is read defensively, like the rest of the portal: before migration 0011 the
  * ledger start is the code default; before 0018 no expense has a receipt.
  */
+import { reimbursementColumnReady, selectReimbursement } from "./reimbursements";
 import type { PortalD1 } from "./d1";
 import { isMissingSchema } from "./receipts";
 import { isMissingPayoutOwnerColumn } from "./car-history";
@@ -46,6 +47,7 @@ type TripRowOut = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
 };
 
 type ExpenseRowOut = {
@@ -122,11 +124,14 @@ async function loadTrips(db: PortalD1, ids: number[], floor: string): Promise<Tr
   return (
     await db
       .prepare(
-        `SELECT t.id, t.car_id, t.platform, t.external_trip_id, t.start_date, t.end_date, t.status,
-                t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents
+        selectReimbursement(
+          `SELECT t.id, t.car_id, t.platform, t.external_trip_id, t.start_date, t.end_date, t.status,
+                t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents, t.reimbursement_cents
          FROM trips t
          WHERE t.car_id IN (${placeholders(ids.length)}) AND COALESCE(t.end_date, t.start_date) >= ?
-         ORDER BY COALESCE(t.end_date, t.start_date), t.id`
+         ORDER BY COALESCE(t.end_date, t.start_date), t.id`,
+          await reimbursementColumnReady(db)
+        )
       )
       .bind(...ids, floor)
       .all<TripRowOut>()
@@ -265,6 +270,7 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
     payoutCents: Number(row.payout_cents),
     taxCents: row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
+    reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)),
   }));
   const expenses: OwnerExpenseInput[] = expenseRows.map((row) => ({
     id: Number(row.id),
