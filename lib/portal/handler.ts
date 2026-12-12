@@ -51,6 +51,7 @@ import { routeOwnerRepayments } from "./owner-repayments";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
+import { routeAdminBusinessFinancials } from "./business-financials";
 import { RENTER_CHARGES_ADMIN_PREFIX, routeRenterCharges } from "./renter-charges";
 import { routeOwnerAnalytics } from "./owner-analytics-routes";
 import { receiptDownload } from "./receipts";
@@ -418,6 +419,11 @@ async function routeAdmin(
 
   const utilization = await routeAdminUtilization(request, db, path, method);
   if (utilization) return utilization;
+
+  // Business financials (migration 0033): the business's own expenses and revenue plus the fleet management-fee
+  // rollup. Admin session only here; owners and managers stop at not_admin above, team tokens never reach admin.
+  const business = await routeAdminBusinessFinancials(request, db, path, method, actorId);
+  if (business) return business;
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);
   if (managers) return managers;
