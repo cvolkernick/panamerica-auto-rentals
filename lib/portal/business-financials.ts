@@ -10,9 +10,13 @@
  *   DELETE /api/portal/admin/business-financials/revenues/:id
  *
  * Gross business revenue = management fees on portal trips (rolled up from every car's monthly statement,
- * the same managementFeeCents the statements book) + manual business revenue rows. Net profit = gross business
- * revenue - business operating expenses. Business expenses are only the business's own costs: car expenses,
- * owner costs, manager reimbursements and payouts are never counted here.
+ * the same managementFeeCents the statements book, before any manager share) + manual business revenue rows.
+ *
+ * Business expenses = manager pay on portal trips + operating expenses (business_expenses rows). Manager pay is
+ * each manager's accrued share exactly as the manager pages figure it (managerAccrual in managers.ts: the trip's
+ * management fee times the rate in effect on the trip's start date, plus the delivery share, rounded half up per
+ * trip, with that manager's month locks), summed across managers per month. Net profit = gross business revenue -
+ * business expenses. Car expenses, owner costs, manager reimbursements and owner payouts are never counted here.
  *
  * The routes run behind the admin gate in routeAdmin (handler.ts), so the caller is already a signed-in admin.
  * Owners and managers stop at not_admin; team and payout tokens never reach /api/portal/admin. Responses are
@@ -21,6 +25,7 @@
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { todayEastern } from "./ledger";
+import { listAllAssignments, listAllRates, listManagers, managerAccrual } from "./managers";
 import { fleetManagementFeesByMonth } from "./statement-store";
 
 export const BUSINESS_FINANCIALS_PATH = "/api/portal/admin/business-financials";
@@ -29,6 +34,7 @@ export const BUSINESS_CATEGORY_MAX = 60;
 export const BUSINESS_NOTE_MAX = 500;
 export const BUSINESS_AMOUNT_MAX_CENTS = 100_000_000;
 export const MANAGEMENT_FEES_LABEL = "Management fees (portal trips)";
+export const MANAGER_PAY_LABEL = "Manager pay (portal trips)";
 
 export type BusinessKind = "expenses" | "revenues";
 const TABLE: Record<BusinessKind, string> = { expenses: "business_expenses", revenues: "business_revenues" };
@@ -55,8 +61,13 @@ export type BusinessPeriod =
 export type BusinessSummary = {
   managementFeeCents: number;
   manualRevenueCents: number;
+  /** managementFeeCents + manualRevenueCents. The fee is before any manager share. */
   grossRevenueCents: number;
-  expenseCents: number;
+  managerPayCents: number;
+  operatingExpensesCents: number;
+  /** managerPayCents + operatingExpensesCents. */
+  totalExpensesCents: number;
+  /** grossRevenueCents - totalExpensesCents. */
   netProfitCents: number;
 };
 
@@ -65,6 +76,8 @@ export type BusinessFinancialsJson = {
   today: string;
   summary: BusinessSummary;
   managementFees: { label: string; months: { month: string; feeCents: number }[] };
+  /** Totals per month only: no manager, owner, car or trip identifiers. */
+  managerPay: { label: string; months: { month: string; payCents: number }[] };
   expenses: BusinessEntryJson[];
   revenues: BusinessEntryJson[];
 };
@@ -199,20 +212,28 @@ export function parseBusinessEntryPatch(body: unknown): Parsed<Partial<BusinessE
   return { ok: true, value };
 }
 
-/** Pure: the summary math. Net profit = (management fees + manual revenue) - business expenses. */
-export function businessSummary(managementFeeCents: number, manualRevenueCents: number, expenseCents: number): BusinessSummary {
+/** Pure: the summary math. Net profit = (management fees + manual revenue) - (manager pay + operating expenses). */
+export function businessSummary(
+  managementFeeCents: number,
+  manualRevenueCents: number,
+  managerPayCents: number,
+  operatingExpensesCents: number
+): BusinessSummary {
   const grossRevenueCents = managementFeeCents + manualRevenueCents;
+  const totalExpensesCents = managerPayCents + operatingExpensesCents;
   return {
     managementFeeCents,
     manualRevenueCents,
     grossRevenueCents,
-    expenseCents,
-    netProfitCents: grossRevenueCents - expenseCents,
+    managerPayCents,
+    operatingExpensesCents,
+    totalExpensesCents,
+    netProfitCents: grossRevenueCents - totalExpensesCents,
   };
 }
 
 /** Pure: statement months that fall inside the period (all time keeps every month). */
-export function feeMonthsInPeriod(months: { month: string; feeCents: number }[], period: BusinessPeriod) {
+export function feeMonthsInPeriod<T extends { month: string }>(months: T[], period: BusinessPeriod): T[] {
   if (period.kind === "all") return months;
   const startMonth = period.start.slice(0, 7);
   const endMonth = period.end.slice(0, 7);
@@ -220,6 +241,31 @@ export function feeMonthsInPeriod(months: { month: string; feeCents: number }[],
 }
 
 // ---------- store ----------
+
+/**
+ * Manager pay per month across every manager, oldest first, through the current month. Each manager's accrual is
+ * managerAccrual() with that manager's own rates, assignments and month locks, exactly as GET /api/portal/admin/managers
+ * builds it; only the per-month shareCents totals leave this function. Months with no pay are left out.
+ */
+export async function fleetManagerPayByMonth(db: PortalD1, currentMonth: string): Promise<{ month: string; payCents: number }[]> {
+  const [managers, assignments, allRates] = await Promise.all([listManagers(db), listAllAssignments(db), listAllRates(db)]);
+  const byMonth = new Map<string, number>();
+  for (const manager of managers) {
+    const id = Number(manager.id);
+    const mine = assignments.filter((row) => Number(row.manager_id) === id);
+    if (mine.length === 0) continue;
+    const rates = allRates.filter((row) => Number(row.manager_id) === id);
+    const accrual = await managerAccrual(db, rates, mine, id);
+    for (const row of accrual.months) {
+      if (row.month > currentMonth || row.shareCents === 0) continue;
+      byMonth.set(row.month, (byMonth.get(row.month) ?? 0) + row.shareCents);
+    }
+  }
+  return [...byMonth.entries()]
+    .filter(([, payCents]) => payCents !== 0)
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([month, payCents]) => ({ month, payCents }));
+}
 
 type Row = {
   id: number;
@@ -296,12 +342,14 @@ async function deleteEntry(db: PortalD1, kind: BusinessKind, id: number): Promis
 
 export async function businessFinancials(db: PortalD1, period: BusinessPeriod, today: string): Promise<BusinessFinancialsJson> {
   const currentMonth = today.slice(0, 7);
-  const [expenseRows, revenueRows, feeMonths] = await Promise.all([
+  const [expenseRows, revenueRows, feeMonths, payMonths] = await Promise.all([
     listEntries(db, "expenses", period),
     listEntries(db, "revenues", period),
     fleetManagementFeesByMonth(db, currentMonth),
+    fleetManagerPayByMonth(db, currentMonth),
   ]);
   const months = feeMonthsInPeriod(feeMonths, period);
+  const pay = feeMonthsInPeriod(payMonths, period);
   const sum = (rows: Row[]) => rows.reduce((total, row) => total + Number(row.amount_cents), 0);
   return {
     period,
@@ -309,9 +357,11 @@ export async function businessFinancials(db: PortalD1, period: BusinessPeriod, t
     summary: businessSummary(
       months.reduce((total, row) => total + row.feeCents, 0),
       sum(revenueRows),
+      pay.reduce((total, row) => total + row.payCents, 0),
       sum(expenseRows)
     ),
     managementFees: { label: MANAGEMENT_FEES_LABEL, months: months.map((row) => ({ month: row.month, feeCents: row.feeCents })) },
+    managerPay: { label: MANAGER_PAY_LABEL, months: pay.map((row) => ({ month: row.month, payCents: row.payCents })) },
     expenses: expenseRows.map(businessEntryJson),
     revenues: revenueRows.map(businessEntryJson),
   };

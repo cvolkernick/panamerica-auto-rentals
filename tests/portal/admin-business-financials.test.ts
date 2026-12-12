@@ -6,7 +6,9 @@ import { describe, test } from "node:test";
 import {
   businessSummary,
   feeMonthsInPeriod,
+  fleetManagerPayByMonth,
   MANAGEMENT_FEES_LABEL,
+  MANAGER_PAY_LABEL,
   parseBusinessEntryCreate,
   parseBusinessEntryPatch,
   parseBusinessPeriod,
@@ -16,11 +18,12 @@ import { listAllCars } from "../../lib/portal/db";
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
 import { currentMonthEastern } from "../../lib/portal/ledger";
+import { listAllAssignments, listAllRates, listManagers, managerAccrual, managerShareCents } from "../../lib/portal/managers";
 import { moneyToneClass } from "../../lib/portal/money-tone";
 import { carStatementTotals } from "../../lib/portal/statement-store";
 import { createMemoryD1 } from "./memory-d1";
 import { call, devEnv, PANAMERICA } from "./support";
-import { ADMIN, as, DUAL, MGR_ONLY, OWNER_A, OWNER_B, seed } from "./owner-analytics-fixture";
+import { addCar, addOwner, addTrip, ADMIN, as, DUAL, MGR_ONLY, OWNER_A, OWNER_B, seed } from "./owner-analytics-fixture";
 
 const PATH = "/api/portal/admin/business-financials";
 const FULL = "f".repeat(24) + "-full-team-token-0123456789";
@@ -131,7 +134,8 @@ describe("admin business financials: CRUD", () => {
     const list = await call(env, "GET", PATH);
     assert.equal(list.status, 200);
     assert.equal((list.data as any).expenses.length, 1);
-    assert.equal((list.data as any).summary.expenseCents, 11999);
+    assert.equal((list.data as any).summary.operatingExpensesCents, 11999);
+    assert.equal((list.data as any).summary.totalExpensesCents, 11999);
 
     assert.equal((await call(env, "DELETE", PATH + "/expenses/" + entry.id)).status, 200);
     assert.equal((await call(env, "DELETE", PATH + "/expenses/" + entry.id)).status, 404);
@@ -242,23 +246,41 @@ describe("admin business financials: rollup and net profit", () => {
     assert.equal(data.period.label, "November 2026");
     assert.equal(data.managementFees.label, MANAGEMENT_FEES_LABEL);
     assert.deepEqual(data.managementFees.months, [{ month: "2026-11", feeCents: expectedFee }]);
+    // Manager pay: each manager's accrual exactly as the manager pages build it, November only.
+    const [managers, assignments, rates] = await Promise.all([listManagers(fx.db), listAllAssignments(fx.db), listAllRates(fx.db)]);
+    let expectedPay = 0;
+    for (const manager of managers) {
+      const id = Number(manager.id);
+      const mine = assignments.filter((row) => Number(row.manager_id) === id);
+      const accrual = await managerAccrual(fx.db, rates.filter((row) => Number(row.manager_id) === id), mine, id);
+      expectedPay += accrual.months.filter((row) => row.month === "2026-11").reduce((sum, row) => sum + row.shareCents, 0);
+    }
+    assert.ok(expectedPay > 0, "fixture manager earns a share");
+    assert.ok(expectedPay < expectedFee);
+    assert.equal(data.managerPay.label, MANAGER_PAY_LABEL);
+    assert.deepEqual(data.managerPay.months, [{ month: "2026-11", payCents: expectedPay }]);
     assert.deepEqual(data.summary, {
       managementFeeCents: expectedFee,
       manualRevenueCents: 25000,
       grossRevenueCents: expectedFee + 25000,
-      expenseCents: 12999,
-      netProfitCents: expectedFee + 25000 - 12999,
+      managerPayCents: expectedPay,
+      operatingExpensesCents: 12999,
+      totalExpensesCents: expectedPay + 12999,
+      netProfitCents: expectedFee + 25000 - expectedPay - 12999,
     });
     // The business view carries no owner, car, trip or manager data.
-    for (const leak of ["SENTINEL", "owner.a@", "PLATE", "VIN", "Sentinel Owner"]) assert.doesNotMatch(response.text, new RegExp(leak));
+    for (const leak of ["SENTINEL", "owner.a@", "manager.only@", "PLATE", "VIN", "Sentinel Owner", "Dual Manager", "carId", "managerId", "tripId"]) {
+      assert.doesNotMatch(response.text, new RegExp(leak));
+    }
   });
 
   test("car expenses, owner payouts and owner costs are not business expenses", async () => {
     const fx = await seed();
     const data = (await call(as(fx, ADMIN), "GET", PATH)).data as any;
-    assert.equal(data.summary.expenseCents, 0);
+    assert.equal(data.summary.operatingExpensesCents, 0);
     assert.equal(data.summary.manualRevenueCents, 0);
-    assert.equal(data.summary.netProfitCents, data.summary.managementFeeCents);
+    assert.equal(data.summary.totalExpensesCents, data.summary.managerPayCents);
+    assert.equal(data.summary.netProfitCents, data.summary.managementFeeCents - data.summary.managerPayCents);
   });
 
   test("net profit positive, negative and zero (green, red, neutral)", async () => {
@@ -282,13 +304,18 @@ describe("admin business financials: rollup and net profit", () => {
     assert.equal(positive.netProfitCents, 500);
     assert.equal(moneyToneClass(positive.netProfitCents), "text-green");
 
-    assert.deepEqual(businessSummary(1000, 250, 1500), {
+    assert.deepEqual(businessSummary(1000, 250, 400, 1100), {
       managementFeeCents: 1000,
       manualRevenueCents: 250,
       grossRevenueCents: 1250,
-      expenseCents: 1500,
+      managerPayCents: 400,
+      operatingExpensesCents: 1100,
+      totalExpensesCents: 1500,
       netProfitCents: -250,
     });
+    assert.equal(businessSummary(1000, 250, 400, 850).netProfitCents, 0);
+    assert.equal(businessSummary(1000, 250, 400, 100).netProfitCents, 750);
+    assert.equal(businessSummary(1000, 0, 400, 0).grossRevenueCents, 1000, "gross stays before manager pay");
   });
 
   test("period filtering: month, year to date and all time", async () => {
@@ -312,19 +339,19 @@ describe("admin business financials: rollup and net profit", () => {
       return (await response.json()) as any;
     };
     const nov = await get("?month=2026-11");
-    assert.equal(nov.summary.expenseCents, 2450 + 1500);
+    assert.equal(nov.summary.operatingExpensesCents, 2450 + 1500);
     assert.equal(nov.summary.manualRevenueCents, 0);
     assert.deepEqual(nov.expenses.map((row: any) => row.entryDate), ["2026-11-30", "2026-11-01"]);
     const ytd = await get("?period=ytd");
     assert.equal(ytd.period.label, "2026 year to date");
-    assert.equal(ytd.summary.expenseCents, 3950);
+    assert.equal(ytd.summary.operatingExpensesCents, 3950);
     assert.equal(ytd.summary.manualRevenueCents, 25000);
     assert.equal(ytd.summary.netProfitCents, 25000 - 3950);
     const all = await get("?period=all");
-    assert.equal(all.summary.expenseCents, 3950 + 12999);
+    assert.equal(all.summary.operatingExpensesCents, 3950 + 12999);
     assert.equal(all.expenses.length, 3);
     const dec2025 = await get("?month=2025-12");
-    assert.equal(dec2025.summary.expenseCents, 12999);
+    assert.equal(dec2025.summary.operatingExpensesCents, 12999);
     assert.equal(dec2025.summary.netProfitCents, -12999);
   });
 
@@ -343,6 +370,133 @@ describe("admin business financials: rollup and net profit", () => {
       feeMonthsInPeriod(months, { kind: "month", label: "November 2026", month: "2026-11", start: "2026-11-01", end: "2026-12-01" }),
       [{ month: "2026-11", feeCents: 300 }]
     );
+  });
+});
+
+describe("admin business financials: manager pay as a business expense", () => {
+  const TODAY = "2026-12-12";
+
+  async function scenario() {
+    const db = createMemoryD1();
+    const adminId = Number((await db.prepare("SELECT id FROM owners WHERE email = ?").bind(PANAMERICA).first<{ id: number }>())?.id);
+    const owner = await addOwner(db, "Test Owner One", "owner.one@example.test");
+    const carX = await addCar(db, owner, "X", "TEST-PLATE-X", "TESTVIN-X-0001", "2025-01-01");
+    const carY = await addCar(db, owner, "Y", "TEST-PLATE-Y", "TESTVIN-Y-0001", "2025-01-01");
+    const carZ = await addCar(db, owner, "Z", "TEST-PLATE-Z", "TESTVIN-Z-0001", "2025-01-01");
+    const run = async (sql: string, ...binds: unknown[]) => Number((await db.prepare(sql).bind(...binds).run()).meta.last_row_id);
+    const alpha = await run("INSERT INTO managers (name, created_by) VALUES (?, ?)", "Test Manager Alpha", adminId);
+    const beta = await run("INSERT INTO managers (name, created_by) VALUES (?, ?)", "Test Manager Beta", adminId);
+    const rate = "INSERT INTO manager_share_rates (manager_id, share_bps, effective_from, created_by) VALUES (?, ?, ?, ?)";
+    await run(rate, alpha, 5000, "2025-01-01", adminId);
+    await run(rate, alpha, 3000, "2026-06-01", adminId); // a later rate applies forward only
+    await run(rate, beta, 2000, "2025-01-01", adminId);
+    const assign = "INSERT INTO car_manager_assignments (car_id, manager_id, start_date, created_by) VALUES (?, ?, ?, ?)";
+    await run(assign, carX, alpha, "2025-01-01", adminId);
+    await run(assign, carY, beta, "2025-01-01", adminId);
+    // carZ has no manager: its fee is revenue with no manager pay.
+    await addTrip(db, carX, { id: "TX-1", start: "2025-12-05", end: "2025-12-08", payout: 40000 });
+    await addTrip(db, carX, { id: "TX-2", start: "2026-11-02", end: "2026-11-05", payout: 30000 });
+    await addTrip(db, carY, { id: "TY-1", start: "2026-11-10", end: "2026-11-12", payout: 20000, delivery: 1000 });
+    await addTrip(db, carZ, { id: "TZ-1", start: "2026-11-15", end: "2026-11-18", payout: 50000 });
+    const fee = async (carId: number, month: string) => {
+      const car = (await listAllCars(db)).find((row) => Number(row.id) === carId);
+      assert.ok(car);
+      const totals = await carStatementTotals(db, car, month, "2026-12");
+      return totals.months.filter((row) => row.month === month).reduce((sum, row) => sum + row.managementFeeCents, 0);
+    };
+    const fees = { x12: await fee(carX, "2025-12"), x11: await fee(carX, "2026-11"), y11: await fee(carY, "2026-11"), z11: await fee(carZ, "2026-11") };
+    for (const [key, value] of Object.entries(fees)) assert.ok(value > 0, key);
+    // One trip per car-month, so the per-trip manager share is the share of that month's fee (rounded half up).
+    const pay = {
+      x12: managerShareCents(fees.x12, 5000),
+      x11: managerShareCents(fees.x11, 3000),
+      y11: managerShareCents(fees.y11, 2000) + managerShareCents(1000, 2000), // fee share + delivery share
+    };
+    return { db, fees, pay };
+  }
+
+  async function get(db: ReturnType<typeof createMemoryD1>, query: string) {
+    const response = await routeAdminBusinessFinancials(new Request("http://127.0.0.1" + PATH + query), db, PATH, "GET", 1, { today: TODAY });
+    assert.ok(response);
+    assert.equal(response.status, 200);
+    const text = await response.text();
+    return { data: JSON.parse(text) as any, text };
+  }
+
+  test("manager pay is the portal's real accrued share across managers, rates and cars without a manager", async () => {
+    const { db, fees, pay } = await scenario();
+    assert.deepEqual(await fleetManagerPayByMonth(db, "2026-12"), [
+      { month: "2025-12", payCents: pay.x12 },
+      { month: "2026-11", payCents: pay.x11 + pay.y11 },
+    ]);
+    // Matches what the manager pages accrue for each manager.
+    const [managers, assignments, rates] = await Promise.all([listManagers(db), listAllAssignments(db), listAllRates(db)]);
+    let accrued = 0;
+    for (const manager of managers) {
+      const id = Number(manager.id);
+      const mine = assignments.filter((row) => Number(row.manager_id) === id);
+      accrued += (await managerAccrual(db, rates.filter((row) => Number(row.manager_id) === id), mine, id)).accruedCents;
+    }
+    assert.equal(accrued, pay.x12 + pay.x11 + pay.y11);
+    void fees;
+  });
+
+  test("gross stays pre-manager-pay; total expenses = manager pay + operating; net = gross - total", async () => {
+    const { db, fees, pay } = await scenario();
+    const env: PortalEnv = { DB: db, PORTAL_DEV_AUTH: "1", PORTAL_DEV_EMAIL: PANAMERICA };
+    await call(env, "POST", PATH + "/expenses", { ...VACUUM, entryDate: "2026-11-14" });
+    await call(env, "POST", PATH + "/revenues", { ...SETUP_FEE, entryDate: "2026-11-20" });
+    const { data, text } = await get(db, "?month=2026-11");
+    const fee = fees.x11 + fees.y11 + fees.z11;
+    const managerPay = pay.x11 + pay.y11;
+    assert.deepEqual(data.summary, {
+      managementFeeCents: fee,
+      manualRevenueCents: 25000,
+      grossRevenueCents: fee + 25000,
+      managerPayCents: managerPay,
+      operatingExpensesCents: 12999,
+      totalExpensesCents: managerPay + 12999,
+      netProfitCents: fee + 25000 - managerPay - 12999,
+    });
+    assert.deepEqual(data.managerPay, { label: MANAGER_PAY_LABEL, months: [{ month: "2026-11", payCents: managerPay }] });
+    for (const leak of ["Test Manager", "Test Owner", "owner.one@", "TEST-PLATE", "TESTVIN", "TX-", "TY-", "TZ-", "carId", "managerId", "tripId", "shareBps"]) {
+      assert.doesNotMatch(text, new RegExp(leak), leak);
+    }
+  });
+
+  test("manager pay follows the period: month, year to date and all time", async () => {
+    const { db, fees, pay } = await scenario();
+    const dec2025 = (await get(db, "?month=2025-12")).data;
+    assert.equal(dec2025.summary.managementFeeCents, fees.x12);
+    assert.equal(dec2025.summary.managerPayCents, pay.x12);
+    assert.equal(dec2025.summary.netProfitCents, fees.x12 - pay.x12);
+    const ytd = (await get(db, "?period=ytd")).data;
+    assert.equal(ytd.summary.managerPayCents, pay.x11 + pay.y11);
+    assert.deepEqual(ytd.managerPay.months.map((row: any) => row.month), ["2026-11"]);
+    const all = (await get(db, "?period=all")).data;
+    assert.equal(all.summary.managerPayCents, pay.x12 + pay.x11 + pay.y11);
+    assert.equal(all.summary.totalExpensesCents, all.summary.managerPayCents);
+    assert.equal(all.summary.grossRevenueCents, fees.x12 + fees.x11 + fees.y11 + fees.z11);
+    assert.deepEqual(all.managerPay.months.map((row: any) => row.month), ["2025-12", "2026-11"]);
+    const empty = (await get(db, "?month=2026-10")).data;
+    assert.equal(empty.summary.managerPayCents, 0);
+    assert.deepEqual(empty.managerPay.months, []);
+  });
+
+  test("manager pay can turn net profit negative, and zero stays neutral", async () => {
+    const { db, fees, pay } = await scenario();
+    const env: PortalEnv = { DB: db, PORTAL_DEV_AUTH: "1", PORTAL_DEV_EMAIL: PANAMERICA };
+    const gross = fees.x12;
+    // Operating expense that exactly uses up what manager pay leaves: net zero.
+    await call(env, "POST", PATH + "/expenses", { ...VACUUM, amountCents: gross - pay.x12, entryDate: "2025-12-20" });
+    const zero = (await get(db, "?month=2025-12")).data.summary;
+    assert.equal(zero.netProfitCents, 0);
+    assert.equal(moneyToneClass(zero.netProfitCents), "text-white");
+    await call(env, "POST", PATH + "/expenses", { ...TOWELS, amountCents: 100, entryDate: "2025-12-21" });
+    const negative = (await get(db, "?month=2025-12")).data.summary;
+    assert.equal(negative.netProfitCents, -100);
+    assert.equal(negative.totalExpensesCents, pay.x12 + gross - pay.x12 + 100);
+    assert.equal(moneyToneClass(negative.netProfitCents), "text-red");
   });
 });
 
