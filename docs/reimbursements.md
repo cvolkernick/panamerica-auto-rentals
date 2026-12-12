@@ -8,9 +8,10 @@ not owner earnings. They are left out of owner income, the management-fee base a
 ## Where reimbursements come from
 
 - **Turo**: `trips.reimbursement_cents` (migration 0034) = `Tolls & tickets` + `Gas reimbursement` +
-  `On-trip EV charging` + `Post-trip EV charging` from the trip earnings CSV. These are already inside
-  `Total earnings`, like Delivery. `Gas fee`, `Fines (paid to host)`, `Cleaning` and other fees are not
-  reimbursements and stay owner income. Blank cells are 0; a negative correction nets against the others and the
+  `Gas fee` + `On-trip EV charging` + `Post-trip EV charging` from the trip earnings CSV. These are already
+  inside `Total earnings`, like Delivery. `Fines (paid to host)`, `Cleaning` and other fees are not
+  reimbursements and stay owner income. (`Gas fee` is $0 on every trip in the 12/11 export, so it changes no
+  balance today; it is counted so a future gas fee does not reach the owner.) Blank cells are 0; a negative correction nets against the others and the
   total never goes below 0; an unreadable cell is unknown and a re-import keeps the stored value.
 - **Wheelbase**: no stored column. A `Manual Charge` payment in `wheelbase_payments` is a reimbursement when it is
   the deposit of a successful card attempt (`renter_charge_attempts.result = 'success'`) on a `toll` or `fuel`
@@ -28,8 +29,10 @@ manager view (`managers.ts`, `manager-view.ts`), admin business financials (mana
 through `carStatementTotals` and `managerAccrual`), Wheelbase payment lines (`payout-statements.ts`
 `withoutReimbursements`), and utilization ADR.
 
-Known gap: the admin/owner car money report (`carMoneyReport`) totals trips by SQL, so it excludes Turo
-reimbursements but not linked Wheelbase Manual Charges. Statements, balances, payouts and manager pay do exclude them.
+The admin/owner car money report (`carMoneyReport`) agrees with statements: it sums trips in SQL (Turo
+`reimbursement_cents`) and adds the matched Wheelbase Manual Charge deposits of counted Wheelbase trips on the
+payment method (on or after the November 1 cutover), in the month the trip ends, for the month, to-date and
+all-time totals, the platform rows and the trip rows.
 
 ## Migration and backfill
 

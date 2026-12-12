@@ -150,7 +150,7 @@ export function dropGuestFields(record: Record<string, string>): void {
 }
 
 /**
- * Tolls & tickets + Gas reimbursement + On-trip EV charging + Post-trip EV charging, in cents (Chris,
+ * Tolls & tickets + Gas reimbursement + Gas fee + On-trip EV charging + Post-trip EV charging, in cents (Chris,
  * 2026-12-12). Like Delivery they are already inside Total earnings. A blank or missing cell is 0; a negative
  * cell (a Turo correction) nets against the others and the total never goes below 0. Any unreadable cell makes
  * the total null (unknown), so a re-import keeps the stored value instead of guessing.

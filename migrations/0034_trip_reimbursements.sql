@@ -3,8 +3,8 @@
 -- are taken out of owner income, the management-fee base and the manager-pay base:
 --   owner income = payout_cents - COALESCE(tax_cents, 0) - COALESCE(delivery_cents, 0) - reimbursement_cents
 --
--- trips.reimbursement_cents            Turo "Tolls & tickets" + "Gas reimbursement" + "On-trip EV charging"
---                                      + "Post-trip EV charging", in cents, never negative. 0 = none (and the
+-- trips.reimbursement_cents            Turo "Tolls & tickets" + "Gas reimbursement" + "Gas fee"
+--                                      + "On-trip EV charging" + "Post-trip EV charging", in cents, never negative. 0 = none (and the
 --                                      value of every row until its trip is re-imported).
 -- trip_import_rows.reimbursement_cents the same, staged with a preview. NULL = not parsed (older previews,
 --                                      Wheelbase); a commit with NULL keeps the stored trip value.

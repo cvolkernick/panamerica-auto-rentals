@@ -119,7 +119,7 @@ describe("0034 migration", () => {
 
 describe("turo reimbursement parsing", () => {
   test("sums tolls, gas, on-trip and post-trip EV charging; Delivery stays separate", () => {
-    assert.deepEqual([...TURO_REIMBURSEMENT_HEADERS], ["Tolls & tickets", "Gas reimbursement", "On-trip EV charging", "Post-trip EV charging"]);
+    assert.deepEqual([...TURO_REIMBURSEMENT_HEADERS], ["Tolls & tickets", "Gas reimbursement", "On-trip EV charging", "Post-trip EV charging", "Gas fee"]);
     for (const header of TURO_REIMBURSEMENT_HEADERS) assert.ok((TURO_HEADERS as readonly string[]).includes(header), header);
     const [trip, ev, none] = parse([
       turoRow(),
@@ -133,8 +133,9 @@ describe("turo reimbursement parsing", () => {
     assert.equal(none.reimbursementCents, 0);
   });
 
-  test("Gas fee, Fines and Cleaning are not reimbursements; a correction nets; unreadable is unknown", () => {
-    assert.equal(turoReimbursementCents({ "Gas fee": "$15.00", "Fines (paid to host)": "$30.00", Cleaning: "$20.00" }), 0);
+  test("Gas fee counts; Fines and Cleaning are not reimbursements; a correction nets; unreadable is unknown", () => {
+    assert.equal(turoReimbursementCents({ "Fines (paid to host)": "$30.00", Cleaning: "$20.00" }), 0);
+    assert.equal(turoReimbursementCents({ "Gas fee": "$15.00", "Fines (paid to host)": "$30.00", Cleaning: "$20.00" }), 1500);
     assert.equal(turoReimbursementCents({ "Tolls & tickets": "$18.00", "Gas reimbursement": "- $3.00" }), 1500);
     assert.equal(turoReimbursementCents({ "Tolls & tickets": "- $3.00" }), 0);
     assert.equal(turoReimbursementCents({ "Tolls & tickets": "abc" }), null);
@@ -193,6 +194,18 @@ describe("turo reimbursements in money", () => {
     assert.equal(Number(n?.n), 1);
     await importCommit(env, turoCsv([turoRow({ "Tolls & tickets": "abc" })]));
     assert.equal(await reimbursementOfTrip(env, "R100"), 4300);
+  });
+
+  test("Gas fee is a reimbursement and stays out of income and the fee base", async () => {
+    const { env, carId } = await setup();
+    await importCommit(env, turoCsv([turoRow({ "Tolls & tickets": "", "Gas reimbursement": "", "Gas fee": "$20.00" })]));
+    assert.equal(await reimbursementOfTrip(env, "R100"), 2000);
+    const s = (await call(env, "GET", `/api/portal/admin/cars/${carId}/statement?month=2026-11`)).data?.statement as {
+      incomeCents: number;
+      managementFeeCents: number;
+    };
+    assert.equal(s.incomeCents, 37200);
+    assert.equal(s.managementFeeCents, 7440);
   });
 
   test("income helpers: payout - tax - delivery - reimbursements", () => {
@@ -271,5 +284,63 @@ describe("wheelbase reimbursements in statements and manager pay", () => {
       tripsByCar: new Map([[1, lines]]),
     });
     assert.equal(accrual.accruedCents, 3000);
+  });
+});
+
+describe("carMoneyReport and Wheelbase reimbursements", () => {
+  test("matched toll/fuel Manual Charges are excluded; add-on Manual Charges stay", async () => {
+    const { env, carId } = await setup();
+    const db = requireDb(env);
+    await db
+      .prepare(
+        `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, tax_cents)
+         VALUES (?, 'wheelbase', 'WB1', '2026-12-01', '2026-12-05', 'Completed', 1, 50000, 0)`
+      )
+      .bind(carId)
+      .run();
+    const pay = (fingerprint: string, type: string, txn: string, payout: number, fees: number) =>
+      db
+        .prepare(
+          `INSERT INTO wheelbase_payments (booking_id, fingerprint, type_raw, txn_date, deposit_date, payout_cents, platform_fees_cents, trip_days)
+           VALUES ('WB1', ?, ?, ?, ?, ?, ?, 4)`
+        )
+        .bind(fingerprint, type, txn, txn, payout, fees)
+        .run();
+    await pay("f1", "Full Reservation Charge", "2026-12-01", 40000, 1200);
+    await pay("f2", "Manual Charge", "2026-12-02", 9000, 270); // rental add-on, no renter charge
+    await pay("f3", "Manual Charge", "2026-12-10", 649, 20); // toll deposit: 6.69 charged
+    await db
+      .prepare(
+        `INSERT INTO renter_charges (id, renter, platform, booking_id, car_id, type, description, amount_cents, tax_cents, status, created_by)
+         VALUES (1, 'Test Renter', 'wheelbase', 'WB1', ?, 'toll', 'Test toll', 600, 69, 'paid', 'test')`
+      )
+      .bind(carId)
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO renter_charge_attempts (charge_id, attempted_at, card_brand, card_last4, amount_cents, result, created_by)
+         VALUES (1, '2026-12-10T02:50:00.000Z', 'visa', '0000', 669, 'success', 'test')`
+      )
+      .run();
+    const report = (await call(env, "GET", `/api/portal/admin/cars/${carId}/report?month=2026-12`)).data as {
+      monthTotals: { payoutCents: number; incomeCents: number };
+      toDate: { incomeCents: number };
+      allTime: { incomeCents: number };
+      platforms: { platform: string; incomeCents: number }[];
+      trips: { externalTripId: string; reimbursementCents: number }[];
+    };
+    // Trip payout 500.00 less the 6.49 toll deposit; the 90.00 add-on is not touched.
+    assert.equal(report.monthTotals.payoutCents, 50000);
+    assert.equal(report.monthTotals.incomeCents, 49351);
+    assert.equal(report.toDate.incomeCents, 49351);
+    assert.equal(report.allTime.incomeCents, 49351);
+    assert.equal(report.platforms.find((row) => row.platform === "wheelbase")?.incomeCents, 49351);
+    assert.equal(report.trips.find((row) => row.externalTripId === "WB1")?.reimbursementCents, 649);
+    // Statements count the stored payments (400.00 + 90.00), not the trip row total, so the toll is out of both.
+    const statement = (await call(env, "GET", `/api/portal/admin/cars/${carId}/statement?month=2026-12`)).data?.statement as { incomeCents: number };
+    assert.equal(statement.incomeCents, 40000 + 9000);
+    // Another month is untouched.
+    const nov = (await call(env, "GET", `/api/portal/admin/cars/${carId}/report?month=2026-11`)).data as { monthTotals: { incomeCents: number } };
+    assert.equal(nov.monthTotals.incomeCents, 0);
   });
 });

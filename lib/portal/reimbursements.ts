@@ -3,7 +3,7 @@
  * business expenses, not owner earnings. They are taken out of owner income, the management-fee base and the
  * manager-pay base everywhere. See docs/reimbursements.md and migrations/0034_trip_reimbursements.sql.
  *
- *   Turo:      trips.reimbursement_cents = Tolls & tickets + Gas reimbursement + On-trip EV charging
+ *   Turo:      trips.reimbursement_cents = Tolls & tickets + Gas reimbursement + Gas fee + On-trip EV charging
  *              + Post-trip EV charging (inside Total earnings, like Delivery).
  *   Wheelbase: a "Manual Charge" payment that is the deposit of a successful card attempt on a toll or fuel
  *              renter charge of the same booking. Other Manual Charge rows (rental add-ons) stay owner income.
@@ -16,6 +16,7 @@ export const TURO_REIMBURSEMENT_HEADERS = [
   "Gas reimbursement",
   "On-trip EV charging",
   "Post-trip EV charging",
+  "Gas fee",
 ] as const;
 
 /** renter_charges types that are reimbursements (tolls; fuel covers gas and EV charging). */

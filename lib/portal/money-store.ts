@@ -1,5 +1,7 @@
 import type { PortalD1 } from "./d1";
 import { reimbursementColumnReady, selectReimbursement, withoutReimbursementWrite } from "./reimbursements";
+import { WHEELBASE_PAYMENT_CUTOVER } from "./payout-statements";
+import { paymentInputsForTrips } from "./wheelbase-payments";
 import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
@@ -801,14 +803,57 @@ const TRIP_SUM_SQL = `SELECT
 FROM trips
 WHERE car_id = ? AND counts_as_income = 1`;
 
-function totalsFrom(sum: SumRow | null, expenseCents: number) {
+/**
+ * Matched Wheelbase toll/fuel Manual Charge deposits (see reimbursements.ts), per counted Wheelbase trip, so the
+ * report agrees with statements and manager pay. Same rule as statements: only trips on the payment method
+ * (counted income, on or after the cutover) are adjusted, and the trip counts in the month it ends.
+ */
+async function wheelbaseReimbursements(
+  db: PortalD1,
+  carId: number,
+  from: string,
+  viewEnd: string | null
+): Promise<{ externalTripId: string; date: string; cents: number }[]> {
+  const floor = from > WHEELBASE_PAYMENT_CUTOVER ? from : WHEELBASE_PAYMENT_CUTOVER;
+  const rows = (
+    await db
+      .prepare(
+        `SELECT external_trip_id, COALESCE(end_date, start_date) AS date FROM trips
+          WHERE car_id = ? AND platform = 'wheelbase' AND counts_as_income = 1 AND COALESCE(end_date, start_date) >= ?
+          ORDER BY id`
+      )
+      .bind(carId, floor)
+      .all<{ external_trip_id: string; date: string }>()
+  ).results.filter((row) => viewEnd === null || row.date < viewEnd);
+  if (rows.length === 0) return [];
+  const payments = await paymentInputsForTrips(
+    db,
+    rows.map((row) => ({ platform: "wheelbase", externalTripId: row.external_trip_id }))
+  );
+  const out: { externalTripId: string; date: string; cents: number }[] = [];
+  for (const row of rows) {
+    const cents = (payments.get(row.external_trip_id) ?? [])
+      .filter((payment) => payment.reimbursement)
+      .reduce((sum, payment) => sum + payment.payoutCents, 0);
+    if (cents !== 0) out.push({ externalTripId: row.external_trip_id, date: row.date, cents });
+  }
+  return out;
+}
+
+function extraIn(extra: readonly { date: string; cents: number }[], start: string | undefined, end: string | undefined): number {
+  return extra
+    .filter((row) => (start === undefined || row.date >= start) && (end === undefined || row.date < end))
+    .reduce((sum, row) => sum + row.cents, 0);
+}
+
+function totalsFrom(sum: SumRow | null, expenseCents: number, extraReimbursementCents = 0) {
   const tripCount = Number(sum?.trip_count ?? 0);
   const payoutCents = Number(sum?.payout_cents ?? 0);
   const taxCents = tripCount === 0 || sum?.tax_cents === null || sum?.tax_cents === undefined
     ? null
     : Number(sum.tax_cents);
   const deliveryCents = Number(sum?.delivery_cents ?? 0);
-  const reimbursementCents = Math.max(0, Number(sum?.reimbursement_cents ?? 0));
+  const reimbursementCents = Math.max(0, Number(sum?.reimbursement_cents ?? 0)) + extraReimbursementCents;
   // Owner income excludes delivery (company/manager money) and reimbursements (tolls, gas, EV charging):
   // both are inside payout but are not the owner's. payout = income + tax + delivery + reimbursements.
   const incomeCents = payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents;
@@ -889,6 +934,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
   const bounds = { start: monthRange.start, end: capEnd(monthRange.end, viewEnd)! };
   const allTime = viewEnd === null ? undefined : { end: viewEnd };
   const counted = clampToLedgerStart(bounds, ledgerStart);
+  const wheelbaseExtra = await wheelbaseReimbursements(db, carId, ledgerStart, viewEnd);
   const [monthSum, toDateSum, allSum, monthExpenses, toDateExpenses, allExpenses, trips, expenses, platforms] =
     await Promise.all([
       tripSum(db, carId, ledgerStart, bounds),
@@ -927,14 +973,16 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
     month,
     attribution: "A trip counts entirely in the month it ends. Trips are not split across months.",
     ledgerStartDate: ledgerStart,
-    monthTotals: totalsFrom(monthSum, monthExpenses),
-    toDate: totalsFrom(toDateSum, toDateExpenses),
-    allTime: totalsFrom(allSum, allExpenses),
+    monthTotals: totalsFrom(monthSum, monthExpenses, extraIn(wheelbaseExtra, counted.start, counted.end)),
+    toDate: totalsFrom(toDateSum, toDateExpenses, extraIn(wheelbaseExtra, ledgerStart, bounds.end)),
+    allTime: totalsFrom(allSum, allExpenses, extraIn(wheelbaseExtra, ledgerStart, allTime?.end)),
     platforms: platforms.results.map((row) => {
       const payoutCents = Number(row.payout_cents);
       const taxCents = row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents);
       const deliveryCents = Number(row.delivery_cents ?? 0);
-      const reimbursementCents = Math.max(0, Number(row.reimbursement_cents ?? 0));
+      const reimbursementCents =
+        Math.max(0, Number(row.reimbursement_cents ?? 0)) +
+        (row.platform === "wheelbase" ? extraIn(wheelbaseExtra, counted.start, counted.end) : 0);
       return {
         platform: row.platform,
         payoutCents,
@@ -958,7 +1006,11 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       payoutCents: Number(row.payout_cents),
       taxCents: num(row.tax_cents),
       deliveryCents: num(row.delivery_cents),
-      reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)),
+      reimbursementCents:
+        Math.max(0, Number(row.reimbursement_cents ?? 0)) +
+        (row.platform === "wheelbase" && Number(row.counts_as_income) === 1
+          ? wheelbaseExtra.filter((extra) => extra.externalTripId === row.external_trip_id).reduce((sum, extra) => sum + extra.cents, 0)
+          : 0),
       pendingPayoutCents: num(row.pending_payout_cents),
       hasPending: Number(row.has_pending) === 1,
     })),
