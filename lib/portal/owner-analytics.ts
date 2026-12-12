@@ -63,6 +63,8 @@ export type OwnerTripInput = {
   payoutCents: number;
   taxCents: number | null;
   deliveryCents: number | null;
+  /** Tolls, gas and EV charging reimbursements inside the payout. Missing = 0. Never shown to owners. */
+  reimbursementCents?: number | null;
 };
 
 export type OwnerReceiptInput = { id: number; name: string; type: string; sizeBytes: number };
@@ -279,10 +281,11 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       endDate: trip.endDate,
       status: trip.status,
       countsAsIncome: trip.countsAsIncome,
-      incomeCents: trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0),
+      incomeCents: trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0) - Math.max(0, trip.reimbursementCents ?? 0),
+      reimbursementCents: Math.max(0, trip.reimbursementCents ?? 0),
       hasPending: false,
       pendingPayoutCents: null,
-      passThroughCents: (trip.taxCents ?? 0) + (trip.deliveryCents ?? 0),
+      passThroughCents: (trip.taxCents ?? 0) + (trip.deliveryCents ?? 0) + Math.max(0, trip.reimbursementCents ?? 0),
     }));
     // FE-76: same payment-month lines as the owner statement (statement-store), clipped to the window.
     const statementTrips = input.payments

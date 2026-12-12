@@ -30,6 +30,7 @@ import {
   type UtilizationTrip,
 } from "./utilization";
 import { monthBounds, todayEastern } from "./ledger";
+import { ownerIncomeOf, passThroughOf, reimbursementColumnReady, reimbursementOf, selectReimbursement } from "./reimbursements";
 
 export type PayoutRow = {
   id: number;
@@ -53,6 +54,7 @@ type StatementTripRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -150,13 +152,17 @@ async function statementInputs(db: PortalD1, carId: number, today: string = toda
   const startMonth = ledgerStart.slice(0, 7);
   // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
   const viewEnd = (await carViewEnd(db, carId)) ?? "9999-12-31";
+  const ready = await reimbursementColumnReady(db);
   const [trips, expenses, allPayouts] = await Promise.all([
     db
       .prepare(
-        `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
-                payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
+        selectReimbursement(
+          `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
+                payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
          FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
-         ORDER BY COALESCE(end_date, start_date), id`
+         ORDER BY COALESCE(end_date, start_date), id`,
+          ready
+        )
       )
       .bind(carId, ledgerStart, viewEnd)
       .all<StatementTripRow>(),
@@ -178,16 +184,12 @@ async function statementInputs(db: PortalD1, carId: number, today: string = toda
     endDate: row.end_date,
     status: row.status,
     countsAsIncome: Number(row.counts_as_income) === 1,
-    // Owner income: delivery is inside payout but is not the owner's.
-    incomeCents:
-      Number(row.payout_cents) -
-      (row.tax_cents === null ? 0 : Number(row.tax_cents)) -
-      (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
+    // Owner income: delivery and reimbursements (tolls, gas, EV charging) are inside payout but are not the owner's.
+    incomeCents: ownerIncomeOf(row),
+    reimbursementCents: reimbursementOf(row),
     hasPending: Number(row.has_pending) === 1,
     pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
-    passThroughCents:
-      (row.tax_cents === null ? 0 : Number(row.tax_cents)) +
-      (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
+    passThroughCents: passThroughOf(row),
   }));
   // FE-76: Wheelbase trips from the cutover count by deposit month, one line per month with money.
   const expandedTrips = expandPaymentTrips(tripInputs, await paymentInputsForTrips(db, tripInputs), {
@@ -258,6 +260,7 @@ type UtilizationTripRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
 };
 
 function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
@@ -269,11 +272,12 @@ function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
     payoutCents: Number(row.payout_cents),
     taxCents: row.tax_cents === null ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
+    reimbursementCents: reimbursementOf(row),
   };
 }
 
 const UTILIZATION_TRIP_COLUMNS =
-  "start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents";
+  "start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents, reimbursement_cents";
 
 export async function carUtilizationDetailFor(
   db: PortalD1,
@@ -285,7 +289,7 @@ export async function carUtilizationDetailFor(
   const ledgerStart = await carLedgerStart(db, carId);
   const result = await db
     .prepare(
-      `SELECT ${UTILIZATION_TRIP_COLUMNS} FROM trips
+      `SELECT ${selectReimbursement(UTILIZATION_TRIP_COLUMNS, await reimbursementColumnReady(db))} FROM trips
        WHERE car_id = ? AND start_date <= ? AND COALESCE(end_date, start_date) >= ?`
     )
     .bind(carId, today, ledgerStart)
@@ -309,7 +313,7 @@ export async function carUtilizationCalendarFor(
   const { end } = monthBounds(month);
   const result = await db
     .prepare(
-      `SELECT ${UTILIZATION_TRIP_COLUMNS} FROM trips
+      `SELECT ${selectReimbursement(UTILIZATION_TRIP_COLUMNS, await reimbursementColumnReady(db))} FROM trips
        WHERE car_id = ? AND start_date < ? AND COALESCE(end_date, start_date) >= ?`
     )
     .bind(carId, end, ledgerStart)

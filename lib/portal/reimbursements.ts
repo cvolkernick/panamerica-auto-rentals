@@ -1,0 +1,206 @@
+/**
+ * Reimbursements (Chris, 2026-12-12): tolls, gas and EV charging a renter pays back are reimbursements of
+ * business expenses, not owner earnings. They are taken out of owner income, the management-fee base and the
+ * manager-pay base everywhere. See docs/reimbursements.md and migrations/0034_trip_reimbursements.sql.
+ *
+ *   Turo:      trips.reimbursement_cents = Tolls & tickets + Gas reimbursement + Gas fee + On-trip EV charging
+ *              + Post-trip EV charging (inside Total earnings, like Delivery).
+ *   Wheelbase: a "Manual Charge" payment that is the deposit of a successful card attempt on a toll or fuel
+ *              renter charge of the same booking. Other Manual Charge rows (rental add-ons) stay owner income.
+ */
+import type { PortalD1 } from "./d1";
+
+/** Turo trip earnings columns that are reimbursements, summed into reimbursement_cents. */
+export const TURO_REIMBURSEMENT_HEADERS = [
+  "Tolls & tickets",
+  "Gas reimbursement",
+  "On-trip EV charging",
+  "Post-trip EV charging",
+  "Gas fee",
+] as const;
+
+/** renter_charges types that are reimbursements (tolls; fuel covers gas and EV charging). */
+export const REIMBURSEMENT_CHARGE_TYPES = ["toll", "fuel"] as const;
+
+/** Wheelbase transaction type a toll or fuel card charge is deposited as. */
+export const WHEELBASE_MANUAL_CHARGE = "Manual Charge";
+
+/**
+ * A successful attempt's deposit lands within this many days after the attempt's UTC date (or one day
+ * before it, when Wheelbase dates it in another zone).
+ */
+export const ATTEMPT_MATCH_DAYS_AFTER = 5;
+export const ATTEMPT_MATCH_DAYS_BEFORE = 1;
+
+function cents(value: unknown): number {
+  if (value === null || value === undefined) return 0;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Stored reimbursement, never negative. Missing (pre-0034 row shape) = 0. */
+export function reimbursementOf(row: { reimbursement_cents?: number | null }): number {
+  return Math.max(0, cents(row.reimbursement_cents));
+}
+
+/** Everything inside payout that is not the owner's: tax + delivery + reimbursements. */
+export function passThroughOf(row: {
+  tax_cents?: number | null;
+  delivery_cents?: number | null;
+  reimbursement_cents?: number | null;
+}): number {
+  return cents(row.tax_cents) + cents(row.delivery_cents) + reimbursementOf(row);
+}
+
+/** Owner income (and the management-fee base): payout - tax - delivery - reimbursements. */
+export function ownerIncomeOf(row: {
+  payout_cents: number;
+  tax_cents?: number | null;
+  delivery_cents?: number | null;
+  reimbursement_cents?: number | null;
+}): number {
+  return Number(row.payout_cents) - passThroughOf(row);
+}
+
+const READY = new WeakSet<object>();
+
+/**
+ * True once migration 0034 is applied (trips.reimbursement_cents exists). Only a positive answer is cached, so a
+ * database migrated while running is picked up on the next call. Before 0034 every reader treats
+ * reimbursements as 0 and every writer leaves the column out, so nothing breaks if the deploy lands first.
+ */
+export async function reimbursementColumnReady(db: PortalD1): Promise<boolean> {
+  if (READY.has(db)) return true;
+  try {
+    await db.prepare("SELECT reimbursement_cents FROM trips LIMIT 0").all();
+    READY.add(db);
+    return true;
+  } catch (error) {
+    if (/no such column/i.test(error instanceof Error ? error.message : String(error))) return false;
+    throw error;
+  }
+}
+
+/** A SELECT that reads reimbursement_cents, rewritten to read NULL (= 0) before migration 0034. */
+export function selectReimbursement(sql: string, ready: boolean): string {
+  if (ready) return sql;
+  return sql
+    .replace(/COALESCE\(SUM\(reimbursement_cents\), 0\) AS reimbursement_cents/g, "0 AS reimbursement_cents")
+    .replace(/(?<!AS )\b(\w+\.)?reimbursement_cents\b/g, "NULL AS reimbursement_cents");
+}
+
+/**
+ * An INSERT/upsert that writes reimbursement_cents, rewritten to leave it out before migration 0034 (callers
+ * drop the matching bind values the same way).
+ */
+export function withoutReimbursementWrite(sql: string, ready: boolean): string {
+  if (ready) return sql;
+  return sql
+    .replace("delivery_cents, reimbursement_cents,", "delivery_cents,")
+    .replace("COALESCE(?, 0), ", "")
+    .replace(/, \?\)$/m, ")")
+    .replace(/\n[^\n]*-- 0034:[^\n]*\n[^\n]*reimbursement_cents = CASE[^\n]*/, "");
+}
+
+export type ReimbursementAttempt = {
+  chargeId: number;
+  attemptId: number;
+  bookingId: string;
+  /** Card amount charged, tax included (what Wheelbase grosses before its card fee). */
+  amountCents: number;
+  /** UTC date of the attempt, YYYY-MM-DD. */
+  attemptDate: string;
+};
+
+export type LinkablePayment = {
+  id: number;
+  typeRaw: string;
+  txnDate: string | null;
+  payoutCents: number;
+  platformFeesCents: number;
+};
+
+function dayNumber(date: string): number {
+  return Math.round(Date.UTC(Number(date.slice(0, 4)), Number(date.slice(5, 7)) - 1, Number(date.slice(8, 10))) / 86400000);
+}
+
+/**
+ * Ids of the Manual Charge payments of one booking that are reimbursements. Each successful attempt claims at
+ * most one payment: same booking, Manual Charge, gross (payout + card fee) equal to the attempt amount, txn date
+ * within the window; the closest date wins, then the lowest id. A payment is claimed at most once, so a partial
+ * payment matches only its own deposit and two equal add-ons are never both taken by one attempt.
+ */
+export function linkReimbursementPayments(
+  payments: readonly LinkablePayment[],
+  attempts: readonly ReimbursementAttempt[]
+): Set<number> {
+  const claimed = new Set<number>();
+  const ordered = [...attempts].sort((a, b) =>
+    a.attemptDate !== b.attemptDate ? (a.attemptDate < b.attemptDate ? -1 : 1) : a.attemptId - b.attemptId
+  );
+  for (const attempt of ordered) {
+    const at = dayNumber(attempt.attemptDate);
+    let best: { id: number; distance: number } | null = null;
+    for (const payment of payments) {
+      if (claimed.has(payment.id) || payment.typeRaw !== WHEELBASE_MANUAL_CHARGE || !payment.txnDate) continue;
+      if (payment.payoutCents + payment.platformFeesCents !== attempt.amountCents) continue;
+      const offset = dayNumber(payment.txnDate) - at;
+      if (offset < -ATTEMPT_MATCH_DAYS_BEFORE || offset > ATTEMPT_MATCH_DAYS_AFTER) continue;
+      const distance = Math.abs(offset);
+      if (!best || distance < best.distance || (distance === best.distance && payment.id < best.id)) {
+        best = { id: payment.id, distance };
+      }
+    }
+    if (best) claimed.add(best.id);
+  }
+  return claimed;
+}
+
+export function isMissingRenterChargesTable(error: unknown): boolean {
+  return /no such table:\s*(main\.)?renter_charge(s|_attempts)\b/i.test(error instanceof Error ? error.message : String(error));
+}
+
+const CHUNK = 80;
+
+/** Successful card attempts on Wheelbase toll/fuel renter charges, by booking id. Empty before migration 0031. */
+export async function listReimbursementAttempts(
+  db: PortalD1,
+  bookingIds: readonly string[]
+): Promise<Map<string, ReimbursementAttempt[]>> {
+  const out = new Map<string, ReimbursementAttempt[]>();
+  const ids = [...new Set(bookingIds)].filter((id) => id.length > 0);
+  const types = REIMBURSEMENT_CHARGE_TYPES.map(() => "?").join(", ");
+  for (let i = 0; i < ids.length; i += CHUNK) {
+    const part = ids.slice(i, i + CHUNK);
+    let rows: { charge_id: number; attempt_id: number; booking_id: string; amount_cents: number; attempted_at: string }[];
+    try {
+      rows = (
+        await db
+          .prepare(
+            `SELECT c.id AS charge_id, a.id AS attempt_id, c.booking_id, a.amount_cents, a.attempted_at
+               FROM renter_charges c JOIN renter_charge_attempts a ON a.charge_id = c.id
+              WHERE c.platform = 'wheelbase' AND c.type IN (${types}) AND a.result = 'success'
+                AND c.booking_id IN (${part.map(() => "?").join(", ")})
+              ORDER BY a.attempted_at, a.id`
+          )
+          .bind(...REIMBURSEMENT_CHARGE_TYPES, ...part)
+          .all<{ charge_id: number; attempt_id: number; booking_id: string; amount_cents: number; attempted_at: string }>()
+      ).results;
+    } catch (error) {
+      if (isMissingRenterChargesTable(error)) return new Map();
+      throw error;
+    }
+    for (const row of rows) {
+      const list = out.get(row.booking_id) ?? [];
+      list.push({
+        chargeId: Number(row.charge_id),
+        attemptId: Number(row.attempt_id),
+        bookingId: row.booking_id,
+        amountCents: Number(row.amount_cents),
+        attemptDate: String(row.attempted_at).slice(0, 10),
+      });
+      out.set(row.booking_id, list);
+    }
+  }
+  return out;
+}

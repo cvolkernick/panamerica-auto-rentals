@@ -23,6 +23,7 @@ import { todayEastern } from "./ledger";
 import { applyMonthLocks, expandPaymentTrips, type MonthAdjustment } from "./payout-statements";
 import { listLocks } from "./statement-locks";
 import { paymentInputsForTrips } from "./wheelbase-payments";
+import { ownerIncomeOf, passThroughOf, reimbursementColumnReady, reimbursementOf, selectReimbursement } from "./reimbursements";
 
 export const MANAGER_NAME_MAX = 80;
 export const MAX_SHARE_BPS = 10000;
@@ -890,11 +891,12 @@ type TripRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
 
-/** Same income rule as statement-store: counted income = payout - pass-through tax - delivery. */
+/** Same income rule as statement-store: counted income = payout - pass-through tax - delivery - reimbursements. */
 export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<number, StatementTripInput[]>> {
   const map = new Map<number, StatementTripInput[]>();
   const today = todayEastern();
@@ -902,10 +904,13 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
     const floor = await carLedgerStart(db, carId);
     const result = await db
       .prepare(
-        `SELECT id, car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
-                payout_cents, tax_cents, delivery_cents, pending_payout_cents, has_pending
+        selectReimbursement(
+          `SELECT id, car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
+                payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
            FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
-           ORDER BY COALESCE(end_date, start_date), id`
+           ORDER BY COALESCE(end_date, start_date), id`,
+          await reimbursementColumnReady(db)
+        )
       )
       .bind(carId, floor)
       .all<TripRow>();
@@ -917,16 +922,12 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
         endDate: row.end_date,
         status: row.status,
         countsAsIncome: Number(row.counts_as_income) === 1,
-        incomeCents:
-          Number(row.payout_cents) -
-          (row.tax_cents === null ? 0 : Number(row.tax_cents)) -
-          (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
+        incomeCents: ownerIncomeOf(row),
         deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents),
+        reimbursementCents: reimbursementOf(row),
         hasPending: Number(row.has_pending) === 1,
         pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
-        passThroughCents:
-          (row.tax_cents === null ? 0 : Number(row.tax_cents)) +
-          (row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents)),
+        passThroughCents: passThroughOf(row),
       }));
     // FE-76: Wheelbase trips from the cutover accrue by deposit month (same lines as the owner statement).
     map.set(

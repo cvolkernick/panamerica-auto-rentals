@@ -39,6 +39,11 @@ export type PaymentInput = {
   payoutCents: number;
   /** Trip length when this payment was imported. null = use the trip's current length. */
   tripDays: number | null;
+  /**
+   * 0034: a Manual Charge that deposits a toll or fuel renter charge (lib/portal/reimbursements.ts). It is a
+   * reimbursement of a business expense: never owner income, never in the fee or manager-pay base.
+   */
+  reimbursement?: boolean;
 };
 
 /** Per-trip, per-month figures an owner can follow: trip total = paid earlier + paid this month + still to come. */
@@ -159,8 +164,8 @@ export function expandPaymentTrips(
   const cutover = options.cutover ?? WHEELBASE_PAYMENT_CUTOVER;
   const floorMonth = monthOf(maxString(cutover, options.floor ?? cutover));
   const out: StatementTripInput[] = [];
-  for (const trip of trips) {
-    const payments = paymentsByBooking.get(trip.externalTripId);
+  for (const raw of trips) {
+    const { trip, payments } = withoutReimbursements(raw, paymentsByBooking.get(raw.externalTripId));
     if (!payments || !usesPayments(trip, payments, cutover)) {
       out.push(trip);
       continue;
@@ -168,6 +173,27 @@ export function expandPaymentTrips(
     out.push(...paymentLines(trip, payments, floorMonth, options.today));
   }
   return out;
+}
+
+/**
+ * 0034: take reimbursement payments (toll/fuel card charges) out of a Wheelbase trip. Their payout comes off the
+ * trip's income (they are inside the trip payout) and moves to reimbursementCents; the payments left are the
+ * owner's. Trips without such payments are returned unchanged.
+ */
+export function withoutReimbursements(
+  trip: StatementTripInput,
+  payments: readonly PaymentInput[] | undefined
+): { trip: StatementTripInput; payments: readonly PaymentInput[] | undefined } {
+  if (!payments || trip.platform !== "wheelbase" || !payments.some((p) => p.reimbursement)) return { trip, payments };
+  const reimbursed = payments.filter((p) => p.reimbursement).reduce((sum, p) => sum + p.payoutCents, 0);
+  return {
+    trip: {
+      ...trip,
+      incomeCents: trip.incomeCents - reimbursed,
+      reimbursementCents: (trip.reimbursementCents ?? 0) + reimbursed,
+    },
+    payments: payments.filter((p) => !p.reimbursement),
+  };
 }
 
 function paymentLines(

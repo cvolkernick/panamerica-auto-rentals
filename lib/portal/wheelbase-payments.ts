@@ -13,6 +13,7 @@
 import type { PortalD1 } from "./d1";
 import type { MappedPayment } from "./import/types";
 import type { PaymentInput } from "./payout-statements";
+import { linkReimbursementPayments, listReimbursementAttempts } from "./reimbursements";
 
 export function isMissingPaymentsTable(error: unknown): boolean {
   return /no such table:\s*(main\.)?wheelbase_(import_)?payments/i.test(error instanceof Error ? error.message : String(error));
@@ -171,7 +172,11 @@ export async function paymentInputsForTrips(
   const ids = trips.filter((trip) => trip.platform === "wheelbase").map((trip) => trip.externalTripId);
   const out = new Map<string, PaymentInput[]>();
   if (ids.length === 0) return out;
-  for (const [bookingId, rows] of await listPaymentsForBookings(db, ids)) {
+  const stored = await listPaymentsForBookings(db, ids);
+  // 0034: Manual Charge deposits of toll/fuel renter charges are reimbursements, not owner income.
+  const attempts = stored.size > 0 ? await listReimbursementAttempts(db, [...stored.keys()]) : new Map();
+  for (const [bookingId, rows] of stored) {
+    const reimbursed = linkReimbursementPayments(rows, attempts.get(bookingId) ?? []);
     out.set(
       bookingId,
       rows.map((row) => ({
@@ -180,6 +185,7 @@ export async function paymentInputsForTrips(
         txnDate: row.txnDate,
         payoutCents: row.payoutCents,
         tripDays: row.tripDays,
+        ...(reimbursed.has(row.id) ? { reimbursement: true } : {}),
       }))
     );
   }

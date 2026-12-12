@@ -14,6 +14,7 @@
  *   GET /api/portal/manager/cars/:id/statement?month trips, earnings, expenses inside the windows
  *   GET /api/portal/manager/cars/:id/ledger?month    car ledger rows inside the windows (no payouts)
  */
+import { reimbursementColumnReady, selectReimbursement } from "./reimbursements";
 import { archiveResponse, listCarSnapshots, parseArchiveFormat, snapshotVerified } from "./car-archive";
 import type { PortalD1 } from "./d1";
 import { forbidden, json, validationError } from "./http";
@@ -190,6 +191,7 @@ type TripRow = {
   payout_cents: number;
   tax_cents: number | null;
   delivery_cents: number | null;
+  reimbursement_cents?: number | null;
 };
 
 type ExpenseRow = {
@@ -220,12 +222,16 @@ async function statementJson(
   // Rows before the car's ledger start never count (see ledger-start.ts).
   const ledgerFloor = await carLedgerStart(db, carId);
   const counted = clampToLedgerStart(bounds, ledgerFloor);
+  const ready = await reimbursementColumnReady(db);
   const [trips, expenses] = await Promise.all([
     db
       .prepare(
-        `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents
+        selectReimbursement(
+          `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents, reimbursement_cents
            FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND start_date < ?
-           ORDER BY COALESCE(end_date, start_date), id`
+           ORDER BY COALESCE(end_date, start_date), id`,
+          ready
+        )
       )
       .bind(carId, ledgerFloor, counted.end)
       .all<TripRow>(),
@@ -245,6 +251,7 @@ async function statementJson(
     .map((row) => {
       const deliveryCents = row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents);
       const taxCents = row.tax_cents === null ? 0 : Number(row.tax_cents);
+      const reimbursementCents = Math.max(0, Number(row.reimbursement_cents ?? 0));
       return {
         id: Number(row.id),
         platform: row.platform,
@@ -253,11 +260,12 @@ async function statementJson(
         endDate: row.end_date,
         status: row.status,
         countsAsIncome: Number(row.counts_as_income) === 1,
-        incomeCents: Number(row.payout_cents) - taxCents - deliveryCents,
+        incomeCents: Number(row.payout_cents) - taxCents - deliveryCents - reimbursementCents,
         deliveryCents,
+        reimbursementCents,
         hasPending: false,
         pendingPayoutCents: null,
-        passThroughCents: taxCents + deliveryCents,
+        passThroughCents: taxCents + deliveryCents + reimbursementCents,
       };
     });
   const lines = expandPaymentTrips(rawTrips, await paymentInputsForTrips(db, rawTrips), {

@@ -2,6 +2,7 @@ import { normalizePlateKey } from "../car-path";
 import { missingHeaders, parseCsv, rowRecord } from "./csv";
 import { parseTuroStamp } from "./dates";
 import { parseMoneyToCents } from "./money";
+import { TURO_REIMBURSEMENT_HEADERS } from "../reimbursements";
 import type { MappedTrip, MapperInput, PlatformMapper, ReviewItem } from "./types";
 
 /** Confirmed 47-column Turo trip earnings export, in file order. */
@@ -148,6 +149,24 @@ export function dropGuestFields(record: Record<string, string>): void {
   delete record["Return location"];
 }
 
+/**
+ * Tolls & tickets + Gas reimbursement + Gas fee + On-trip EV charging + Post-trip EV charging, in cents (Chris,
+ * 2026-12-12). Like Delivery they are already inside Total earnings. A blank or missing cell is 0; a negative
+ * cell (a Turo correction) nets against the others and the total never goes below 0. Any unreadable cell makes
+ * the total null (unknown), so a re-import keeps the stored value instead of guessing.
+ */
+export function turoReimbursementCents(record: Record<string, string>): number | null {
+  let total = 0;
+  for (const header of TURO_REIMBURSEMENT_HEADERS) {
+    const text = (record[header] ?? "").trim();
+    if (text === "") continue;
+    const value = parseMoneyToCents(text);
+    if (value === null) return null;
+    total += value;
+  }
+  return Math.max(0, total);
+}
+
 function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
   dropGuestFields(record);
 
@@ -164,6 +183,7 @@ function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
   // an unreadable value is stored as null (unknown) rather than guessed.
   const deliveryText = (record.Delivery ?? "").trim();
   const delivery = deliveryText === "" ? 0 : parseMoneyToCents(deliveryText);
+  const reimbursement = turoReimbursementCents(record);
 
   let error: string | null = null;
   if (!externalTripId) error = "missing_trip_id";
@@ -188,6 +208,7 @@ function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
     payoutCents: payout,
     taxCents: null,
     deliveryCents: delivery,
+    reimbursementCents: reimbursement,
     pendingPayoutCents: 0,
     hasPending: false,
     countsAsIncome: error === null && payout !== null && status ? turoCountsAsIncome(status, payout) : false,

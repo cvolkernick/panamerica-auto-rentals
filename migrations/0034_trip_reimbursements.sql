@@ -1,0 +1,24 @@
+-- Trip reimbursements (Chris, 2026-12-12): tolls, gas and EV charging a renter pays back are reimbursements of
+-- business expenses, not owner earnings. They stay inside payout_cents (Turo's Total earnings is unchanged) and
+-- are taken out of owner income, the management-fee base and the manager-pay base:
+--   owner income = payout_cents - COALESCE(tax_cents, 0) - COALESCE(delivery_cents, 0) - reimbursement_cents
+--
+-- trips.reimbursement_cents            Turo "Tolls & tickets" + "Gas reimbursement" + "Gas fee"
+--                                      + "On-trip EV charging" + "Post-trip EV charging", in cents, never negative. 0 = none (and the
+--                                      value of every row until its trip is re-imported).
+-- trip_import_rows.reimbursement_cents the same, staged with a preview. NULL = not parsed (older previews,
+--                                      Wheelbase); a commit with NULL keeps the stored trip value.
+--
+-- Wheelbase needs no column: a "Manual Charge" payment is a reimbursement when it is the deposit of a successful
+-- card attempt on a toll or fuel renter_charges row of the same booking (matched at read time, see
+-- lib/portal/reimbursements.ts). idx_renter_charges_booking (0031) already covers that lookup.
+--
+-- Additive only: two columns, no row changes. Apply once with wrangler d1 execute --remote --file, after a D1
+-- Time Travel bookmark, BEFORE the deploy that reads it (the new code selects trips.reimbursement_cents).
+-- Backfill: re-import the Turo trip earnings CSV (all time) after this migration; see docs/reimbursements.md.
+--
+-- Rollback: deploy the previous build first, then
+--   ALTER TABLE trips DROP COLUMN reimbursement_cents; ALTER TABLE trip_import_rows DROP COLUMN reimbursement_cents;
+-- or restore the pre-migration D1 Time Travel bookmark.
+ALTER TABLE trips ADD COLUMN reimbursement_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trip_import_rows ADD COLUMN reimbursement_cents INTEGER;
