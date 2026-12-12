@@ -1,4 +1,4 @@
-import type { CarRow } from "./db";
+import { listAllCars, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import {
   buildStatements,
@@ -602,4 +602,26 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
 function previousDay(date: string): string {
   const [y, m, d] = date.split("-").map(Number);
   return new Date(Date.UTC(y, m - 1, d - 1)).toISOString().slice(0, 10);
+}
+
+/**
+ * Admin business financials (migration 0033): the management fee every car's statements book, summed across the
+ * fleet per statement month, oldest first. Same carMonths figures as the per-car statements (ledger start, Wheelbase
+ * payment months), read on the plain admin binding. Months with no fee are left out.
+ */
+export async function fleetManagementFeesByMonth(
+  db: PortalD1,
+  currentMonth: string
+): Promise<{ month: string; feeCents: number }[]> {
+  const byMonth = new Map<string, number>();
+  for (const car of await listAllCars(db)) {
+    const { statements } = await carMonths(db, car, currentMonth, currentMonth);
+    for (const row of statements) {
+      if (row.month > currentMonth || row.managementFeeCents === 0) continue;
+      byMonth.set(row.month, (byMonth.get(row.month) ?? 0) + row.managementFeeCents);
+    }
+  }
+  return [...byMonth.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([month, feeCents]) => ({ month, feeCents }));
 }
