@@ -441,6 +441,17 @@ def list_car_managers(transport=None):
     return request("GET", "/managers/assignments", transport=transport)
 
 
+def get_business_financials(period: str | None = None, month: str | None = None, transport=None):
+    """Business financials rollups. period is all or ytd; month (YYYY-MM) wins over period. Full or read token only."""
+    params: dict[str, str] = {}
+    if period not in (None, ""):
+        if not isinstance(period, str) or period.strip().lower() not in ("all", "ytd"):
+            raise CarConnectorError(f"period must be all or ytd, got {period!r}")
+        params["period"] = period.strip().lower()
+    params.update(_check_month(month) or {})
+    return request("GET", "/business-financials", params=params or None, transport=transport)
+
+
 def get_write_log(car_id: int | None = None, limit: int = 50, transport=None):
     params: dict[str, str] = {"limit": str(max(1, min(int(limit), 200)))}
     if car_id is not None:
@@ -713,6 +724,7 @@ TOOL_NAMES = (
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
+    "panam_get_business_financials",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
     "panam_get_owner_balance", "panam_record_owner_payout",
     "panam_list_renter_charges", "panam_get_renter_charge", "panam_create_renter_charge",
@@ -866,6 +878,17 @@ def build_server():
         Same item shape as panam_get_car_manager. Use it to route a car question to the right person.
         """
         return list_car_managers()
+
+    @mcp.tool()
+    def panam_get_business_financials(period: str | None = None, month: str | None = None) -> dict:
+        """Read-only: Panamerica business financials as monthly rollups (full or read team token only).
+
+        period is "all" (default) or "ytd"; month is YYYY-MM and wins over period. Returns {period, today,
+        summary, managementFees, managerPay, retainedExtras, renterReimbursements}: money in cents, per month,
+        no names, notes, owners, cars or trips. Retained extras and renter reimbursements count from 2026-11-01.
+        The admin's expense and revenue line items are never returned.
+        """
+        return get_business_financials(period, month)
 
     @mcp.tool()
     def panam_get_owner_balance(owner_id: int, month: str | None = None) -> dict:

@@ -53,8 +53,35 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/write-log` | `?carId=&limit=` (max 200), newest first |
 | GET | `/cars/:id/manager` | read-only; today's manager (America/New_York) or `null`, plus `owner_type`; 404 for an unknown car |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
+| GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
 
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
+
+### Business financials (read-only)
+
+`GET /api/portal/team/business-financials` returns the same figures as the admin Business Financials page, computed by the same `businessFinancials()` code (no second copy of the math), as monthly rollups only.
+
+- Query: `?period=all` (default) or `?period=ytd`, or `?month=YYYY-MM` (wins over `period`). Anything else is `400 validation`. `today` is the America/New_York date.
+- Auth: full or read token, plus the usual `X-Agent-Name` (missing is `400 agent_name_required`). The expense token answers `403 business_financials_scope`; the payout and ops payout tokens answer `403 payout_token_scope`; no token or a cookie session is `401`.
+- Methods: GET only. The read token on any other method is `403 read_only_token` (before D1); the full token on POST, PUT, PATCH or DELETE is `405` with `Allow: GET`. Nothing is written or logged, and no cookie is set.
+- Before migration 0033 the route answers `409 {"error":"conflict","reason":"migration_pending"}`, like the admin page.
+- Response, exactly these keys (money in cents; each list is per month, oldest first):
+
+```json
+{
+  "period": { "kind": "all|ytd|month", "label": "...", "month": null, "start": null, "end": null },
+  "today": "YYYY-MM-DD",
+  "summary": { "managementFeeCents": 0, "manualRevenueCents": 0, "retainedExtrasCents": 0, "renterReimbursementsCents": 0,
+               "grossRevenueCents": 0, "managerPayCents": 0, "operatingExpensesCents": 0, "totalExpensesCents": 0, "netProfitCents": 0 },
+  "managementFees": { "label": "...", "months": [{ "month": "YYYY-MM", "feeCents": 0 }] },
+  "managerPay": { "label": "...", "months": [{ "month": "YYYY-MM", "payCents": 0 }] },
+  "retainedExtras": { "label": "...", "months": [{ "month": "YYYY-MM", "extrasCents": 0 }] },
+  "renterReimbursements": { "label": "...", "months": [{ "month": "YYYY-MM", "turoCents": 0, "wheelbaseCents": 0, "reimbursementCents": 0 }] }
+}
+```
+
+- Deliberately **not** returned: the admin's `expenses[]` and `revenues[]` line items (free-text names, categories and notes). `operatingExpensesCents` and `manualRevenueCents` in `summary` are totals only. No owner, manager, car, trip, booking or renter identifiers appear anywhere. Retained extras and renter reimbursements count from 2026-11-01.
+- MCP tool: `panam_get_business_financials(period?, month?)` (read).
 
 There are no period-close or car create/delete routes (trip imports: see [Trip imports](#trip-imports-headless-trip-import), full token only), and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids for the payout token, any owner for the ops payout token; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
 

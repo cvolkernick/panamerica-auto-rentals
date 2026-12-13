@@ -17,6 +17,9 @@
  *   match/skip/discard rows, commit, discard. The same pipeline and guards as the admin Import page. Full token
  *   only: read and expense tokens 403 trip_import_scope, payout tokens 403 payout_token_scope. Guest data is
  *   stripped from every response.
+ * - Business financials: GET /business-financials, read-only, full and read tokens only (scope business_financials:read).
+ *   Returns the admin page's rollups through the same businessFinancials() code and omits the free-text expenses[] and
+ *   revenues[] lists. The expense, payout and ops payout tokens get 403.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -55,6 +58,7 @@ import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expe
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
 import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
+import { businessFinancials, isMissingBusinessTable, parseBusinessPeriod } from "./business-financials";
 export { noteLooksLikePii };
 import { carStatement } from "./statement-store";
 import {
@@ -166,8 +170,8 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write",
-  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read",
+  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt",
   payout: "owner_fleet_statement:read,owner_payouts:create",
@@ -179,6 +183,8 @@ export const TEAM_SCOPES: Record<TeamScope, string> = {
 export function readTokenAllows(method: string): boolean {
   return method.toUpperCase() === "GET";
 }
+
+const BUSINESS_FINANCIALS_REST = "/business-financials";
 
 const EXPENSE_STATUS_PATH = /^\/renter-charges\/[1-9]\d*$/;
 
@@ -324,6 +330,18 @@ async function authorize(
         403
       );
     }
+  }
+  // Business financials: full and read tokens only. The expense token may GET everything else, but not this.
+  // (The payout and ops payout tokens are already refused above: payout_token_scope.)
+  if (scope === "expense" && rest === BUSINESS_FINANCIALS_REST) {
+    return json(
+      {
+        error: "forbidden",
+        reason: "business_financials_scope",
+        detail: "Business financials need the full or read team token. Nothing was read.",
+      },
+      403
+    );
   }
   if (scope === "expense" && !(isTeamRenterChargePath(rest) && expenseTokenRenterChargeAllowed(request.method, rest))) {
     const decision = expenseTokenDecision(request.method, rest);
@@ -526,6 +544,33 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     // Unreachable for the payout token (refused in authorize); this narrows the type.
     if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
     return handleTeamBatches(request, db, rest, auth.scope, agent);
+  }
+
+  if (rest === BUSINESS_FINANCIALS_REST) {
+    // Narrows the scope again so a future edit to authorize() cannot widen this route.
+    if (auth.scope !== "full" && auth.scope !== "read") {
+      return json({ error: "forbidden", reason: "business_financials_scope" }, 403);
+    }
+    if (method !== "GET") return methodNotAllowed("GET");
+    const today = todayEastern();
+    const parsed = parseBusinessPeriod(new URL(request.url).searchParams, today);
+    if (!parsed.ok) return validationError(parsed.fields);
+    try {
+      const all = await businessFinancials(db, parsed.value, today);
+      // Rollups only. expenses[] and revenues[] carry admin free-text names and notes: never exposed here.
+      return json({
+        period: all.period,
+        today: all.today,
+        summary: all.summary,
+        managementFees: all.managementFees,
+        managerPay: all.managerPay,
+        retainedExtras: all.retainedExtras,
+        renterReimbursements: all.renterReimbursements,
+      });
+    } catch (error) {
+      if (isMissingBusinessTable(error)) return json({ error: "conflict", reason: "migration_pending" }, 409);
+      throw error;
+    }
   }
 
   if (rest === "/whoami") {

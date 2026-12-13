@@ -104,9 +104,12 @@ describe("admin business financials: access", () => {
       assert.ok(read.status === 401 || read.status === 403, "admin GET " + read.status);
       const write = await bearer(env, token, "POST", PATH + "/expenses", VACUUM);
       assert.ok(write.status === 401 || write.status === 403, "admin POST " + write.status);
+      // The team alias (team-business-financials.test.ts) is a separate read-only rollup route: full and read tokens reach
+      // it, but it never carries the admin line items; the payout tokens stay refused.
       const alias = await bearer(env, token, "GET", "/api/portal/team/business-financials");
-      assert.ok([403, 404].includes(alias.status), "team alias " + alias.status);
-      assert.doesNotMatch(alias.text, /grossRevenueCents/);
+      if (token === PAYOUT || token === OPS) assert.equal(alias.status, 403, "team alias " + alias.status);
+      else assert.equal(alias.status, 200, "team alias " + alias.status);
+      assert.ok(!("expenses" in (alias.data ?? {})) && !("revenues" in (alias.data ?? {})));
     }
     const count = await fx.db.prepare("SELECT COUNT(*) AS n FROM business_expenses").bind().first<{ n: number }>();
     assert.equal(Number(count?.n), 0);

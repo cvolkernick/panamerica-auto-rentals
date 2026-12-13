@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-11",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports",
+  updated: "2026-12-12",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -113,6 +113,12 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     summary: "Read today's manager for every car, to route car questions to the right person.",
   },
   {
+    name: "panam_get_business_financials",
+    access: "read",
+    summary:
+      "Full or read token only: Panamerica's business financials as monthly rollups (summary plus management fees, manager pay, retained extras and renter reimbursements), for all time, year to date or one month. No expense or revenue line items, no names, notes, owners, cars or trips.",
+  },
+  {
     name: "panam_get_owner_balance",
     access: "read",
     summary: "Payout token (one allow-listed owner) or ops payout token (any owner): read what an owner account is owed (amount due, balance, payouts).",
@@ -186,6 +192,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Creating or deleting cars, or moving a car to another owner.",
   "Owners, invites or logins.",
   "Guest names, emails, phone numbers or addresses from trip import CSVs. Import responses carry trip, car and money fields only.",
+  "Business financials line items: the free-text expense and revenue entries the admin keeps (names, notes). The connector reads monthly rollups only, and never writes business financials.",
   "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
 ];
 
@@ -199,6 +206,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "A read-only team token can use the read tools only. Write tools answer with a read-only error and nothing is saved or logged.",
   "The payout token can do two things only: read the fleet statement of an allow-listed owner and record that owner's payout. It cannot reach any other owner, car, expense or income route, and a repeated reference is refused.",
   "The ops payout token does the same two things for any owner in the portal and nothing else (no car, expense, income, renter charge or admin route). It has the same cap (never more than the owner is owed) and the same duplicate-reference refusal.",
+  "Business financials are read-only and need the full or read team token. The expense, payout and ops payout tokens are refused (403), and any write method answers 405.",
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "Trip imports need the full team token. A preview writes no trips; commit is refused while any row is unmatched or ambiguous, skips closed periods and retired cars, and updates a trip already imported instead of adding it.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",

@@ -26,6 +26,7 @@ before writing.
 | `panam_commit_expense_batch(batch_id, summary_hash)` | `POST /expense-batches/:id/commit` (expense token only; refused until an admin has decided every line in the portal; writes only the approved lines) | write |
 | `panam_get_car_manager(car_id)` | `GET /cars/:id/manager` | read |
 | `panam_list_car_managers()` | `GET /managers/assignments` | read |
+| `panam_get_business_financials(period?, month?)` | `GET /business-financials` (full or read token only; monthly rollups, no line items) | read |
 
 ### Expense token (create-only) and approval
 
