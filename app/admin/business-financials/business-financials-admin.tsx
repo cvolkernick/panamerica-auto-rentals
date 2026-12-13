@@ -175,6 +175,10 @@ function Summary({ data }: { data: BusinessFinancialsJson }) {
             <dd className="tabular-nums" data-testid="bf-retained-extras">{formatUsdFromCents(s.retainedExtrasCents)}</dd>
           </div>
           <div className="flex justify-between gap-3">
+            <dt className="min-w-0">{data.renterReimbursements.label}</dt>
+            <dd className="tabular-nums" data-testid="bf-renter-reimbursements">{formatUsdFromCents(s.renterReimbursementsCents)}</dd>
+          </div>
+          <div className="flex justify-between gap-3">
             <dt>Manual business revenue</dt>
             <dd className="tabular-nums">{formatUsdFromCents(s.manualRevenueCents)}</dd>
           </div>
@@ -525,6 +529,13 @@ function PortalTripMonths({ data }: { data: BusinessFinancialsJson }) {
         empty="No retained extras in this period."
         rows={data.retainedExtras.months.map((row) => ({ month: row.month, cents: row.extrasCents }))}
         testId="bf-extras-months"
+      />
+      <MonthList
+        label={data.renterReimbursements.label}
+        note="Revenue. Tolls, gas and EV charging renters paid back (Turo trip reimbursements and matched Wheelbase toll and fuel charges), never owner income. Log the toll and fuel outlays as operating expenses so they net out. Read only."
+        empty="No renter reimbursements in this period."
+        rows={data.renterReimbursements.months.map((row) => ({ month: row.month, cents: row.reimbursementCents }))}
+        testId="bf-reimbursement-months"
       />
     </div>
   );

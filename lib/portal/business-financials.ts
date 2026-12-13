@@ -12,8 +12,15 @@
  * Gross business revenue = management fees on portal trips (rolled up from every car's monthly statement,
  * the same managementFeeCents the statements book, before any manager share) + retained extras (0035: Turo Extras and
  * Wheelbase add-ons after the toll/fuel guard, kept 100% by Panamerica and never owner income; counted trips, by the
- * month of the trip end date) + manual business revenue rows. Reimbursements (PR #128: tolls, gas, EV charging) are
- * pass-through: never revenue here, so a reimbursed toll/fuel outlay is not a business expense either.
+ * month of the trip end date) + renter reimbursements (PR #128: tolls, gas, EV charging the renter paid back, which
+ * PR #128 takes out of owner money; Turo trips.reimbursement_cents by trip end month, and Wheelbase toll/fuel Manual
+ * Charge deposits matched by the same linkReimbursementPayments rule the statements use, by deposit month) + manual
+ * business revenue rows. The toll/fuel outlays themselves are logged as operating expenses (Helm logs tolls), so a
+ * reimbursed outlay nets to zero in net profit and an unrecovered one shows as a cost.
+ *
+ * Both auto-rolled-up trip lines (retained extras and renter reimbursements) start on BUSINESS_ROLLUP_START
+ * (2026-11-01, the owner-statement accounting window): earlier trips and deposits are never counted, not even in
+ * All time.
  *
  * Business expenses = manager pay on portal trips + operating expenses (business_expenses rows). Manager pay is
  * each manager's accrued share exactly as the manager pages figure it (managerAccrual in managers.ts: the trip's
@@ -28,9 +35,11 @@
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { todayEastern } from "./ledger";
+import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { listAllAssignments, listAllRates, listManagers, managerAccrual } from "./managers";
-import { tripMoneyColumns } from "./reimbursements";
+import { reimbursementColumnReady, tripMoneyColumns } from "./reimbursements";
 import { fleetManagementFeesByMonth } from "./statement-store";
+import { paymentInputsForTrips } from "./wheelbase-payments";
 
 export const BUSINESS_FINANCIALS_PATH = "/api/portal/admin/business-financials";
 export const BUSINESS_NAME_MAX = 120;
@@ -40,6 +49,9 @@ export const BUSINESS_AMOUNT_MAX_CENTS = 100_000_000;
 export const MANAGEMENT_FEES_LABEL = "Management fees (portal trips)";
 export const MANAGER_PAY_LABEL = "Manager pay (portal trips)";
 export const RETAINED_EXTRAS_LABEL = "Retained extras (portal trips)";
+export const RENTER_REIMBURSEMENTS_LABEL = "Renter reimbursements (tolls / fuel / EV)";
+/** First day the auto-rolled-up trip lines (retained extras, renter reimbursements) count: the owner-statement window. */
+export const BUSINESS_ROLLUP_START = DEFAULT_LEDGER_START_DATE;
 
 export type BusinessKind = "expenses" | "revenues";
 const TABLE: Record<BusinessKind, string> = { expenses: "business_expenses", revenues: "business_revenues" };
@@ -68,7 +80,12 @@ export type BusinessSummary = {
   manualRevenueCents: number;
   /** Turo Extras + Wheelbase add-ons after the toll/fuel guard (0035). 0 before migration 0035. */
   retainedExtrasCents: number;
-  /** managementFeeCents + retainedExtrasCents + manualRevenueCents. The fee is before any manager share. */
+  /** Turo reimbursement_cents + matched Wheelbase toll/fuel deposits (PR #128), from BUSINESS_ROLLUP_START. */
+  renterReimbursementsCents: number;
+  /**
+   * managementFeeCents + retainedExtrasCents + renterReimbursementsCents + manualRevenueCents. The fee is before any
+   * manager share.
+   */
   grossRevenueCents: number;
   managerPayCents: number;
   operatingExpensesCents: number;
@@ -87,6 +104,11 @@ export type BusinessFinancialsJson = {
   managerPay: { label: string; months: { month: string; payCents: number }[] };
   /** Totals per month only. Empty before migration 0035. */
   retainedExtras: { label: string; months: { month: string; extrasCents: number }[] };
+  /** Totals per month only (Turo and Wheelbase parts plus their sum). No trip, booking, renter or car identifiers. */
+  renterReimbursements: {
+    label: string;
+    months: { month: string; turoCents: number; wheelbaseCents: number; reimbursementCents: number }[];
+  };
   expenses: BusinessEntryJson[];
   revenues: BusinessEntryJson[];
 };
@@ -222,22 +244,24 @@ export function parseBusinessEntryPatch(body: unknown): Parsed<Partial<BusinessE
 }
 
 /**
- * Pure: the summary math. Net profit = (management fees + retained extras + manual revenue) - (manager pay + operating
- * expenses).
+ * Pure: the summary math. Net profit = (management fees + retained extras + renter reimbursements + manual revenue) -
+ * (manager pay + operating expenses).
  */
 export function businessSummary(
   managementFeeCents: number,
   manualRevenueCents: number,
   managerPayCents: number,
   operatingExpensesCents: number,
-  retainedExtrasCents = 0
+  retainedExtrasCents = 0,
+  renterReimbursementsCents = 0
 ): BusinessSummary {
-  const grossRevenueCents = managementFeeCents + retainedExtrasCents + manualRevenueCents;
+  const grossRevenueCents = managementFeeCents + retainedExtrasCents + renterReimbursementsCents + manualRevenueCents;
   const totalExpensesCents = managerPayCents + operatingExpensesCents;
   return {
     managementFeeCents,
     manualRevenueCents,
     retainedExtrasCents,
+    renterReimbursementsCents,
     grossRevenueCents,
     managerPayCents,
     operatingExpensesCents,
@@ -351,7 +375,8 @@ async function updateEntry(db: PortalD1, kind: BusinessKind, id: number, entry: 
 
 /**
  * Retained extras per month (0035), oldest first, through the current month: SUM(trips.extras_cents) of counted trips
- * by the month of COALESCE(end_date, start_date), the same month money reports use. Empty before migration 0035.
+ * by the month of COALESCE(end_date, start_date), the same month money reports use, from BUSINESS_ROLLUP_START on.
+ * Empty before migration 0035.
  */
 export async function fleetRetainedExtrasByMonth(db: PortalD1, currentMonth: string): Promise<{ month: string; extrasCents: number }[]> {
   if ((await tripMoneyColumns(db)) !== "0035") return [];
@@ -359,13 +384,74 @@ export async function fleetRetainedExtrasByMonth(db: PortalD1, currentMonth: str
     await db
       .prepare(
         "SELECT substr(COALESCE(end_date, start_date), 1, 7) AS month, COALESCE(SUM(extras_cents), 0) AS cents FROM trips " +
-          "WHERE counts_as_income = 1 AND extras_cents > 0 AND COALESCE(end_date, start_date) IS NOT NULL GROUP BY month ORDER BY month"
+          "WHERE counts_as_income = 1 AND extras_cents > 0 AND COALESCE(end_date, start_date) >= ? GROUP BY month ORDER BY month"
       )
+      .bind(BUSINESS_ROLLUP_START)
       .all<{ month: string; cents: number }>()
   ).results;
   return rows
     .filter((row) => row.month <= currentMonth && Number(row.cents) > 0)
     .map((row) => ({ month: row.month, extrasCents: Number(row.cents) }));
+}
+
+/**
+ * Renter reimbursements per month (PR #128), oldest first, through the current month, from BUSINESS_ROLLUP_START on:
+ *
+ *   Turo:       SUM(trips.reimbursement_cents) of counted Turo trips, by the month of COALESCE(end_date, start_date)
+ *               (the statement month). 0 before migration 0034.
+ *   Wheelbase:  the Manual Charge payments of counted Wheelbase trips that paymentInputsForTrips flags as reimbursements
+ *               (linkReimbursementPayments: deposit of a successful toll/fuel renter charge attempt), the exact payments
+ *               withoutReimbursements takes out of owner statements, by the month of the deposit date (the transaction
+ *               date while the deposit is pending). Empty before migrations 0027 / 0031.
+ */
+export async function fleetRenterReimbursementsByMonth(
+  db: PortalD1,
+  currentMonth: string
+): Promise<{ month: string; turoCents: number; wheelbaseCents: number; reimbursementCents: number }[]> {
+  const turo = new Map<string, number>();
+  const wheelbase = new Map<string, number>();
+  if (await reimbursementColumnReady(db)) {
+    const rows = (
+      await db
+        .prepare(
+          "SELECT substr(COALESCE(end_date, start_date), 1, 7) AS month, COALESCE(SUM(reimbursement_cents), 0) AS cents FROM trips " +
+            "WHERE platform = 'turo' AND counts_as_income = 1 AND reimbursement_cents > 0 AND COALESCE(end_date, start_date) >= ? " +
+            "GROUP BY month ORDER BY month"
+        )
+        .bind(BUSINESS_ROLLUP_START)
+        .all<{ month: string; cents: number }>()
+    ).results;
+    for (const row of rows) turo.set(row.month, Number(row.cents));
+  }
+  const wbTrips = (
+    await db
+      .prepare("SELECT DISTINCT external_trip_id FROM trips WHERE platform = 'wheelbase' AND counts_as_income = 1 AND external_trip_id IS NOT NULL")
+      .all<{ external_trip_id: string }>()
+  ).results;
+  if (wbTrips.length > 0) {
+    const payments = await paymentInputsForTrips(
+      db,
+      wbTrips.map((row) => ({ platform: "wheelbase", externalTripId: String(row.external_trip_id) }))
+    );
+    for (const list of payments.values()) {
+      for (const payment of list) {
+        if (!payment.reimbursement) continue;
+        const date = payment.depositDate ?? payment.txnDate;
+        if (!date || date < BUSINESS_ROLLUP_START) continue;
+        const month = date.slice(0, 7);
+        wheelbase.set(month, (wheelbase.get(month) ?? 0) + payment.payoutCents);
+      }
+    }
+  }
+  return [...new Set([...turo.keys(), ...wheelbase.keys()])]
+    .filter((month) => month <= currentMonth)
+    .sort()
+    .map((month) => {
+      const turoCents = Math.max(0, turo.get(month) ?? 0);
+      const wheelbaseCents = Math.max(0, wheelbase.get(month) ?? 0);
+      return { month, turoCents, wheelbaseCents, reimbursementCents: turoCents + wheelbaseCents };
+    })
+    .filter((row) => row.reimbursementCents > 0);
 }
 
 async function deleteEntry(db: PortalD1, kind: BusinessKind, id: number): Promise<boolean> {
@@ -375,14 +461,16 @@ async function deleteEntry(db: PortalD1, kind: BusinessKind, id: number): Promis
 
 export async function businessFinancials(db: PortalD1, period: BusinessPeriod, today: string): Promise<BusinessFinancialsJson> {
   const currentMonth = today.slice(0, 7);
-  const [expenseRows, revenueRows, feeMonths, payMonths, extrasMonths] = await Promise.all([
+  const [expenseRows, revenueRows, feeMonths, payMonths, extrasMonths, reimbursementMonths] = await Promise.all([
     listEntries(db, "expenses", period),
     listEntries(db, "revenues", period),
     fleetManagementFeesByMonth(db, currentMonth),
     fleetManagerPayByMonth(db, currentMonth),
     fleetRetainedExtrasByMonth(db, currentMonth),
+    fleetRenterReimbursementsByMonth(db, currentMonth),
   ]);
   const extras = feeMonthsInPeriod(extrasMonths, period);
+  const reimbursements = feeMonthsInPeriod(reimbursementMonths, period);
   const months = feeMonthsInPeriod(feeMonths, period);
   const pay = feeMonthsInPeriod(payMonths, period);
   const sum = (rows: Row[]) => rows.reduce((total, row) => total + Number(row.amount_cents), 0);
@@ -394,11 +482,21 @@ export async function businessFinancials(db: PortalD1, period: BusinessPeriod, t
       sum(revenueRows),
       pay.reduce((total, row) => total + row.payCents, 0),
       sum(expenseRows),
-      extras.reduce((total, row) => total + row.extrasCents, 0)
+      extras.reduce((total, row) => total + row.extrasCents, 0),
+      reimbursements.reduce((total, row) => total + row.reimbursementCents, 0)
     ),
     managementFees: { label: MANAGEMENT_FEES_LABEL, months: months.map((row) => ({ month: row.month, feeCents: row.feeCents })) },
     managerPay: { label: MANAGER_PAY_LABEL, months: pay.map((row) => ({ month: row.month, payCents: row.payCents })) },
     retainedExtras: { label: RETAINED_EXTRAS_LABEL, months: extras.map((row) => ({ month: row.month, extrasCents: row.extrasCents })) },
+    renterReimbursements: {
+      label: RENTER_REIMBURSEMENTS_LABEL,
+      months: reimbursements.map((row) => ({
+        month: row.month,
+        turoCents: row.turoCents,
+        wheelbaseCents: row.wheelbaseCents,
+        reimbursementCents: row.reimbursementCents,
+      })),
+    },
     expenses: expenseRows.map(businessEntryJson),
     revenues: revenueRows.map(businessEntryJson),
   };
