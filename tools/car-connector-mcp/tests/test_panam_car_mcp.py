@@ -715,3 +715,46 @@ def test_import_tools_are_registered_with_the_right_inputs():
     assert set(tools["panam_resolve_import_row"].inputSchema["required"]) == {"import_id", "row_id", "action"}
     assert set(tools["panam_commit_trip_import"].inputSchema["properties"]) == {"import_id"}
     assert set(tools["panam_discard_trip_import"].inputSchema["properties"]) == {"import_id"}
+
+
+def test_get_business_financials_is_a_read_only_get_with_period_params():
+    seen = []
+    body = {"period": {"kind": "all"}, "today": "2026-12-12", "summary": {}, "managementFees": {}, "managerPay": {},
+            "retainedExtras": {}, "renterReimbursements": {}}
+    out = pm.get_business_financials(transport=_transport(body=body, seen=seen))
+    assert out == body
+    req = seen[0]
+    assert req.method == "GET"
+    assert req.url.path == "/api/portal/team/business-financials"
+    assert req.url.query == b""
+    assert req.headers["authorization"] == f"Bearer {TOKEN}"
+    assert req.content == b""
+    pm.get_business_financials("YTD", transport=_transport(body=body, seen=seen))
+    assert seen[1].url.params["period"] == "ytd" and "month" not in seen[1].url.params
+    pm.get_business_financials("ytd", "2026-11", transport=_transport(body=body, seen=seen))
+    assert seen[2].url.params["month"] == "2026-11"
+    pm.get_business_financials(None, "", transport=_transport(body=body, seen=seen))
+    assert seen[3].url.query == b""
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"period": "weekly"}, {"period": 7}, {"month": "2026-13"}, {"month": "11-2026"},
+])
+def test_get_business_financials_rejects_bad_input_before_sending(kwargs):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.get_business_financials(transport=_transport(seen=seen), **kwargs)
+    assert seen == []
+
+
+def test_get_business_financials_scope_refusal_is_a_clear_error():
+    with pytest.raises(pm.CarConnectorError, match="403"):
+        pm.get_business_financials(transport=_transport(403, {"error": "forbidden", "reason": "business_financials_scope"}))
+
+
+def test_business_financials_tool_is_registered_and_read_only():
+    server = pm.build_server()
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert "panam_get_business_financials" in tools
+    assert set(tools["panam_get_business_financials"].inputSchema.get("properties", {})) == {"period", "month"}
+
