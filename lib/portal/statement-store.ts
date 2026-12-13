@@ -30,7 +30,7 @@ import {
   type UtilizationTrip,
 } from "./utilization";
 import { monthBounds, todayEastern } from "./ledger";
-import { ownerIncomeOf, passThroughOf, reimbursementColumnReady, reimbursementOf, selectReimbursement } from "./reimbursements";
+import { extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
 
 export type PayoutRow = {
   id: number;
@@ -55,6 +55,7 @@ type StatementTripRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -152,7 +153,7 @@ async function statementInputs(db: PortalD1, carId: number, today: string = toda
   const startMonth = ledgerStart.slice(0, 7);
   // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
   const viewEnd = (await carViewEnd(db, carId)) ?? "9999-12-31";
-  const ready = await reimbursementColumnReady(db);
+  const ready = await tripMoneyColumns(db);
   const [trips, expenses, allPayouts] = await Promise.all([
     db
       .prepare(
@@ -261,6 +262,7 @@ type UtilizationTripRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
 };
 
 function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
@@ -272,7 +274,7 @@ function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
     payoutCents: Number(row.payout_cents),
     taxCents: row.tax_cents === null ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
-    reimbursementCents: reimbursementOf(row),
+    reimbursementCents: reimbursementOf(row) + extrasOf(row),
   };
 }
 
@@ -289,7 +291,7 @@ export async function carUtilizationDetailFor(
   const ledgerStart = await carLedgerStart(db, carId);
   const result = await db
     .prepare(
-      `SELECT ${selectReimbursement(UTILIZATION_TRIP_COLUMNS, await reimbursementColumnReady(db))} FROM trips
+      `SELECT ${selectReimbursement(UTILIZATION_TRIP_COLUMNS, await tripMoneyColumns(db))} FROM trips
        WHERE car_id = ? AND start_date <= ? AND COALESCE(end_date, start_date) >= ?`
     )
     .bind(carId, today, ledgerStart)
@@ -313,7 +315,7 @@ export async function carUtilizationCalendarFor(
   const { end } = monthBounds(month);
   const result = await db
     .prepare(
-      `SELECT ${selectReimbursement(UTILIZATION_TRIP_COLUMNS, await reimbursementColumnReady(db))} FROM trips
+      `SELECT ${selectReimbursement(UTILIZATION_TRIP_COLUMNS, await tripMoneyColumns(db))} FROM trips
        WHERE car_id = ? AND start_date < ? AND COALESCE(end_date, start_date) >= ?`
     )
     .bind(carId, end, ledgerStart)

@@ -1,5 +1,12 @@
 import type { PortalD1 } from "./d1";
-import { reimbursementColumnReady, selectReimbursement, withoutReimbursementWrite } from "./reimbursements";
+import {
+  REIMBURSEMENT_CHARGE_TYPES,
+  isMissingRenterChargesTable,
+  selectReimbursement,
+  tripMoneyColumns,
+  wheelbaseRetainedExtrasCents,
+  withoutReimbursementWrite,
+} from "./reimbursements";
 import { WHEELBASE_PAYMENT_CUTOVER } from "./payout-statements";
 import { paymentInputsForTrips } from "./wheelbase-payments";
 import type { ExpenseCategory } from "./expenses";
@@ -43,6 +50,7 @@ export type ImportLineRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
   counts_as_income: number;
@@ -94,6 +102,7 @@ export type ReportTripRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -104,6 +113,7 @@ type SumRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
   gross_cents: number | null;
   platform_fees_cents: number | null;
   pending_payout_cents: number;
@@ -116,6 +126,7 @@ type PlatformSumRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
 };
 
 function num(value: unknown): number | null {
@@ -172,6 +183,7 @@ export async function insertTripImportRow(
     taxCents: number | null;
     deliveryCents: number | null;
     reimbursementCents?: number | null;
+    extrasCents?: number | null;
     pendingPayoutCents: number | null;
     hasPending: boolean;
     countsAsIncome: boolean;
@@ -180,8 +192,8 @@ export async function insertTripImportRow(
     error: string | null;
   }
 ): Promise<void> {
-  const ready = await reimbursementColumnReady(db);
-  await db
+  const ready = await tripMoneyColumns(db);
+  const staged = await db
     .prepare(
       withoutReimbursementWrite(`INSERT INTO trip_import_rows (
          import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
@@ -215,6 +227,57 @@ export async function insertTripImportRow(
       row.carId,
       row.error
     )
+    .run();
+  // 0035: the raw parsed extras (Turo Extras / Wheelbase Addon Amount). Left out before 0035.
+  if (ready === "0035" && row.extrasCents !== undefined && row.extrasCents !== null) {
+    await db
+      .prepare("UPDATE trip_import_rows SET extras_cents = ? WHERE id = ?")
+      .bind(row.extrasCents, Number(staged.meta.last_row_id))
+      .run();
+  }
+}
+
+/** Pre-tax toll/fuel renter_charges on one Wheelbase booking, any status. 0 before migration 0031. */
+export async function tollFuelChargesCents(db: PortalD1, bookingId: string): Promise<number> {
+  try {
+    const row = await db
+      .prepare(
+        "SELECT COALESCE(SUM(amount_cents), 0) AS cents FROM renter_charges WHERE platform = 'wheelbase' AND booking_id = ? AND type IN (" +
+          REIMBURSEMENT_CHARGE_TYPES.map(() => "?").join(", ") +
+          ")"
+      )
+      .bind(bookingId, ...REIMBURSEMENT_CHARGE_TYPES)
+      .first<{ cents: number }>();
+    return Math.max(0, Number(row?.cents ?? 0));
+  } catch (error) {
+    if (isMissingRenterChargesTable(error)) return 0;
+    throw error;
+  }
+}
+
+/**
+ * 0035: store a committed line's retained extras. Turo: the parsed Extras. Wheelbase: Addon Amount after the
+ * double-deduction guard (wheelbaseRetainedExtrasCents) against the booking's toll/fuel renter charges, which PR #128
+ * already treats as reimbursements. A NULL line (not parsed) never reaches here, so the stored value is kept.
+ */
+async function writeTripExtras(
+  db: PortalD1,
+  platform: string,
+  line: { external_trip_id: string | null; extras_cents?: number | null; payout_cents: number | null; tax_cents: number | null }
+): Promise<void> {
+  if (!line.external_trip_id || line.extras_cents === null || line.extras_cents === undefined) return;
+  const cents =
+    platform === "wheelbase"
+      ? (wheelbaseRetainedExtrasCents({
+          addonCents: line.extras_cents,
+          tollFuelChargesCents: await tollFuelChargesCents(db, line.external_trip_id),
+          payoutCents: line.payout_cents,
+          taxCents: line.tax_cents,
+        }) ?? 0)
+      : Math.max(0, line.extras_cents);
+  await db
+    .prepare("UPDATE trips SET extras_cents = ? WHERE platform = ? AND external_trip_id = ?")
+    .bind(cents, platform, line.external_trip_id)
     .run();
 }
 
@@ -268,7 +331,7 @@ export async function listTripImports(db: PortalD1): Promise<ImportRow[]> {
 }
 
 export async function listImportLines(db: PortalD1, importId: number): Promise<ImportLineRow[]> {
-  const ready = await reimbursementColumnReady(db);
+  const ready = await tripMoneyColumns(db);
   const result = await db
     .prepare(
       selectReimbursement(`SELECT id, import_id, row_number, external_trip_id, external_vehicle_id, vin, plate,
@@ -443,7 +506,7 @@ export async function commitTripImport(
   let updated = 0;
   for (const line of written) if (line.external_trip_id && storedIds.has(line.external_trip_id)) updated += 1;
   const inserted = written.length - updated;
-  const reimbReady = await reimbursementColumnReady(db);
+  const reimbReady = await tripMoneyColumns(db);
   for (const line of written) {
     await db
       .prepare(
@@ -498,6 +561,9 @@ export async function commitTripImport(
         ...(reimbReady ? [line.reimbursement_cents ?? null] : [])
       )
       .run();
+    if (reimbReady === "0035" && line.extras_cents !== null && line.extras_cents !== undefined && line.external_trip_id) {
+      await writeTripExtras(db, header.platform, line);
+    }
     if (line.external_vehicle_id && line.car_id !== null) {
       await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
     }
@@ -853,7 +919,7 @@ function totalsFrom(sum: SumRow | null, expenseCents: number, extraReimbursement
     ? null
     : Number(sum.tax_cents);
   const deliveryCents = Number(sum?.delivery_cents ?? 0);
-  const reimbursementCents = Math.max(0, Number(sum?.reimbursement_cents ?? 0)) + extraReimbursementCents;
+  const reimbursementCents = Math.max(0, Number(sum?.reimbursement_cents ?? 0)) + Math.max(0, Number(sum?.extras_cents ?? 0)) + extraReimbursementCents;
   // Owner income excludes delivery (company/manager money) and reimbursements (tolls, gas, EV charging):
   // both are inside payout but are not the owner's. payout = income + tax + delivery + reimbursements.
   const incomeCents = payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents;
@@ -916,18 +982,18 @@ async function tripSum(
   const range = countedRange(ledgerStart, bounds);
   if (range.end) {
     return db
-      .prepare(`${selectReimbursement(TRIP_SUM_SQL, await reimbursementColumnReady(db))} AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?`)
+      .prepare(`${selectReimbursement(TRIP_SUM_SQL, await tripMoneyColumns(db))} AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?`)
       .bind(carId, range.start, range.end)
       .first<SumRow>();
   }
   return db
-    .prepare(`${selectReimbursement(TRIP_SUM_SQL, await reimbursementColumnReady(db))} AND COALESCE(end_date, start_date) >= ?`)
+    .prepare(`${selectReimbursement(TRIP_SUM_SQL, await tripMoneyColumns(db))} AND COALESCE(end_date, start_date) >= ?`)
     .bind(carId, range.start)
     .first<SumRow>();
 }
 
 export async function carMoneyReport(db: PortalD1, carId: number, month: string, monthRange: { start: string; end: string }) {
-  const ready = await reimbursementColumnReady(db);
+  const ready = await tripMoneyColumns(db);
   const ledgerStart = await carLedgerStart(db, carId);
   // Owner view: everything is capped at the end of the owner's window (a past owner, or a retired car).
   const viewEnd = await carViewEnd(db, carId);
@@ -982,6 +1048,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       const deliveryCents = Number(row.delivery_cents ?? 0);
       const reimbursementCents =
         Math.max(0, Number(row.reimbursement_cents ?? 0)) +
+        Math.max(0, Number(row.extras_cents ?? 0)) +
         (row.platform === "wheelbase" ? extraIn(wheelbaseExtra, counted.start, counted.end) : 0);
       return {
         platform: row.platform,
@@ -1008,6 +1075,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
       deliveryCents: num(row.delivery_cents),
       reimbursementCents:
         Math.max(0, Number(row.reimbursement_cents ?? 0)) +
+        Math.max(0, Number(row.extras_cents ?? 0)) +
         (row.platform === "wheelbase" && Number(row.counts_as_income) === 1
           ? wheelbaseExtra.filter((extra) => extra.externalTripId === row.external_trip_id).reduce((sum, extra) => sum + extra.cents, 0)
           : 0),

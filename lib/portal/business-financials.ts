@@ -10,7 +10,10 @@
  *   DELETE /api/portal/admin/business-financials/revenues/:id
  *
  * Gross business revenue = management fees on portal trips (rolled up from every car's monthly statement,
- * the same managementFeeCents the statements book, before any manager share) + manual business revenue rows.
+ * the same managementFeeCents the statements book, before any manager share) + retained extras (0035: Turo Extras and
+ * Wheelbase add-ons after the toll/fuel guard, kept 100% by Panamerica and never owner income; counted trips, by the
+ * month of the trip end date) + manual business revenue rows. Reimbursements (PR #128: tolls, gas, EV charging) are
+ * pass-through: never revenue here, so a reimbursed toll/fuel outlay is not a business expense either.
  *
  * Business expenses = manager pay on portal trips + operating expenses (business_expenses rows). Manager pay is
  * each manager's accrued share exactly as the manager pages figure it (managerAccrual in managers.ts: the trip's
@@ -26,6 +29,7 @@ import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { todayEastern } from "./ledger";
 import { listAllAssignments, listAllRates, listManagers, managerAccrual } from "./managers";
+import { tripMoneyColumns } from "./reimbursements";
 import { fleetManagementFeesByMonth } from "./statement-store";
 
 export const BUSINESS_FINANCIALS_PATH = "/api/portal/admin/business-financials";
@@ -35,6 +39,7 @@ export const BUSINESS_NOTE_MAX = 500;
 export const BUSINESS_AMOUNT_MAX_CENTS = 100_000_000;
 export const MANAGEMENT_FEES_LABEL = "Management fees (portal trips)";
 export const MANAGER_PAY_LABEL = "Manager pay (portal trips)";
+export const RETAINED_EXTRAS_LABEL = "Retained extras (portal trips)";
 
 export type BusinessKind = "expenses" | "revenues";
 const TABLE: Record<BusinessKind, string> = { expenses: "business_expenses", revenues: "business_revenues" };
@@ -61,7 +66,9 @@ export type BusinessPeriod =
 export type BusinessSummary = {
   managementFeeCents: number;
   manualRevenueCents: number;
-  /** managementFeeCents + manualRevenueCents. The fee is before any manager share. */
+  /** Turo Extras + Wheelbase add-ons after the toll/fuel guard (0035). 0 before migration 0035. */
+  retainedExtrasCents: number;
+  /** managementFeeCents + retainedExtrasCents + manualRevenueCents. The fee is before any manager share. */
   grossRevenueCents: number;
   managerPayCents: number;
   operatingExpensesCents: number;
@@ -78,6 +85,8 @@ export type BusinessFinancialsJson = {
   managementFees: { label: string; months: { month: string; feeCents: number }[] };
   /** Totals per month only: no manager, owner, car or trip identifiers. */
   managerPay: { label: string; months: { month: string; payCents: number }[] };
+  /** Totals per month only. Empty before migration 0035. */
+  retainedExtras: { label: string; months: { month: string; extrasCents: number }[] };
   expenses: BusinessEntryJson[];
   revenues: BusinessEntryJson[];
 };
@@ -212,18 +221,23 @@ export function parseBusinessEntryPatch(body: unknown): Parsed<Partial<BusinessE
   return { ok: true, value };
 }
 
-/** Pure: the summary math. Net profit = (management fees + manual revenue) - (manager pay + operating expenses). */
+/**
+ * Pure: the summary math. Net profit = (management fees + retained extras + manual revenue) - (manager pay + operating
+ * expenses).
+ */
 export function businessSummary(
   managementFeeCents: number,
   manualRevenueCents: number,
   managerPayCents: number,
-  operatingExpensesCents: number
+  operatingExpensesCents: number,
+  retainedExtrasCents = 0
 ): BusinessSummary {
-  const grossRevenueCents = managementFeeCents + manualRevenueCents;
+  const grossRevenueCents = managementFeeCents + retainedExtrasCents + manualRevenueCents;
   const totalExpensesCents = managerPayCents + operatingExpensesCents;
   return {
     managementFeeCents,
     manualRevenueCents,
+    retainedExtrasCents,
     grossRevenueCents,
     managerPayCents,
     operatingExpensesCents,
@@ -335,6 +349,25 @@ async function updateEntry(db: PortalD1, kind: BusinessKind, id: number, entry: 
     .run();
 }
 
+/**
+ * Retained extras per month (0035), oldest first, through the current month: SUM(trips.extras_cents) of counted trips
+ * by the month of COALESCE(end_date, start_date), the same month money reports use. Empty before migration 0035.
+ */
+export async function fleetRetainedExtrasByMonth(db: PortalD1, currentMonth: string): Promise<{ month: string; extrasCents: number }[]> {
+  if ((await tripMoneyColumns(db)) !== "0035") return [];
+  const rows = (
+    await db
+      .prepare(
+        "SELECT substr(COALESCE(end_date, start_date), 1, 7) AS month, COALESCE(SUM(extras_cents), 0) AS cents FROM trips " +
+          "WHERE counts_as_income = 1 AND extras_cents > 0 AND COALESCE(end_date, start_date) IS NOT NULL GROUP BY month ORDER BY month"
+      )
+      .all<{ month: string; cents: number }>()
+  ).results;
+  return rows
+    .filter((row) => row.month <= currentMonth && Number(row.cents) > 0)
+    .map((row) => ({ month: row.month, extrasCents: Number(row.cents) }));
+}
+
 async function deleteEntry(db: PortalD1, kind: BusinessKind, id: number): Promise<boolean> {
   const result = await db.prepare("DELETE FROM " + TABLE[kind] + " WHERE id = ?").bind(id).run();
   return result.meta.changes > 0;
@@ -342,12 +375,14 @@ async function deleteEntry(db: PortalD1, kind: BusinessKind, id: number): Promis
 
 export async function businessFinancials(db: PortalD1, period: BusinessPeriod, today: string): Promise<BusinessFinancialsJson> {
   const currentMonth = today.slice(0, 7);
-  const [expenseRows, revenueRows, feeMonths, payMonths] = await Promise.all([
+  const [expenseRows, revenueRows, feeMonths, payMonths, extrasMonths] = await Promise.all([
     listEntries(db, "expenses", period),
     listEntries(db, "revenues", period),
     fleetManagementFeesByMonth(db, currentMonth),
     fleetManagerPayByMonth(db, currentMonth),
+    fleetRetainedExtrasByMonth(db, currentMonth),
   ]);
+  const extras = feeMonthsInPeriod(extrasMonths, period);
   const months = feeMonthsInPeriod(feeMonths, period);
   const pay = feeMonthsInPeriod(payMonths, period);
   const sum = (rows: Row[]) => rows.reduce((total, row) => total + Number(row.amount_cents), 0);
@@ -358,10 +393,12 @@ export async function businessFinancials(db: PortalD1, period: BusinessPeriod, t
       months.reduce((total, row) => total + row.feeCents, 0),
       sum(revenueRows),
       pay.reduce((total, row) => total + row.payCents, 0),
-      sum(expenseRows)
+      sum(expenseRows),
+      extras.reduce((total, row) => total + row.extrasCents, 0)
     ),
     managementFees: { label: MANAGEMENT_FEES_LABEL, months: months.map((row) => ({ month: row.month, feeCents: row.feeCents })) },
     managerPay: { label: MANAGER_PAY_LABEL, months: pay.map((row) => ({ month: row.month, payCents: row.payCents })) },
+    retainedExtras: { label: RETAINED_EXTRAS_LABEL, months: extras.map((row) => ({ month: row.month, extrasCents: row.extrasCents })) },
     expenses: expenseRows.map(businessEntryJson),
     revenues: revenueRows.map(businessEntryJson),
   };

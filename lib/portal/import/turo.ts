@@ -2,7 +2,7 @@ import { normalizePlateKey } from "../car-path";
 import { missingHeaders, parseCsv, rowRecord } from "./csv";
 import { parseTuroStamp } from "./dates";
 import { parseMoneyToCents } from "./money";
-import { TURO_REIMBURSEMENT_HEADERS } from "../reimbursements";
+import { TURO_EXTRAS_HEADER, TURO_REIMBURSEMENT_HEADERS } from "../reimbursements";
 import type { MappedTrip, MapperInput, PlatformMapper, ReviewItem } from "./types";
 
 /** Confirmed 47-column Turo trip earnings export, in file order. */
@@ -167,6 +167,17 @@ export function turoReimbursementCents(record: Record<string, string>): number |
   return Math.max(0, total);
 }
 
+/**
+ * Turo "Extras" in cents (0035): kept 100% by Panamerica, not owner income. Blank or missing = 0; negative = 0;
+ * unreadable = null so a re-import keeps the stored value.
+ */
+export function turoExtrasCents(record: Record<string, string>): number | null {
+  const text = (record[TURO_EXTRAS_HEADER] ?? "").trim();
+  if (text === "") return 0;
+  const value = parseMoneyToCents(text);
+  return value === null ? null : Math.max(0, value);
+}
+
 function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
   dropGuestFields(record);
 
@@ -209,6 +220,7 @@ function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
     taxCents: null,
     deliveryCents: delivery,
     reimbursementCents: reimbursement,
+    extrasCents: turoExtrasCents(record),
     pendingPayoutCents: 0,
     hasPending: false,
     countsAsIncome: error === null && payout !== null && status ? turoCountsAsIncome(status, payout) : false,

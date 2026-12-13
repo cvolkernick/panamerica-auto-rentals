@@ -1,0 +1,26 @@
+-- Retained extras (Chris, 2026-12-12): trip extras (Turo "Extras", Wheelbase "Addon Amount", for example a prepaid
+-- refuel) are kept 100% by Panamerica as a buffer against occasional unrecovered tolls and fuel. They stay inside
+-- payout_cents and are taken out of owner income, the management-fee base and the manager-pay base, like PR #128's
+-- reimbursements, and Business Financials rolls them up as revenue ("Retained extras"):
+--   owner income = payout_cents - COALESCE(tax_cents, 0) - COALESCE(delivery_cents, 0) - reimbursement_cents - extras_cents
+--
+-- trips.extras_cents              Turo: "Extras" (never negative).
+--                                 Wheelbase: retained add-ons after the double-deduction guard, computed at commit:
+--                                   max(0, min(Addon Amount - toll/fuel renter_charges amount_cents on the booking,
+--                                              payout_cents - tax_cents))
+--                                 Wheelbase puts post-trip toll/fuel renter charges into Addon Amount; their deposits are
+--                                 already PR #128 reimbursements, so they are never deducted twice. 0 = none (and the
+--                                 value of every row until its trip is re-imported).
+-- trip_import_rows.extras_cents   the raw parsed value (Turo Extras, Wheelbase Addon Amount), staged with a preview.
+--                                 NULL = not parsed (older previews); a commit with NULL keeps the stored trip value.
+--
+-- Additive only: two columns, no row changes. Apply once with wrangler d1 execute --remote --file, after a D1
+-- Time Travel bookmark, BEFORE the deploy that reads it. Readers and writers fall back cleanly before 0035
+-- (extras read as 0, the column is not written), so deploy order is safe either way.
+-- Backfill: re-import the Turo trip earnings CSV and the Wheelbase bookings + transactions files after this migration.
+--
+-- Rollback: deploy the previous build first, then
+--   ALTER TABLE trips DROP COLUMN extras_cents; ALTER TABLE trip_import_rows DROP COLUMN extras_cents;
+-- or restore the pre-migration D1 Time Travel bookmark.
+ALTER TABLE trips ADD COLUMN extras_cents INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE trip_import_rows ADD COLUMN extras_cents INTEGER;

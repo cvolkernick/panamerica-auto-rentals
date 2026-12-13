@@ -23,7 +23,7 @@ import { todayEastern } from "./ledger";
 import { applyMonthLocks, expandPaymentTrips, type MonthAdjustment } from "./payout-statements";
 import { listLocks } from "./statement-locks";
 import { paymentInputsForTrips } from "./wheelbase-payments";
-import { ownerIncomeOf, passThroughOf, reimbursementColumnReady, reimbursementOf, selectReimbursement } from "./reimbursements";
+import { ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
 
 export const MANAGER_NAME_MAX = 80;
 export const MAX_SHARE_BPS = 10000;
@@ -892,6 +892,7 @@ type TripRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -909,7 +910,7 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
                 payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
            FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
            ORDER BY COALESCE(end_date, start_date), id`,
-          await reimbursementColumnReady(db)
+          await tripMoneyColumns(db)
         )
       )
       .bind(carId, floor)

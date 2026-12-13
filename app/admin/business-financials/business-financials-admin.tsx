@@ -171,6 +171,10 @@ function Summary({ data }: { data: BusinessFinancialsJson }) {
             <dd className="tabular-nums">{formatUsdFromCents(s.managementFeeCents)}</dd>
           </div>
           <div className="flex justify-between gap-3">
+            <dt className="min-w-0">{data.retainedExtras.label}</dt>
+            <dd className="tabular-nums" data-testid="bf-retained-extras">{formatUsdFromCents(s.retainedExtrasCents)}</dd>
+          </div>
+          <div className="flex justify-between gap-3">
             <dt>Manual business revenue</dt>
             <dd className="tabular-nums">{formatUsdFromCents(s.manualRevenueCents)}</dd>
           </div>
@@ -514,6 +518,13 @@ function PortalTripMonths({ data }: { data: BusinessFinancialsJson }) {
         empty="No manager pay in this period."
         rows={data.managerPay.months.map((row) => ({ month: row.month, cents: row.payCents }))}
         testId="bf-pay-months"
+      />
+      <MonthList
+        label={data.retainedExtras.label}
+        note="Revenue. Turo Extras and Wheelbase add-ons (after toll and fuel renter charges) kept by Panamerica, never owner income. Read only."
+        empty="No retained extras in this period."
+        rows={data.retainedExtras.months.map((row) => ({ month: row.month, cents: row.extrasCents }))}
+        testId="bf-extras-months"
       />
     </div>
   );

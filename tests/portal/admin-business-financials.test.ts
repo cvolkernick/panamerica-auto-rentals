@@ -262,6 +262,7 @@ describe("admin business financials: rollup and net profit", () => {
     assert.deepEqual(data.summary, {
       managementFeeCents: expectedFee,
       manualRevenueCents: 25000,
+      retainedExtrasCents: 0,
       grossRevenueCents: expectedFee + 25000,
       managerPayCents: expectedPay,
       operatingExpensesCents: 12999,
@@ -307,6 +308,7 @@ describe("admin business financials: rollup and net profit", () => {
     assert.deepEqual(businessSummary(1000, 250, 400, 1100), {
       managementFeeCents: 1000,
       manualRevenueCents: 250,
+      retainedExtrasCents: 0,
       grossRevenueCents: 1250,
       managerPayCents: 400,
       operatingExpensesCents: 1100,
@@ -452,6 +454,7 @@ describe("admin business financials: manager pay as a business expense", () => {
     assert.deepEqual(data.summary, {
       managementFeeCents: fee,
       manualRevenueCents: 25000,
+      retainedExtrasCents: 0,
       grossRevenueCents: fee + 25000,
       managerPayCents: managerPay,
       operatingExpensesCents: 12999,

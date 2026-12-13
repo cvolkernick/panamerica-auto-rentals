@@ -14,7 +14,7 @@
  *   GET /api/portal/manager/cars/:id/statement?month trips, earnings, expenses inside the windows
  *   GET /api/portal/manager/cars/:id/ledger?month    car ledger rows inside the windows (no payouts)
  */
-import { reimbursementColumnReady, selectReimbursement } from "./reimbursements";
+import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import { archiveResponse, listCarSnapshots, parseArchiveFormat, snapshotVerified } from "./car-archive";
 import type { PortalD1 } from "./d1";
 import { forbidden, json, validationError } from "./http";
@@ -192,6 +192,7 @@ type TripRow = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
 };
 
 type ExpenseRow = {
@@ -222,7 +223,7 @@ async function statementJson(
   // Rows before the car's ledger start never count (see ledger-start.ts).
   const ledgerFloor = await carLedgerStart(db, carId);
   const counted = clampToLedgerStart(bounds, ledgerFloor);
-  const ready = await reimbursementColumnReady(db);
+  const ready = await tripMoneyColumns(db);
   const [trips, expenses] = await Promise.all([
     db
       .prepare(
@@ -251,7 +252,7 @@ async function statementJson(
     .map((row) => {
       const deliveryCents = row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents);
       const taxCents = row.tax_cents === null ? 0 : Number(row.tax_cents);
-      const reimbursementCents = Math.max(0, Number(row.reimbursement_cents ?? 0));
+      const reimbursementCents = Math.max(0, Number(row.reimbursement_cents ?? 0)) + Math.max(0, Number(row.extras_cents ?? 0));
       return {
         id: Number(row.id),
         platform: row.platform,

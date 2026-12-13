@@ -2,6 +2,7 @@ import { normalizePlateKey } from "../car-path";
 import { missingHeaders, parseCsv, rowRecord } from "./csv";
 import { classifyDeposit, clockFromSeconds, isIsoDate } from "./dates";
 import { parseMoneyOrZero, parseMoneyToCents } from "./money";
+import { WHEELBASE_EXTRAS_HEADER } from "../reimbursements";
 import type { MappedPayment, MappedTrip, MapperInput, PlatformMapper, ReviewItem } from "./types";
 
 export const WHEELBASE_RESERVATION_HEADERS = [
@@ -579,6 +580,10 @@ function parseWheelbase(
       }
     }
     const payout = credit - debit;
+    // 0035: raw Addon Amount (absent column = not parsed, keeps the stored value). The double-deduction guard against
+    // toll/fuel renter charges runs at commit (lib/portal/reimbursements.ts wheelbaseRetainedExtrasCents).
+    const addonText = WHEELBASE_EXTRAS_HEADER in record ? (record[WHEELBASE_EXTRAS_HEADER] ?? "").trim() : null;
+    const addon = addonText === null ? null : addonText === "" ? 0 : parseMoneyToCents(addonText);
     let error: string | null = null;
     if (!status) error = "missing_status";
     else if (!isIsoDate(startDate) || !isIsoDate(endDate) || !startClock || !endClock) error = "bad_date";
@@ -600,6 +605,7 @@ function parseWheelbase(
       payoutCents: payout,
       taxCents: taxOk ? tax : null,
       deliveryCents: null,
+      extrasCents: addon === null ? null : Math.max(0, addon),
       pendingPayoutCents: pendingNet,
       hasPending,
       countsAsIncome: error === null && status ? wheelbaseCountsAsIncome(status, payout) : false,

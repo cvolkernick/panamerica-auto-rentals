@@ -19,6 +19,12 @@ export const TURO_REIMBURSEMENT_HEADERS = [
   "Gas fee",
 ] as const;
 
+/** Turo trip earnings column for trip extras (for example prepaid refuel), kept by Panamerica (0035). */
+export const TURO_EXTRAS_HEADER = "Extras";
+
+/** Wheelbase bookings-export column for add-ons (prepaid add-ons and post-trip toll/fuel charges), 0035. */
+export const WHEELBASE_EXTRAS_HEADER = "Addon Amount";
+
 /** renter_charges types that are reimbursements (tolls; fuel covers gas and EV charging). */
 export const REIMBURSEMENT_CHARGE_TYPES = ["toll", "fuel"] as const;
 
@@ -43,21 +49,48 @@ export function reimbursementOf(row: { reimbursement_cents?: number | null }): n
   return Math.max(0, cents(row.reimbursement_cents));
 }
 
-/** Everything inside payout that is not the owner's: tax + delivery + reimbursements. */
+/** Retained extras (0035), never negative. Missing (pre-0035 row shape) = 0. */
+export function extrasOf(row: { extras_cents?: number | null }): number {
+  return Math.max(0, cents(row.extras_cents));
+}
+
+/** Everything inside payout that is not the owner's: tax + delivery + reimbursements + retained extras. */
 export function passThroughOf(row: {
   tax_cents?: number | null;
   delivery_cents?: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
 }): number {
-  return cents(row.tax_cents) + cents(row.delivery_cents) + reimbursementOf(row);
+  return cents(row.tax_cents) + cents(row.delivery_cents) + reimbursementOf(row) + extrasOf(row);
 }
 
-/** Owner income (and the management-fee base): payout - tax - delivery - reimbursements. */
+/**
+ * Wheelbase double-deduction guard (0035). Wheelbase's Addon Amount holds prepaid add-ons AND the post-trip toll/fuel
+ * renter charges added to the booking (verified on prod 2026-12-12: both non-zero Addon Amounts equal the toll / fuel
+ * renter_charges amount_cents exactly). The deposits of those charges are already PR #128 reimbursements, and an
+ * uncollected one never reached payout at all, so every toll/fuel renter charge on the booking (pre-tax amount_cents,
+ * any status) comes off the add-on first. What is left is a retained extra, capped at payout - tax so it can never
+ * take more than the booking's own owner-side money.
+ */
+export function wheelbaseRetainedExtrasCents(input: {
+  addonCents: number | null | undefined;
+  tollFuelChargesCents: number;
+  payoutCents: number | null | undefined;
+  taxCents: number | null | undefined;
+}): number | null {
+  if (input.addonCents === null || input.addonCents === undefined) return null;
+  const net = Math.max(0, input.addonCents - Math.max(0, input.tollFuelChargesCents));
+  const cap = Math.max(0, cents(input.payoutCents) - cents(input.taxCents));
+  return Math.min(net, cap);
+}
+
+/** Owner income (and the management-fee base): payout - tax - delivery - reimbursements - retained extras. */
 export function ownerIncomeOf(row: {
   payout_cents: number;
   tax_cents?: number | null;
   delivery_cents?: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
 }): number {
   return Number(row.payout_cents) - passThroughOf(row);
 }
@@ -81,8 +114,42 @@ export async function reimbursementColumnReady(db: PortalD1): Promise<boolean> {
   }
 }
 
-/** A SELECT that reads reimbursement_cents, rewritten to read NULL (= 0) before migration 0034. */
-export function selectReimbursement(sql: string, ready: boolean): string {
+const EXTRAS_READY = new WeakSet<object>();
+
+/** Which trip money columns exist: false = pre-0034, "0034" = reimbursement_cents only, "0035" = also extras_cents. */
+export type TripMoneyColumns = false | "0034" | "0035";
+
+/** reimbursementColumnReady plus migration 0035 (trips.extras_cents). Only a positive answer is cached. */
+export async function tripMoneyColumns(db: PortalD1): Promise<TripMoneyColumns> {
+  if (!(await reimbursementColumnReady(db))) return false;
+  if (EXTRAS_READY.has(db)) return "0035";
+  try {
+    await db.prepare("SELECT extras_cents FROM trips LIMIT 0").all();
+    EXTRAS_READY.add(db);
+    return "0035";
+  } catch (error) {
+    if (/no such column/i.test(error instanceof Error ? error.message : String(error))) return "0034";
+    throw error;
+  }
+}
+
+const SUM_REIMB = "COALESCE(SUM(reimbursement_cents), 0) AS reimbursement_cents";
+
+/**
+ * A SELECT that reads reimbursement_cents, rewritten to read NULL (= 0) before migration 0034. With 0035 every
+ * reimbursement_cents column also brings extras_cents next to it (and a SUM brings SUM(extras_cents)); before 0035
+ * extras_cents is simply absent and reads as 0 through extrasOf().
+ */
+export function selectReimbursement(sql: string, ready: boolean | TripMoneyColumns): string {
+  if (ready === "0035") {
+    const HOLD = "\u0000SUM\u0000";
+    return sql
+      .split(SUM_REIMB)
+      .join(HOLD)
+      .replace(/(?<!AS )\b(\w+\.)?reimbursement_cents\b/g, (_match, prefix: string | undefined) => (prefix ?? "") + "reimbursement_cents, " + (prefix ?? "") + "extras_cents")
+      .split(HOLD)
+      .join(SUM_REIMB + ", COALESCE(SUM(extras_cents), 0) AS extras_cents");
+  }
   if (ready) return sql;
   return sql
     .replace(/COALESCE\(SUM\(reimbursement_cents\), 0\) AS reimbursement_cents/g, "0 AS reimbursement_cents")
@@ -93,7 +160,7 @@ export function selectReimbursement(sql: string, ready: boolean): string {
  * An INSERT/upsert that writes reimbursement_cents, rewritten to leave it out before migration 0034 (callers
  * drop the matching bind values the same way).
  */
-export function withoutReimbursementWrite(sql: string, ready: boolean): string {
+export function withoutReimbursementWrite(sql: string, ready: boolean | TripMoneyColumns): string {
   if (ready) return sql;
   return sql
     .replace("delivery_cents, reimbursement_cents,", "delivery_cents,")
