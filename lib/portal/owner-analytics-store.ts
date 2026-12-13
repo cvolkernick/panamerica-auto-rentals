@@ -10,7 +10,7 @@
  * Optional schema is read defensively, like the rest of the portal: before migration 0011 the
  * ledger start is the code default; before 0018 no expense has a receipt.
  */
-import { reimbursementColumnReady, selectReimbursement } from "./reimbursements";
+import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import type { PortalD1 } from "./d1";
 import { isMissingSchema } from "./receipts";
 import { isMissingPayoutOwnerColumn } from "./car-history";
@@ -48,6 +48,7 @@ type TripRowOut = {
   tax_cents: number | null;
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
+  extras_cents?: number | null;
 };
 
 type ExpenseRowOut = {
@@ -130,7 +131,7 @@ async function loadTrips(db: PortalD1, ids: number[], floor: string): Promise<Tr
          FROM trips t
          WHERE t.car_id IN (${placeholders(ids.length)}) AND COALESCE(t.end_date, t.start_date) >= ?
          ORDER BY COALESCE(t.end_date, t.start_date), t.id`,
-          await reimbursementColumnReady(db)
+          await tripMoneyColumns(db)
         )
       )
       .bind(...ids, floor)
@@ -270,7 +271,7 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
     payoutCents: Number(row.payout_cents),
     taxCents: row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
-    reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)),
+    reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)) + Math.max(0, Number(row.extras_cents ?? 0)),
   }));
   const expenses: OwnerExpenseInput[] = expenseRows.map((row) => ({
     id: Number(row.id),

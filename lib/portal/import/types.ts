@@ -53,6 +53,8 @@ export type MappedTrip = {
   deliveryCents?: number | null;
   /** Turo tolls + gas + EV charging reimbursements in cents (inside payoutCents). null = unreadable / not parsed. */
   reimbursementCents?: number | null;
+  /** Turo Extras / Wheelbase Addon Amount in cents (raw, 0035). null = unreadable / not parsed. */
+  extrasCents?: number | null;
   pendingPayoutCents: number | null;
   hasPending: boolean;
   countsAsIncome: boolean;

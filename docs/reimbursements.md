@@ -34,6 +34,18 @@ The admin/owner car money report (`carMoneyReport`) agrees with statements: it s
 payment method (on or after the November 1 cutover), in the month the trip ends, for the month, to-date and
 all-time totals, the platform rows and the trip rows.
 
+## Business Financials
+
+Admin Business Financials books renter reimbursements as an auto-rolled-up revenue line, "Renter reimbursements
+(tolls / fuel / EV)" (`fleetRenterReimbursementsByMonth` in `business-financials.ts`), inside gross revenue and net
+profit: Turo `trips.reimbursement_cents` of counted Turo trips by the month the trip ends, plus the Wheelbase Manual
+Charge deposits that `paymentInputsForTrips` / `linkReimbursementPayments` flag (the same payments
+`withoutReimbursements` takes out of owner statements) by deposit month (transaction date while pending). The toll
+and fuel outlays are logged as operating expenses (Helm logs tolls), so a reimbursed outlay nets to zero and an
+unrecovered one shows as a cost. This line and "Retained extras (portal trips)" both start on 2026-11-01
+(`BUSINESS_ROLLUP_START`, the owner-statement window): earlier trips and deposits never count, not even in All time.
+Before 0034 the Turo part reads 0.
+
 ## Migration and backfill
 
 1. D1 Time Travel bookmark, then apply `migrations/0034_trip_reimbursements.sql` once with
