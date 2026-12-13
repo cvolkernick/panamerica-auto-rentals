@@ -109,7 +109,7 @@ describe("admin business financials: access", () => {
       const alias = await bearer(env, token, "GET", "/api/portal/team/business-financials");
       if (token === PAYOUT || token === OPS) assert.equal(alias.status, 403, "team alias " + alias.status);
       else assert.equal(alias.status, 200, "team alias " + alias.status);
-      assert.ok(! ("expenses" in (alias.data ?? {})) && !("revenues" in (alias.data ?? {})));
+      assert.ok(!("expenses" in (alias.data ?? {})) && !("revenues" in (alias.data ?? {})));
     }
     const count = await fx.db.prepare("SELECT COUNT(*) AS n FROM business_expenses").bind().first<{ n: number }>();
     assert.equal(Number(count?.n), 0);

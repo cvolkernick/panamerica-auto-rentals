@@ -1,4 +1,4 @@
-/** eslint-disable @typescript-eslint/no-explicit-any -- JSON response bodies in tests */
+/* eslint-disable @typescript-eslint/no-explicit-any -- JSON response bodies in tests */
 // GET /api/portal/team/business-financials (read-only rollups). Synthetic data only: neutral, made-up names.
 import assert from "node:assert/strict";
 import { beforeEach, describe, test } from "node:test";
@@ -121,7 +121,7 @@ describe("GET /api/portal/team/business-financials", () => {
     assert.deepEqual(res.data!.summary, {
       managementFeeCents: 6380,
       manualRevenueCents: 25000,
-      retainedExtrasCents, 3000,
+      retainedExtrasCents: 3000,
       renterReimbursementsCents: 4300,
       grossRevenueCents: 6380 + 3000 + 4300 + 25000,
       managerPayCents: 0,
@@ -242,7 +242,7 @@ describe("GET /api/portal/team/business-financials", () => {
   });
 
   test("whoami lists business_financials:read for the read and full tokens only", async () => {
-    const env = await seeded(();
+    const env = await seeded();
     for (const [token, tokenScope] of [[FULL, "full"], [READ, "read"]] as const) {
       const who = await team(env, token, "GET", "/api/portal/team/whoami");
       assert.equal(who.status, 200);
@@ -260,4 +260,4 @@ describe("GET /api/portal/team/business-financials", () => {
     const env = devEnv(PANAMERICA);
     assert.equal((await team(env, READ, "GET", PATH)).status, 404);
   });
- });
+});

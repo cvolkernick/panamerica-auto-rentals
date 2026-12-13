@@ -568,7 +568,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
         renterReimbursements: all.renterReimbursements,
       });
     } catch (error) {
-      if (isMissingBusinessTable(error)) return json({ error: "conflict", reason: "migration_pending"}, 409);
+      if (isMissingBusinessTable(error)) return json({ error: "conflict", reason: "migration_pending" }, 409);
       throw error;
     }
   }
