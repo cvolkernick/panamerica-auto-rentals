@@ -6,10 +6,11 @@ import { useEffect, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { MaintenancePanel } from "@/components/portal/maintenance/maintenance-panel";
 import { W9Section } from "@/components/portal/w9-section";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
-import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
+import { formatMonthLabel, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
 import { moneyToneClass } from "@/lib/portal/money-tone";
 import { bpsToPercentLabel, type ManagerAccrual, type RateJson } from "@/lib/portal/managers";
 import type { SessionJson } from "@/lib/portal/types";
@@ -185,6 +186,12 @@ function CarStatement({ car }: { car: ManagedCar }) {
   );
 }
 
+/** Maintenance is only on a car this manager currently manages. Past windows stay read-only elsewhere. */
+export function ManagerCarMaintenance({ carId, current, today }: { carId: number; current: boolean; today: string }) {
+  if (!current) return null;
+  return <MaintenancePanel apiBase="/api/portal/manager" carId={carId} actor="manager" today={today} />;
+}
+
 export function ManagerPortal() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -308,6 +315,7 @@ export function ManagerPortal() {
               </p>
               <p className="mt-2 text-sm text-white/60">Your dates: {car.windows.map(windowLabel).join(", ")}</p>
               <CarStatement car={car} />
+              <ManagerCarMaintenance carId={car.id} current={car.current} today={todayEastern()} />
               <p className="mt-4 flex flex-wrap items-center gap-3 text-sm" data-manager-archive-links>
                 <span className="text-white/60">Your records for this car</span>
                 <a href={`/api/portal/manager/cars/${car.id}/archive?format=csv`} download className="text-gold hover:underline">
