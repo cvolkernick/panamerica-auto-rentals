@@ -50,12 +50,14 @@ a flat name value on `managers`, not an account. This section is the prerequisit
 phase 2 sign-in and scoped car access. Spec merged in #34; implemented in the phase 2 build
 PR (issue #33).
 
-Phase 2 is **read-only except auth**. After sign-in, manager APIs and `/manager/` only
+Phase 2 is **read-only except auth**, with one later exception. After sign-in, manager APIs and `/manager/` only
 read assigned-car income, expenses, earnings, statements, and assignment or rate
 history, each limited to that manager's assignment date windows. The only writes in
 phase 2 are auth: login, logout, session, CSRF, and invite password setup. Managers
 do not create or edit trips, expenses, assignments, rates, payouts, or reimbursements
 in this phase. Reimbursement claims are phase 3; approval stays admin-only.
+Maintenance on a car the manager currently manages is the one exception, approved by
+Chris on 2026-12-12. Every other manager route stays read-only.
 
 ### Why a link on `managers`, not a new users table
 
@@ -238,7 +240,8 @@ auth, as stated above.
 - A dual-role account that is not `is_admin` gets 403 on approval and payout
   routes.
 - Phase 2 manager routes reject non-auth writes (trips, expenses, assignments,
-  rates, reimbursements).
+  rates, reimbursements). Maintenance on a currently managed car is the only
+  exception (Chris, 2026-12-12). Every other manager route stays read-only.
 - Session JSON reports the manager role only when `account_id` matches, and can
   report owner and manager together.
 - Linking a manager row does not grant or revoke `is_admin`.
@@ -294,7 +297,7 @@ row has `account_id` = this account. `owner` is true when the account owns at le
 an admin granted the owner role (`owners.owner_role = 1`, migration 0010), or it is not a manager (an owner account with no cars yet keeps today's owner view). `admin` is
 the existing effective admin flag.
 
-### Manager API (signed-in manager; GET only; anything else is 405)
+### Manager API (signed-in manager; GET only, except maintenance; anything else is 405)
 | Path | Returns |
 | --- | --- |
 | `/api/portal/manager` | own name, share, rate history, assignments, accrued share |
@@ -307,6 +310,22 @@ the existing effective admin flag.
 year, make, model, color, plate, VIN, and `ownerId` only (no owner join). Trip rows carry no
 external trip id.
 
+### Maintenance (the one write exception)
+
+Approved by Chris on 2026-12-12. A manager may create, edit, assign, and add notes on
+maintenance items only for cars they currently manage: an open assignment on an active
+car (`writableWindow`). A car whose window has ended, another manager's car, and an
+unassigned car are 404, never 403, on read and on write. Managers cannot reopen a
+completed or canceled item. Every other manager route stays read-only: a non-GET still
+returns 405 `manager_view_read_only`. Maintenance JSON never includes an owner name or email.
+
+| Method | Path |
+| --- | --- |
+| GET | `/api/portal/manager/maintenance` (`assignedToMe=1` optional) |
+| GET, POST | `/api/portal/manager/cars/:id/maintenance` |
+| GET, PATCH | `/api/portal/manager/maintenance/:itemId` (`expectedVersion` on PATCH) |
+| POST | `/api/portal/manager/maintenance/:itemId/notes` |
+
 Pages: `/manager/` (sign-in shell, noindex, not in nav, footer, or sitemap) and
 `/manager/invite/` (same `InvitePortal` as `/owner/invite/`). `_routes.json`, `_headers`,
 `robots.ts`, and the apex redirect include `/manager`.
@@ -317,7 +336,8 @@ Pages: `/manager/` (sign-in shell, noindex, not in nav, footer, or sitemap) and
   income, expenses, and earnings for the date ranges they were the active
   manager, under the authz contract in this document. Owner and manager views
   stay separate when one account has both roles. Phase 2 is read-only except
-  auth.
+  auth and the maintenance carve-out approved by Chris on 2026-12-12. Every other
+  manager route stays read-only.
 - Phase 3: reimbursement claims (manager-submitted, admin approve or reject, never auto-posted to
   the owner statement; an admin may create a separate linked owner expense), and recorded
   payouts to managers (share payouts and reimbursements) with payout history and a

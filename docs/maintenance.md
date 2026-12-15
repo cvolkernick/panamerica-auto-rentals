@@ -8,7 +8,7 @@ Production is Cloudflare Pages plus D1. Do not apply 0036 from a deploy, from CI
 
 ## Taxonomy
 
-Helm's S0 confirmation was not in the issue when this was written. These are the spec defaults. Priority, impact, and status enums are fixed in SQL. Categories are validated in code so the list can change without a migration.
+Helm's S0 note (issue 1462, 2026-12-14) keeps these 13 categories and replaces the priority sentences and the suggested due dates. Priority, impact, and status enums are fixed in SQL. Categories are validated in code so the list can change without a migration. Optional extra categories from that note (`suspension_steering`, `insurance_docs`, `telematics_keys`) are not added: the seed list uses the 13, and S2 does not insert seed rows.
 
 ### Categories
 
@@ -18,16 +18,16 @@ Helm's S0 confirmation was not in the issue when this was written. These are the
 
 | Value | Meaning | Suggested due date |
 | --- | --- | --- |
-| `p0` | Safety-critical. The car does not go out. Target same day. | today |
-| `p1` | High. Within 7 days. May rent with caution. | today + 7 days |
-| `p2` | Normal. Within 30 days. | today + 30 days |
-| `p3` | Low or cosmetic. | none |
+| `p0` | Safety problem, or the car can't be rented. Pull it now; rental impact is do_not_rent. | today |
+| `p1` | Fix before the next trip or within 72 hours. May rent only with caution. | today + 3 days |
+| `p2` | Schedule within about 2 weeks. | today + 14 days |
+| `p3` | Nice to have, cosmetic, or just watching. | none |
 
 The suggestion is a form default only. `p0` requires rental impact `do_not_rent`.
 
 ### Rental impact
 
-`none`, `rent_with_caution`, `do_not_rent`.
+`none` (no effect on renting), `rent_with_caution` (ok with a note to the guest or a quick check), `do_not_rent` (the car can't go out).
 
 The do-not-rent list counts **open** items only. Impact is a label. It does not block a calendar (#91 stays parked).
 
@@ -155,7 +155,9 @@ Maintenance code never writes `expenses`, `expense_requests`, `expense_request_e
 
 ## API contract
 
-CSRF on every non-GET, same as the rest of the portal. Missing 0036: `409` `{"error":"conflict","reason":"migration_pending"}`. Validation: `400` `validation` with `fields`. These routes are the contract for the later slices. S1 does not register them.
+CSRF on every non-GET, same as the rest of the portal. Missing 0036: `409` `{"error":"conflict","reason":"migration_pending"}`. Validation: `400` `validation` with `fields`. A stale `expectedVersion` is `409` `{"error":"conflict","reason":"stale","item":...}`. An illegal status pair is `409` `bad_transition`.
+
+Item routes (list, create, patch, get, notes, reopen) are registered for admin and for a manager with an open assignment. Link and unlink routes, and the live link read model, are the next slice: item GET returns `links: []` and `linkedTotalCents: 0` until then. `needsRecord` already counts active rows in `maintenance_links`. Connector routes are not registered.
 
 Admin (admin session; otherwise `403` `not_admin`, signed out `401`):
 

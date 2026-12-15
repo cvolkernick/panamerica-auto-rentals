@@ -1,7 +1,6 @@
 /**
- * Manager view, phase 2 (docs/manager-role.md). Read-only: every route here is GET.
- * The only phase 2 writes are auth (login, logout, session, CSRF, invite password), which
- * live in login.ts and invite.ts.
+ * Manager view, phase 2 (docs/manager-role.md). Read-only except maintenance on a car this
+ * manager currently manages (Chris, 2026-12-12). Auth writes live in login.ts and invite.ts.
  *
  * The caller has authenticated the session. The manager role is the managers row whose
  * account_id is this account. Every car read is limited to this manager's own
@@ -32,6 +31,7 @@ import {
   type ManagerRow,
   type RateRow,
 } from "./managers";
+import { isManagerMaintenancePath, routeManagerMaintenance } from "./maintenance-routes";
 import { managerCarWindows } from "./party-windows";
 import { feeForTrip, nextMonth, tripStatementMonth, type StatementTripInput } from "./statement";
 import { expandPaymentTrips } from "./payout-statements";
@@ -373,6 +373,13 @@ export async function routeManager(
 ): Promise<Response> {
   const manager = await findManagerRole(db, accountId);
   if (!manager) return forbidden("not_manager");
+  // Chris, 2026-12-12: maintenance on a car this manager currently manages is the only write.
+  if (isManagerMaintenancePath(path)) {
+    return routeManagerMaintenance(request, db, path, method, {
+      accountId,
+      managerId: Number(manager.id),
+    });
+  }
   if (method !== "GET" && method !== "HEAD") return readOnly();
   const managerId = Number(manager.id);
 
