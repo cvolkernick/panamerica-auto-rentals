@@ -1,12 +1,16 @@
 /**
- * Maintenance item routes (slice S2a). Admin and the manager carve-out approved by Chris on
- * 2026-12-12. Every write calls buildMaintenanceEvent and commits that event in the same D1 batch.
- * Link and unlink routes are the next slice. This module never writes a money table.
+ * Maintenance routes. Admin, the manager carve-out approved by Chris on 2026-12-12, and the
+ * team connector (slice S5). Every audit write calls buildMaintenanceEvent and commits that
+ * event in the same D1 batch. Link and unlink do not change a money row. The admin
+ * record-expense route is the one write that inserts an expense: the expense, its idempotency
+ * key, and the link commit together, and a repeated key returns the first expense.
  */
 import type { D1Prepared, PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { todayEastern } from "./ledger";
+import { ledgerStartGuard } from "./ledger-start";
 import {
+  MAINTENANCE_DOCUMENT_KINDS,
   MAINTENANCE_IMPACTS,
   MAINTENANCE_PRIORITIES,
   applyMaintenancePatch,
@@ -18,6 +22,7 @@ import {
   isMaintenanceStatus,
   isMissingMaintenanceSchema,
   isOpenStatus,
+  linkedTotalCents,
   maintenanceActorLabel,
   maintenanceCarLabel,
   maintenanceConflictCode,
@@ -30,26 +35,34 @@ import {
   parseMaintenancePatch,
   triageSort,
   validateMaintenanceItem,
+  validateMaintenanceLink,
   type BuiltMaintenanceEvent,
+  type LinkActor,
   type MaintenanceActor,
   type MaintenanceActorType,
+  type MaintenanceDocumentKind,
   type MaintenanceDraft,
   type MaintenanceImpact,
+  type MaintenanceLinkType,
   type MaintenancePriority,
   type MaintenanceStatus,
   type SummaryItem,
 } from "./maintenance";
 import { managerCarWindows, writableWindow, type PartyCarWindow } from "./party-windows";
+import { teamActorId } from "./team-store";
+import { canOpenReceipt } from "./receipts";
 import type {
   MaintenanceDetailJson,
   MaintenanceEventJson,
   MaintenanceItemJson,
+  MaintenanceLinkJson,
   MaintenanceListJson,
 } from "./types";
-import type { FieldErrors } from "./validate";
+import { parseExpenseCreate, type FieldErrors } from "./validate";
 
 const ADMIN = "/api/portal/admin";
 const MANAGER = "/api/portal/manager";
+const TEAM = "/api/portal/team";
 
 const DIFF_KEYS = [
   "title",
@@ -152,10 +165,21 @@ const ITEM_COLUMNS = `i.id, i.car_id, i.title, i.description, i.category, i.prio
   (SELECT COUNT(*) FROM maintenance_links l WHERE l.item_id = i.id AND l.unlinked_at IS NULL) AS active_links`;
 
 export function isManagerMaintenancePath(path: string): boolean {
+  return isMaintenancePath(MANAGER, path);
+}
+
+/** Team connector maintenance paths, including link and unlink. Not record-expense. */
+export function isTeamMaintenancePath(path: string): boolean {
+  return isMaintenancePath(TEAM, path);
+}
+
+function isMaintenancePath(prefix: string, path: string): boolean {
   return (
-    path === `${MANAGER}/maintenance` ||
-    /^\/api\/portal\/manager\/maintenance\/[1-9]\d*(?:\/(?:notes|reopen))?$/.test(path) ||
-    /^\/api\/portal\/manager\/cars\/[1-9]\d*\/maintenance$/.test(path)
+    path === `${prefix}/maintenance` ||
+    new RegExp(
+      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|links(?:/[1-9]\\d*)?|record-expense))?$`
+    ).test(path) ||
+    new RegExp(`^${prefix}/cars/[1-9]\\d*/maintenance$`).test(path)
   );
 }
 
@@ -210,12 +234,37 @@ export async function routeManagerMaintenance(
   );
 }
 
+export async function routeTeamMaintenance(
+  request: Request,
+  db: PortalD1,
+  path: string,
+  method: string,
+  agentName: string
+): Promise<Response | null> {
+  const match = matchMaintenancePath(TEAM, path);
+  if (!match) return null;
+  const actorId = await teamActorId(db);
+  if ((method === "POST" || method === "PATCH" || method === "DELETE") && actorId === null) {
+    return json({ error: "server_error", reason: "no_admin_owner" }, 500);
+  }
+  const actor: MaintenanceActor = {
+    type: "connector",
+    userId: actorId ?? 1,
+    agentName,
+    tokenScope: "full",
+  };
+  return guard(db, () => dispatch(request, db, method, match, actor, null));
+}
+
 type PathMatch =
   | { kind: "list" }
   | { kind: "car"; carId: number }
   | { kind: "item"; itemId: number }
   | { kind: "notes"; itemId: number }
-  | { kind: "reopen"; itemId: number };
+  | { kind: "reopen"; itemId: number }
+  | { kind: "links"; itemId: number }
+  | { kind: "unlink"; itemId: number; linkId: number }
+  | { kind: "record-expense"; itemId: number };
 
 function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (path === `${prefix}/maintenance`) return { kind: "list" };
@@ -223,6 +272,12 @@ function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (notes) return { kind: "notes", itemId: Number(notes[1]) };
   const reopen = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/reopen$`).exec(path);
   if (reopen) return { kind: "reopen", itemId: Number(reopen[1]) };
+  const unlink = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/links/([1-9]\\d*)$`).exec(path);
+  if (unlink) return { kind: "unlink", itemId: Number(unlink[1]), linkId: Number(unlink[2]) };
+  const links = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/links$`).exec(path);
+  if (links) return { kind: "links", itemId: Number(links[1]) };
+  const recorded = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/record-expense$`).exec(path);
+  if (recorded) return { kind: "record-expense", itemId: Number(recorded[1]) };
   const item = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)$`).exec(path);
   if (item) return { kind: "item", itemId: Number(item[1]) };
   const car = new RegExp(`^${prefix}/cars/([1-9]\\d*)/maintenance$`).exec(path);
@@ -254,6 +309,19 @@ async function dispatch(
   if (match.kind === "reopen") {
     if (method !== "POST") return methodNotAllowed("POST");
     return reopenItem(db, match.itemId, actor, managerCars);
+  }
+  if (match.kind === "links") {
+    if (method !== "POST") return methodNotAllowed("POST");
+    return linkItem(request, db, match.itemId, actor, managerCars);
+  }
+  if (match.kind === "unlink") {
+    if (method !== "DELETE") return methodNotAllowed("DELETE");
+    return unlinkItem(db, match.itemId, match.linkId, actor, managerCars);
+  }
+  if (match.kind === "record-expense") {
+    if (actor.type !== "admin") return json({ error: "not_found" }, 404);
+    if (method !== "POST") return methodNotAllowed("POST");
+    return recordExpense(request, db, match.itemId, actor);
   }
   if (method === "GET" || method === "HEAD") return getItem(db, match.itemId, actor, managerCars);
   if (method === "PATCH") return patchItem(request, db, match.itemId, actor, managerCars);
@@ -306,11 +374,12 @@ async function getItem(
   if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
   const today = todayEastern();
   const events = await loadEvents(db, itemId);
+  const links = await loadLinks(db, itemId, actor);
   const body: MaintenanceDetailJson = {
     item: itemJson(row, today),
     events,
-    links: [],
-    linkedTotalCents: 0,
+    links,
+    linkedTotalCents: linkedTotalCents(links.map(linkAmount)),
   };
   return json(body);
 }
@@ -330,8 +399,8 @@ async function createItem(
   const body = await readJson(request);
   if (!body.ok) return body.response;
   const today = todayEastern();
-  const source = actor.type === "manager" ? "manager" : "admin";
-  const parsed = parseMaintenanceCreate(body.value, source, today);
+  const source = actor.type;
+  const parsed = parseMaintenanceCreate(body.value, source, today, actor.type === "connector" ? actor.agentName : null);
   if (!parsed.ok) return validationError(parsed.fields);
   if (parsed.value.assignedManagerId !== null) {
     const manages = await assigneeManagesCar(db, parsed.value.assignedManagerId, carId);
@@ -758,6 +827,591 @@ function parseChanges(raw: string | null): Record<string, [unknown, unknown]> | 
 
 function numOrNull(value: number | null): number | null {
   return value === null || value === undefined ? null : Number(value);
+}
+
+function linkActor(actor: MaintenanceActor): LinkActor {
+  if (actor.type === "manager") return { kind: "manager", managerId: actor.managerId, accountId: actor.userId };
+  if (actor.type === "connector") return { kind: "connector" };
+  return { kind: "admin" };
+}
+
+async function linkItem(
+  request: Request,
+  db: PortalD1,
+  itemId: number,
+  actor: MaintenanceActor,
+  managerCars: Set<number> | null
+): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
+  const body = await readJson(request);
+  if (!body.ok) return body.response;
+  const checked = await validateMaintenanceLink(db, {
+    itemId,
+    carId: Number(row.car_id),
+    actor: linkActor(actor),
+    request: isRecord(body.value) ? body.value : {},
+  });
+  if (!checked.ok) return linkFailure(checked);
+  const built = buildMaintenanceEvent({
+    itemId,
+    carId: Number(row.car_id),
+    action: "link",
+    actor,
+    currentVersion: Number(row.version),
+    linkId: 1,
+    now: new Date(),
+  });
+  if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
+  const link = checked.link;
+  const nextVersion = built.event.stamp.version;
+  const results = await runBatch(db, [
+    touchStatement(db, itemId, built.event, Number(row.version)),
+    insertLinkStatement(db, link, actor.userId, nextVersion),
+    insertLinkEventStatement(db, built.event, nextVersion, "link"),
+  ]);
+  if (Number((results[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0) !== 1) {
+    const again = await loadItem(db, itemId);
+    return again ? stale(again) : json({ error: "not_found" }, 404);
+  }
+  const saved = await findActiveLink(db, itemId, link.linkType, link.targetId, actor);
+  if (!saved) return json({ error: "server_error" }, 500);
+  return json({ link: saved }, 201);
+}
+
+async function unlinkItem(
+  db: PortalD1,
+  itemId: number,
+  linkId: number,
+  actor: MaintenanceActor,
+  managerCars: Set<number> | null
+): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
+  const link = await db
+    .prepare(
+      `SELECT id, created_by FROM maintenance_links
+       WHERE id = ? AND item_id = ? AND unlinked_at IS NULL`
+    )
+    .bind(linkId, itemId)
+    .first<{ id: number; created_by: number }>();
+  if (!link) return json({ error: "not_found" }, 404);
+  if (actor.type === "manager" && Number(link.created_by) !== actor.userId) {
+    return json({ error: "conflict", reason: "not_own" }, 409);
+  }
+  const built = buildMaintenanceEvent({
+    itemId,
+    carId: Number(row.car_id),
+    action: "unlink",
+    actor,
+    currentVersion: Number(row.version),
+    linkId,
+    now: new Date(),
+  });
+  if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
+  const results = await runBatch(db, [
+    touchStatement(db, itemId, built.event, Number(row.version)),
+    db
+      .prepare(
+        `UPDATE maintenance_links SET unlinked_at = ?, unlinked_by = ?
+         WHERE id = ? AND item_id = ? AND unlinked_at IS NULL`
+      )
+      .bind(built.event.stamp.at, actor.userId, linkId, itemId),
+    insertUnlinkEventStatement(db, built.event, linkId, built.event.stamp.version),
+  ]);
+  if (Number((results[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0) !== 1) {
+    const again = await loadItem(db, itemId);
+    return again ? stale(again) : json({ error: "not_found" }, 404);
+  }
+  const saved = (await loadLinks(db, itemId, actor)).find((entry) => entry.id === linkId);
+  if (!saved) return json({ error: "server_error" }, 500);
+  return json({ link: saved });
+}
+
+/**
+ * Creates one maintenance expense and links it in a single batch. A second call with the
+ * same idempotency key returns that expense and does not insert another.
+ */
+async function recordExpense(request: Request, db: PortalD1, itemId: number, actor: MaintenanceActor): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row) return json({ error: "not_found" }, 404);
+  const body = await readJson(request);
+  if (!body.ok) return body.response;
+  const record = isRecord(body.value) ? body.value : {};
+  const fields: FieldErrors = {};
+  const idempotencyKey = parseIdempotencyKey(record.idempotencyKey, fields);
+  const documentKind = parseDocumentKind(record.documentKind, fields);
+  const parsed = parseExpenseCreate({
+    entryDate: record.entryDate,
+    category: "maintenance",
+    amountCents: record.amountCents,
+    note: "note" in record ? record.note : null,
+  });
+  if (!parsed.ok) Object.assign(fields, parsed.fields);
+  if (Object.keys(fields).length > 0 || !idempotencyKey || !documentKind || !parsed.ok) {
+    return validationError(fields);
+  }
+  const existing = await recordedExpense(db, idempotencyKey);
+  if (existing) return reuseRecordedExpense(db, row, actor, existing, documentKind);
+  const tooEarly = await ledgerStartGuard(db, Number(row.car_id), { entryDate: parsed.value.entryDate });
+  if (tooEarly) return validationError(tooEarly);
+  const built = buildMaintenanceEvent({
+    itemId,
+    carId: Number(row.car_id),
+    action: "link",
+    actor,
+    currentVersion: Number(row.version),
+    linkId: 1,
+    now: new Date(),
+  });
+  if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
+  const nextVersion = built.event.stamp.version;
+  try {
+    const results = await runBatch(db, [
+      touchStatement(db, itemId, built.event, Number(row.version)),
+      insertRecordedExpense(db, itemId, Number(row.car_id), parsed.value, actor.userId, nextVersion),
+      insertIdempotency(db, idempotencyKey, Number(row.car_id), itemId, nextVersion),
+      insertRecordedLink(db, itemId, Number(row.car_id), idempotencyKey, documentKind, actor.userId, nextVersion),
+      insertRecordedLinkEvent(db, built.event, itemId, idempotencyKey, nextVersion),
+    ]);
+    if (Number((results[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0) !== 1) {
+      const again = await loadItem(db, itemId);
+      const raced = await recordedExpense(db, idempotencyKey);
+      if (raced) return reuseRecordedExpense(db, again ?? row, actor, raced, documentKind);
+      return again ? stale(again) : json({ error: "not_found" }, 404);
+    }
+  } catch (error) {
+    if (isMissingIdempotency(error)) return maintenanceMigrationPending();
+    if (isIdempotencyConflict(error)) {
+      const raced = await recordedExpense(db, idempotencyKey);
+      if (raced) return reuseRecordedExpense(db, row, actor, raced, documentKind);
+    }
+    throw error;
+  }
+  const saved = await recordedExpense(db, idempotencyKey);
+  if (!saved) return json({ error: "server_error" }, 500);
+  const link = await findActiveLink(db, itemId, "expense", saved.expenseId, actor);
+  if (!link) return json({ error: "server_error" }, 500);
+  return json({ expense: { id: saved.expenseId }, link, reused: false }, 201);
+}
+
+async function reuseRecordedExpense(
+  db: PortalD1,
+  row: ItemRow,
+  actor: MaintenanceActor,
+  existing: { expenseId: number; carId: number },
+  documentKind: MaintenanceDocumentKind
+): Promise<Response> {
+  if (existing.carId !== Number(row.car_id)) return json({ error: "conflict", reason: "wrong_car" }, 409);
+  const already = await findActiveLink(db, Number(row.id), "expense", existing.expenseId, actor);
+  if (already) return json({ expense: { id: existing.expenseId }, link: already, reused: true });
+  const checked = await validateMaintenanceLink(db, {
+    itemId: Number(row.id),
+    carId: Number(row.car_id),
+    actor: linkActor(actor),
+    request: { linkType: "expense", targetId: existing.expenseId, documentKind },
+  });
+  if (!checked.ok) {
+    if (checked.error === "conflict" && checked.reason === "duplicate") {
+      const link = await findActiveLink(db, Number(row.id), "expense", existing.expenseId, actor);
+      if (link) return json({ expense: { id: existing.expenseId }, link, reused: true });
+    }
+    return linkFailure(checked);
+  }
+  const fresh = await loadItem(db, Number(row.id));
+  if (!fresh) return json({ error: "not_found" }, 404);
+  const built = buildMaintenanceEvent({
+    itemId: Number(fresh.id),
+    carId: Number(fresh.car_id),
+    action: "link",
+    actor,
+    currentVersion: Number(fresh.version),
+    linkId: 1,
+    now: new Date(),
+  });
+  if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
+  const nextVersion = built.event.stamp.version;
+  const results = await runBatch(db, [
+    touchStatement(db, Number(fresh.id), built.event, Number(fresh.version)),
+    insertLinkStatement(db, checked.link, actor.userId, nextVersion),
+    insertLinkEventStatement(db, built.event, nextVersion, "link"),
+  ]);
+  if (Number((results[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0) !== 1) {
+    const link = await findActiveLink(db, Number(fresh.id), "expense", existing.expenseId, actor);
+    if (link) return json({ expense: { id: existing.expenseId }, link, reused: true });
+    return stale(fresh);
+  }
+  const link = await findActiveLink(db, Number(fresh.id), "expense", existing.expenseId, actor);
+  if (!link) return json({ error: "server_error" }, 500);
+  return json({ expense: { id: existing.expenseId }, link, reused: true });
+}
+
+function linkFailure(checked: { error: "validation"; fields: FieldErrors } | { error: "conflict"; reason: string }): Response {
+  if (checked.error === "validation") return validationError(checked.fields);
+  if (checked.reason === "not_found") return json({ error: "not_found" }, 404);
+  return json({ error: "conflict", reason: checked.reason }, 409);
+}
+
+function parseIdempotencyKey(value: unknown, fields: FieldErrors): string | undefined {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{16,80}$/.test(value)) {
+    fields.idempotencyKey = "Send an idempotency key of 16 to 80 letters, digits, _ or -.";
+    return;
+  }
+  return value;
+}
+
+function parseDocumentKind(value: unknown, fields: FieldErrors): MaintenanceDocumentKind | undefined {
+  if (value === undefined || value === null || value === "") return "receipt";
+  if (typeof value !== "string" || !(MAINTENANCE_DOCUMENT_KINDS as readonly string[]).includes(value)) {
+    fields.documentKind = "Choose a document kind.";
+    return;
+  }
+  return value as MaintenanceDocumentKind;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function recordedExpense(
+  db: PortalD1,
+  key: string
+): Promise<{ expenseId: number; carId: number } | null> {
+  try {
+    const row = await db
+      .prepare(`SELECT expense_id, car_id FROM expense_idempotency WHERE idempotency_key = ?`)
+      .bind(key)
+      .first<{ expense_id: number; car_id: number }>();
+    return row ? { expenseId: Number(row.expense_id), carId: Number(row.car_id) } : null;
+  } catch (error) {
+    if (isMissingIdempotency(error)) return null;
+    throw error;
+  }
+}
+
+function isMissingIdempotency(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such table:?\s*(main\.)?expense_idempotency\b/i.test(message);
+}
+
+function isIdempotencyConflict(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /UNIQUE constraint failed: expense_idempotency/i.test(message);
+}
+
+function insertLinkStatement(
+  db: PortalD1,
+  link: { itemId: number; carId: number; linkType: MaintenanceLinkType; targetId: number; documentKind: MaintenanceDocumentKind; snapshotCents: number; snapshotDate: string },
+  actorId: number,
+  nextVersion: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO maintenance_links (
+         item_id, car_id, link_type, target_id, document_kind, snapshot_cents, snapshot_date, created_by
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(
+      link.itemId,
+      link.carId,
+      link.linkType,
+      link.targetId,
+      link.documentKind,
+      link.snapshotCents,
+      link.snapshotDate,
+      actorId,
+      link.itemId,
+      nextVersion
+    );
+}
+
+function insertLinkEventStatement(
+  db: PortalD1,
+  event: BuiltMaintenanceEvent,
+  nextVersion: number,
+  action: "link" | "unlink"
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO maintenance_item_events (
+         item_id, car_id, at, actor_type, actor_user_id, actor_manager_id, agent_name, token_scope,
+         action, from_status, to_status, changes, note_text, link_id
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, last_insert_rowid()
+       WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(
+      event.itemId,
+      event.carId,
+      event.at,
+      event.actorType,
+      event.actorUserId,
+      event.actorManagerId,
+      event.agentName,
+      event.tokenScope,
+      action,
+      event.itemId,
+      nextVersion
+    );
+}
+
+function insertRecordedExpense(
+  db: PortalD1,
+  itemId: number,
+  carId: number,
+  expense: { entryDate: string; category: string; amountCents: number; note: string | null },
+  actorId: number,
+  nextVersion: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by)
+       SELECT ?, ?, ?, ?, ?, ?
+       WHERE EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(carId, expense.entryDate, expense.category, expense.amountCents, expense.note, actorId, itemId, nextVersion);
+}
+
+function insertUnlinkEventStatement(
+  db: PortalD1,
+  event: BuiltMaintenanceEvent,
+  linkId: number,
+  nextVersion: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO maintenance_item_events (
+         item_id, car_id, at, actor_type, actor_user_id, actor_manager_id, agent_name, token_scope,
+         action, from_status, to_status, changes, note_text, link_id
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'unlink', NULL, NULL, NULL, NULL, ?
+       WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(
+      event.itemId,
+      event.carId,
+      event.at,
+      event.actorType,
+      event.actorUserId,
+      event.actorManagerId,
+      event.agentName,
+      event.tokenScope,
+      linkId,
+      event.itemId,
+      nextVersion
+    );
+}
+
+function insertIdempotency(
+  db: PortalD1,
+  key: string,
+  carId: number,
+  itemId: number,
+  nextVersion: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO expense_idempotency (idempotency_key, expense_id, car_id)
+       SELECT ?, last_insert_rowid(), ?
+       WHERE changes() = 1
+         AND EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(key, carId, itemId, nextVersion);
+}
+
+function insertRecordedLink(
+  db: PortalD1,
+  itemId: number,
+  carId: number,
+  key: string,
+  documentKind: MaintenanceDocumentKind,
+  actorId: number,
+  nextVersion: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO maintenance_links (
+         item_id, car_id, link_type, target_id, document_kind, snapshot_cents, snapshot_date, created_by
+       )
+       SELECT ?, ?, 'expense', k.expense_id, ?, e.amount_cents, e.entry_date, ?
+       FROM expense_idempotency k
+       JOIN expenses e ON e.id = k.expense_id
+       WHERE k.idempotency_key = ?
+         AND changes() = 1
+         AND EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(itemId, carId, documentKind, actorId, key, itemId, nextVersion);
+}
+
+function insertRecordedLinkEvent(
+  db: PortalD1,
+  event: BuiltMaintenanceEvent,
+  itemId: number,
+  key: string,
+  nextVersion: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO maintenance_item_events (
+         item_id, car_id, at, actor_type, actor_user_id, actor_manager_id, agent_name, token_scope,
+         action, from_status, to_status, changes, note_text, link_id
+       )
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'link', NULL, NULL, NULL, NULL, l.id
+       FROM maintenance_links l
+       JOIN expense_idempotency k ON k.expense_id = l.target_id
+       WHERE l.item_id = ? AND l.link_type = 'expense' AND l.unlinked_at IS NULL
+         AND k.idempotency_key = ?
+         AND changes() = 1
+         AND EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
+    )
+    .bind(
+      event.itemId,
+      event.carId,
+      event.at,
+      event.actorType,
+      event.actorUserId,
+      event.actorManagerId,
+      event.agentName,
+      event.tokenScope,
+      itemId,
+      key,
+      itemId,
+      nextVersion
+    );
+}
+
+type LinkRow = {
+  id: number;
+  item_id: number;
+  link_type: MaintenanceLinkType;
+  target_id: number;
+  document_kind: MaintenanceDocumentKind;
+  snapshot_cents: number;
+  snapshot_date: string;
+  created_at: string;
+  created_by: number;
+  unlinked_at: string | null;
+  unlinked_by: number | null;
+  expense_cents: number | null;
+  expense_date: string | null;
+  expense_file: number | null;
+  entry_cents: number | null;
+  entry_date: string | null;
+  entry_decision: string | null;
+  entry_file: number | null;
+  request_status: string | null;
+  reimburse_cents: number | null;
+  reimburse_date: string | null;
+  reimburse_status: string | null;
+};
+
+async function loadLinks(db: PortalD1, itemId: number, actor: MaintenanceActor): Promise<MaintenanceLinkJson[]> {
+  const result = await db
+    .prepare(
+      `SELECT l.id, l.item_id, l.link_type, l.target_id, l.document_kind, l.snapshot_cents, l.snapshot_date,
+              l.created_at, l.created_by, l.unlinked_at, l.unlinked_by,
+              e.amount_cents AS expense_cents, e.entry_date AS expense_date, e.file_id AS expense_file,
+              n.amount_cents AS entry_cents, n.entry_date AS entry_date, n.decision AS entry_decision,
+              n.file_id AS entry_file, r.status AS request_status,
+              mb.amount_cents AS reimburse_cents, mb.date AS reimburse_date, mb.status AS reimburse_status
+       FROM maintenance_links l
+       LEFT JOIN expenses e ON l.link_type = 'expense' AND e.id = l.target_id AND e.car_id = l.car_id
+       LEFT JOIN expense_request_entries n
+         ON l.link_type = 'expense_request_entry' AND n.id = l.target_id AND n.car_id = l.car_id
+       LEFT JOIN expense_requests r ON r.id = n.request_id
+       LEFT JOIN manager_reimbursements mb ON l.link_type = 'manager_reimbursement' AND mb.id = l.target_id
+       WHERE l.item_id = ?
+       ORDER BY l.id`
+    )
+    .bind(itemId)
+    .all<LinkRow>();
+  const links: MaintenanceLinkJson[] = [];
+  for (const row of result.results) links.push(await linkJson(db, row, actor));
+  return links;
+}
+
+async function findActiveLink(
+  db: PortalD1,
+  itemId: number,
+  linkType: MaintenanceLinkType,
+  targetId: number,
+  actor: MaintenanceActor
+): Promise<MaintenanceLinkJson | null> {
+  const links = await loadLinks(db, itemId, actor);
+  return links.find((link) => link.linkType === linkType && link.targetId === targetId && link.unlinkedAt === null) ?? null;
+}
+
+function linkAmount(link: MaintenanceLinkJson) {
+  return {
+    linkType: link.linkType,
+    active: link.unlinkedAt === null,
+    missing: link.missing,
+    amountCents: link.amountCents,
+    decision: link.decision,
+  };
+}
+
+async function linkJson(db: PortalD1, row: LinkRow, actor: MaintenanceActor): Promise<MaintenanceLinkJson> {
+  const live = liveLink(row);
+  const fileId = live.fileId;
+  let fileUrl: string | null = null;
+  if (fileId !== null && actor.type !== "connector") {
+    const open = await canOpenReceipt(db, fileId, actor.userId, actor.type === "admin");
+    if (open) fileUrl = `/api/portal/files/${fileId}`;
+  }
+  return {
+    id: Number(row.id),
+    itemId: Number(row.item_id),
+    linkType: row.link_type,
+    targetId: Number(row.target_id),
+    documentKind: row.document_kind,
+    snapshotCents: Number(row.snapshot_cents),
+    snapshotDate: row.snapshot_date,
+    amountCents: live.amountCents,
+    date: live.date,
+    status: row.link_type === "manager_reimbursement" ? row.reimburse_status : null,
+    requestStatus: row.link_type === "expense_request_entry" ? row.request_status : null,
+    decision: row.link_type === "expense_request_entry" ? row.entry_decision : null,
+    hasFile: fileId !== null,
+    fileUrl,
+    missing: live.missing,
+    createdAt: row.created_at,
+    createdByUserId: Number(row.created_by),
+    unlinkedAt: row.unlinked_at,
+    unlinkedByUserId: row.unlinked_by === null ? null : Number(row.unlinked_by),
+  };
+}
+
+function liveLink(row: LinkRow): { amountCents: number | null; date: string | null; fileId: number | null; missing: boolean } {
+  if (row.link_type === "expense") {
+    const missing = row.expense_cents === null || row.expense_cents === undefined;
+    return {
+      missing,
+      amountCents: missing ? null : Number(row.expense_cents),
+      date: row.expense_date,
+      fileId: row.expense_file === null || row.expense_file === undefined ? null : Number(row.expense_file),
+    };
+  }
+  if (row.link_type === "expense_request_entry") {
+    const missing = row.entry_cents === null || row.entry_cents === undefined;
+    return {
+      missing,
+      amountCents: missing ? null : Number(row.entry_cents),
+      date: row.entry_date,
+      fileId: row.entry_file === null || row.entry_file === undefined ? null : Number(row.entry_file),
+    };
+  }
+  const missing = row.reimburse_cents === null || row.reimburse_cents === undefined;
+  return {
+    missing,
+    amountCents: missing ? null : Number(row.reimburse_cents),
+    date: row.reimburse_date,
+    fileId: null,
+  };
 }
 
 function stale(row: ItemRow): Response {

@@ -43,6 +43,17 @@ EXPENSE_CATEGORIES = (
     "registration", "parking", "supplies", "other",
 )
 MAX_ENTRY_CENTS = 5_000_000  # keep equal to lib/portal/team-store.ts and connector-capabilities.ts
+MAINTENANCE_CATEGORIES = (
+    "tires", "brakes", "battery", "oil_fluids", "ac_climate", "engine_drivetrain", "ev_hv",
+    "electrical", "body_glass", "safety_recall", "inspection_registration", "cleaning_detail", "other",
+)
+MAINTENANCE_PRIORITIES = ("p0", "p1", "p2", "p3")
+MAINTENANCE_IMPACTS = ("none", "rent_with_caution", "do_not_rent")
+MAINTENANCE_STATUSES = (
+    "reported", "assigned", "quoted", "in_progress", "completed", "blocked", "canceled",
+)
+MAINTENANCE_LINK_TYPES = ("expense", "expense_request_entry")
+MAINTENANCE_DOCUMENT_KINDS = ("quote", "invoice", "receipt", "other")
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -170,6 +181,11 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         ) from None
     if resp.status_code == 401:
         raise CarConnectorError("Portal returned 401 Unauthorized: team token missing, wrong or rotated")
+    if resp.status_code == 403 and _error_reason(resp) == "maintenance_token_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: maintenance needs the full team token, or the read token for GET. "
+            "Nothing was read or saved."
+        )
     if resp.status_code == 403 and _error_code(resp) == "read_only_token":
         raise CarConnectorError(
             f"Portal refused {method} {path}: this team token is read-only, so writes are not allowed. "
@@ -325,6 +341,122 @@ def update_expense(car_id: int, expense_id: int, entry_date=None, category=None,
 def delete_expense(car_id: int, expense_id: int, transport=None):
     return request("DELETE", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}",
                    transport=transport)
+
+
+def list_maintenance(status: str | None = None, priority: str | None = None, car_id: int | None = None,
+                     manager_id: int | None = None, assigned_manager_id: int | None = None,
+                     rental_impact: str | None = None, overdue: bool = False, needs_record: bool = False,
+                     transport=None):
+    """Fleet maintenance list. status is open, all, or one status."""
+    params: dict[str, str] = {}
+    if status not in (None, ""):
+        if status not in ("open", "all") and status not in MAINTENANCE_STATUSES:
+            raise CarConnectorError(f"status must be open, all, or one of {', '.join(MAINTENANCE_STATUSES)}")
+        params["status"] = status
+    if priority is not None:
+        if priority not in MAINTENANCE_PRIORITIES:
+            raise CarConnectorError(f"priority must be one of {', '.join(MAINTENANCE_PRIORITIES)}")
+        params["priority"] = priority
+    if car_id is not None:
+        params["carId"] = str(_id("car_id", car_id))
+    if manager_id is not None:
+        params["managerId"] = str(_id("manager_id", manager_id))
+    if assigned_manager_id is not None:
+        params["assignedManagerId"] = str(_id("assigned_manager_id", assigned_manager_id))
+    if rental_impact is not None:
+        if rental_impact not in MAINTENANCE_IMPACTS:
+            raise CarConnectorError(f"rental_impact must be one of {', '.join(MAINTENANCE_IMPACTS)}")
+        params["rentalImpact"] = rental_impact
+    if overdue:
+        params["overdue"] = "1"
+    if needs_record:
+        params["needsRecord"] = "1"
+    return request("GET", "/maintenance", params=params or None, transport=transport)
+
+
+def get_maintenance(item_id: int, transport=None):
+    return request("GET", f"/maintenance/{_id('item_id', item_id)}", transport=transport)
+
+
+def add_maintenance(car_id: int, title: str, category: str, priority: str | None = None,
+                    rental_impact: str | None = None, status: str | None = None,
+                    estimate_cents: int | None = None, note: str | None = None, transport=None):
+    if not isinstance(title, str) or not title.strip():
+        raise CarConnectorError("title is required")
+    if category not in MAINTENANCE_CATEGORIES:
+        raise CarConnectorError(f"category must be one of {', '.join(MAINTENANCE_CATEGORIES)}")
+    body: dict[str, Any] = {"title": title.strip(), "category": category}
+    if priority is not None:
+        if priority not in MAINTENANCE_PRIORITIES:
+            raise CarConnectorError(f"priority must be one of {', '.join(MAINTENANCE_PRIORITIES)}")
+        body["priority"] = priority
+    if rental_impact is not None:
+        if rental_impact not in MAINTENANCE_IMPACTS:
+            raise CarConnectorError(f"rental_impact must be one of {', '.join(MAINTENANCE_IMPACTS)}")
+        body["rentalImpact"] = rental_impact
+    if status is not None:
+        if status not in MAINTENANCE_STATUSES:
+            raise CarConnectorError(f"status must be one of {', '.join(MAINTENANCE_STATUSES)}")
+        body["status"] = status
+    if estimate_cents is not None:
+        _check_cents("estimate_cents", estimate_cents)
+        body["estimateCents"] = estimate_cents
+    if note is not None:
+        body["description"] = note
+    return request("POST", f"/cars/{_id('car_id', car_id)}/maintenance", body=body, transport=transport)
+
+
+def update_maintenance(item_id: int, expected_version: int, fields: dict, transport=None):
+    _id("expected_version", expected_version)
+    allowed = {
+        "title", "description", "category", "priority", "rentalImpact", "status", "assignedManagerId",
+        "blockedReason", "dueDate", "scheduledDate", "vendor", "estimateCents", "actualCents",
+        "odometerMi", "completedDate", "resolutionNote",
+    }
+    extra = set(fields) - allowed
+    if extra:
+        raise CarConnectorError(f"cannot set {sorted(extra)}")
+    body = _clean(fields)
+    if not body:
+        raise CarConnectorError("nothing to update")
+    body["expectedVersion"] = expected_version
+    return request("PATCH", f"/maintenance/{_id('item_id', item_id)}", body=body, transport=transport)
+
+
+def add_maintenance_note(item_id: int, text: str, transport=None):
+    if not isinstance(text, str) or not text.strip():
+        raise CarConnectorError("text is required")
+    return request("POST", f"/maintenance/{_id('item_id', item_id)}/notes", body={"text": text}, transport=transport)
+
+
+def link_maintenance(item_id: int, link_type: str, target_id: int | None = None,
+                     request_id: int | None = None, position: int | None = None,
+                     document_kind: str | None = None, transport=None):
+    if link_type not in MAINTENANCE_LINK_TYPES:
+        raise CarConnectorError(
+            "link_type must be expense or expense_request_entry. The connector cannot link a reimbursement."
+        )
+    body: dict[str, Any] = {"linkType": link_type}
+    if link_type == "expense_request_entry" and request_id is not None:
+        body["requestId"] = _id("request_id", request_id)
+        body["position"] = _id("position", position)
+    elif target_id is None:
+        raise CarConnectorError("target_id is required")
+    else:
+        body["targetId"] = _id("target_id", target_id)
+    if document_kind is not None:
+        if document_kind not in MAINTENANCE_DOCUMENT_KINDS:
+            raise CarConnectorError(f"document_kind must be one of {', '.join(MAINTENANCE_DOCUMENT_KINDS)}")
+        body["documentKind"] = document_kind
+    return request("POST", f"/maintenance/{_id('item_id', item_id)}/links", body=body, transport=transport)
+
+
+def unlink_maintenance(item_id: int, link_id: int, transport=None):
+    return request(
+        "DELETE",
+        f"/maintenance/{_id('item_id', item_id)}/links/{_id('link_id', link_id)}",
+        transport=transport,
+    )
 
 
 _BATCH_ENTRY_KEYS = {"car_id": "carId", "entry_date": "entryDate", "category": "category",
@@ -731,6 +863,9 @@ TOOL_NAMES = (
     "panam_update_renter_charge_status", "panam_log_renter_charge_attempt",
     "panam_preview_trip_import", "panam_get_trip_import", "panam_resolve_import_row",
     "panam_commit_trip_import", "panam_discard_trip_import",
+    "panam_list_maintenance", "panam_get_maintenance", "panam_add_maintenance",
+    "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
+    "panam_unlink_maintenance",
 )
 
 
@@ -995,6 +1130,68 @@ def build_server():
     def panam_discard_trip_import(import_id: int) -> dict:
         """Drop a staged preview without writing anything. A committed import cannot be discarded."""
         return discard_trip_import(import_id)
+
+    @mcp.tool()
+    def panam_list_maintenance(status: str | None = None, priority: str | None = None, car_id: int | None = None,
+                               manager_id: int | None = None, assigned_manager_id: int | None = None,
+                               rental_impact: str | None = None, overdue: bool = False,
+                               needs_record: bool = False) -> dict:
+        """List maintenance items and the summary. status is open (default), all, or one status.
+        Full or read token. Never returns an owner name or email."""
+        return list_maintenance(status, priority, car_id, manager_id, assigned_manager_id, rental_impact,
+                                overdue, needs_record)
+
+    @mcp.tool()
+    def panam_get_maintenance(item_id: int) -> dict:
+        """One maintenance item, its activity, and its linked records."""
+        return get_maintenance(item_id)
+
+    @mcp.tool()
+    def panam_add_maintenance(car_id: int, title: str, category: str, priority: str | None = None,
+                              rental_impact: str | None = None, status: str | None = None,
+                              estimate_cents: int | None = None, note: str | None = None) -> dict:
+        """Add a maintenance item. category is one of the fleet categories (tires, brakes, ...).
+        Full token only. This does not create an expense."""
+        return add_maintenance(car_id, title, category, priority, rental_impact, status, estimate_cents, note)
+
+    @mcp.tool()
+    def panam_update_maintenance(item_id: int, expected_version: int, title: str | None = None,
+                                 description: str | None = None, category: str | None = None,
+                                 priority: str | None = None, rental_impact: str | None = None,
+                                 status: str | None = None, assigned_manager_id: int | None = None,
+                                 blocked_reason: str | None = None, due_date: str | None = None,
+                                 scheduled_date: str | None = None, vendor: str | None = None,
+                                 estimate_cents: int | None = None, actual_cents: int | None = None,
+                                 odometer_mi: int | None = None, completed_date: str | None = None,
+                                 resolution_note: str | None = None) -> dict:
+        """Edit a maintenance item. expected_version is the version from panam_get_maintenance.
+        Cannot reopen a completed or canceled item."""
+        return update_maintenance(item_id, expected_version, {
+            "title": title, "description": description, "category": category, "priority": priority,
+            "rentalImpact": rental_impact, "status": status, "assignedManagerId": assigned_manager_id,
+            "blockedReason": blocked_reason, "dueDate": due_date, "scheduledDate": scheduled_date,
+            "vendor": vendor, "estimateCents": estimate_cents, "actualCents": actual_cents,
+            "odometerMi": odometer_mi, "completedDate": completed_date, "resolutionNote": resolution_note,
+        })
+
+    @mcp.tool()
+    def panam_add_maintenance_note(item_id: int, text: str) -> dict:
+        """Append a note to a maintenance item. The note stays on the item."""
+        return add_maintenance_note(item_id, text)
+
+    @mcp.tool()
+    def panam_link_maintenance(item_id: int, link_type: str, target_id: int | None = None,
+                               request_id: int | None = None, position: int | None = None,
+                               document_kind: str | None = None) -> dict:
+        """Link an existing expense or expense-request entry. Does not create an expense.
+        link_type expense needs target_id. expense_request_entry needs target_id, or request_id and position.
+        A reimbursement cannot be linked."""
+        return link_maintenance(item_id, link_type, target_id, request_id, position, document_kind)
+
+    @mcp.tool()
+    def panam_unlink_maintenance(item_id: int, link_id: int) -> dict:
+        """Soft-unlink a record. The expense or request line is not deleted."""
+        return unlink_maintenance(item_id, link_id)
 
     return mcp
 

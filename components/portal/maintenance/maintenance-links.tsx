@@ -18,6 +18,11 @@ import type { MaintenanceItemJson, MaintenanceLinkJson } from "@/lib/portal/type
 const secondaryButton =
   "h-11 border-white/25 bg-transparent px-5 font-heading tracking-[0.16em] text-white uppercase hover:bg-white/10 hover:text-white";
 
+function newIdempotencyKey(itemId: number): string {
+  const random = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}`;
+  return `maint-${itemId}-${random}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 80);
+}
+
 export function MaintenanceLinks({
   item,
   links,
@@ -38,6 +43,7 @@ export function MaintenanceLinks({
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState(prefill.note);
   const [file, setFile] = useState<File | null>(null);
+  const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey(item.id));
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   const active = links.filter((link) => !link.unlinkedAt);
@@ -46,48 +52,36 @@ export function MaintenanceLinks({
     event.preventDefault();
     setSaving(true);
     setMessage("");
-    if (file) {
-      const form = new FormData();
-      form.set("entryDate", entryDate);
-      form.set("category", "maintenance");
-      form.set("amount", amount);
-      form.set("note", note);
-      form.set("file", file);
-      const saved = await portalUpload<{ expense?: { id: number }; id?: number }>(
-        `/api/portal/admin/cars/${item.carId}/expenses`,
-        form
-      );
-      const expenseId = saved.data?.expense?.id ?? saved.data?.id;
-      if (!saved.ok || !expenseId) {
-        setSaving(false);
-        setMessage("Could not save the expense.");
-        return;
-      }
-      const linked = await portalRequest(`/api/portal/admin/maintenance/${item.id}/links`, {
-        method: "POST",
-        body: { linkType: "expense", targetId: expenseId, documentKind: "receipt" },
-      });
-      setSaving(false);
-      if (!linked.ok) {
-        setMessage(LINK_FAILED_MESSAGE);
-        return;
-      }
-      setMessage("");
-      onChanged();
-      return;
-    }
     const result = await recordExpenseThenLink(portalRequest, {
       carId: item.carId,
       itemId: item.id,
       entryDate,
       amount,
       note,
+      idempotencyKey,
     });
-    setSaving(false);
     if (!result.ok) {
+      setSaving(false);
       setMessage(result.message);
       return;
     }
+    if (file) {
+      const form = new FormData();
+      form.set("file", file);
+      const uploaded = await portalUpload(
+        `/api/portal/admin/cars/${item.carId}/expenses/${result.expenseId}/file`,
+        form,
+        "PUT"
+      );
+      if (!uploaded.ok) {
+        setSaving(false);
+        setMessage(LINK_FAILED_MESSAGE);
+        return;
+      }
+    }
+    setSaving(false);
+    setIdempotencyKey(newIdempotencyKey(item.id));
+    setFile(null);
     onChanged();
   }
 

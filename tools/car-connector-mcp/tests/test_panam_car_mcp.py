@@ -758,3 +758,54 @@ def test_business_financials_tool_is_registered_and_read_only():
     assert "panam_get_business_financials" in tools
     assert set(tools["panam_get_business_financials"].inputSchema.get("properties", {})) == {"period", "month"}
 
+
+def test_list_maintenance_query():
+    seen = []
+    pm.list_maintenance(status="open", priority="p1", car_id=4, overdue=True, needs_record=True,
+                       transport=_transport(body={"items": []}, seen=seen))
+    req = seen[0]
+    assert req.url.path == "/api/portal/team/maintenance"
+    assert req.url.params["status"] == "open"
+    assert req.url.params["priority"] == "p1"
+    assert req.url.params["carId"] == "4"
+    assert req.url.params["overdue"] == "1"
+    assert req.url.params["needsRecord"] == "1"
+
+
+def test_add_and_link_maintenance_bodies():
+    seen = []
+    pm.add_maintenance(2, "Front tires", "tires", priority="p1", estimate_cents=54741,
+                       transport=_transport(201, {"item": {}}, seen))
+    assert json.loads(seen[0].content)["category"] == "tires"
+    assert seen[0].url.path == "/api/portal/team/cars/2/maintenance"
+    pm.link_maintenance(9, "expense", target_id=44, document_kind="invoice",
+                        transport=_transport(201, {"link": {}}, seen))
+    assert json.loads(seen[1].content) == {"linkType": "expense", "targetId": 44, "documentKind": "invoice"}
+    assert seen[1].method == "POST"
+    assert seen[1].url.path == "/api/portal/team/maintenance/9/links"
+    pm.unlink_maintenance(9, 3, transport=_transport(body={"link": {}}, seen=seen))
+    assert seen[2].method == "DELETE"
+    assert seen[2].url.path == "/api/portal/team/maintenance/9/links/3"
+
+
+def test_link_maintenance_refuses_reimbursement_before_sending():
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="reimbursement"):
+        pm.link_maintenance(1, "manager_reimbursement", target_id=5, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_maintenance_token_scope_is_a_clear_error():
+    with pytest.raises(pm.CarConnectorError, match="full team token"):
+        pm.list_maintenance(transport=_transport(403, {"error": "forbidden", "reason": "maintenance_token_scope"}))
+
+
+def test_maintenance_tools_are_registered():
+    server = pm.build_server()
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    assert {
+        "panam_list_maintenance", "panam_get_maintenance", "panam_add_maintenance",
+        "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
+        "panam_unlink_maintenance",
+    } <= names
+

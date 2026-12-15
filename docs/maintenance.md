@@ -151,13 +151,17 @@ Linking is allowed on every status, including `completed` and `canceled`. It doe
 
 `linkedTotalCents` is the sum of live linked expenses and approved request lines. Unlinked rows, missing targets, pending or declined lines, and reimbursements are not in the sum. It sits beside `estimateCents` and `actualCents` as information.
 
-Maintenance code never writes `expenses`, `expense_requests`, `expense_request_entries`, `expense_files`, `manager_reimbursements`, `manager_payouts`, payouts, statements, or ledger tables.
+Link and unlink never write `expenses`, `expense_requests`, `expense_request_entries`, `expense_files`, `manager_reimbursements`, `manager_payouts`, payouts, statements, or ledger tables. The admin record-expense route is the exception: it inserts one `expenses` row and its idempotency key in the same batch as the link, and a retry with that key does not insert a second expense.
 
 ## API contract
 
 CSRF on every non-GET, same as the rest of the portal. Missing 0036: `409` `{"error":"conflict","reason":"migration_pending"}`. Validation: `400` `validation` with `fields`. A stale `expectedVersion` is `409` `{"error":"conflict","reason":"stale","item":...}`. An illegal status pair is `409` `bad_transition`.
 
-Item routes (list, create, patch, get, notes, reopen) are registered for admin and for a manager with an open assignment. Link and unlink routes, and the live link read model, are the next slice: item GET returns `links: []` and `linkedTotalCents: 0` until then. `needsRecord` already counts active rows in `maintenance_links`. Connector routes are not registered.
+Item, link, and unlink routes are registered for admin, for a manager with an open assignment, and for the team connector. Item GET returns `events`, resolved `links`, and `linkedTotalCents`. `needsRecord` counts active rows in `maintenance_links`.
+
+Admin "Record expense for this item" is `POST /api/portal/admin/maintenance/:itemId/record-expense`. It inserts the expense, a row in `expense_idempotency` (migration `0037_expense_idempotency.sql`), and the link in one batch. The same `idempotencyKey` on a retry returns that expense and does not insert another. 0037 is not applied by this pull request. Until it is applied, that one route answers `409` `migration_pending`. Link and unlink of an existing record do not need 0037.
+
+Maintenance code never updates an expense amount, a request, a reimbursement, a payout, or a statement. The record-expense route is the only maintenance path that inserts an expense, and only together with its link.
 
 Admin (admin session; otherwise `403` `not_admin`, signed out `401`):
 
