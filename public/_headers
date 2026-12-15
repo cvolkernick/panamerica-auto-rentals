@@ -4,25 +4,14 @@
   Content-Type: application/pdf
   X-Content-Type-Options: nosniff
 
-/owner/
-  X-Robots-Tag: noindex
-
+# One rule per portal: /x/* also matches /x/ itself, so a separate /x/ rule sent X-Robots-Tag twice.
 /owner/*
-  X-Robots-Tag: noindex
-
-/manager/
   X-Robots-Tag: noindex
 
 /manager/*
   X-Robots-Tag: noindex
 
-/admin/
-  X-Robots-Tag: noindex
-
 /admin/*
-  X-Robots-Tag: noindex
-
-/sign-in/
   X-Robots-Tag: noindex
 
 /sign-in/*
@@ -35,9 +24,6 @@
 # Marketplace: /marketplace/ is live and indexable (sitemap, nav, footer). Only the per-listing inquiry page stays
 # noindex. The Pages Function for /api/public/marketplace sets its own X-Robots-Tag, because _headers does not apply
 # to Function responses.
-/marketplace/inquire/
-  X-Robots-Tag: noindex, nofollow
-
 /marketplace/inquire/*
   X-Robots-Tag: noindex, nofollow
 

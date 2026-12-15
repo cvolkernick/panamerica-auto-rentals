@@ -809,3 +809,109 @@ def test_maintenance_tools_are_registered():
         "panam_unlink_maintenance",
     } <= names
 
+
+
+
+# ---- maintenance UAT fixes (clear fields, $0 estimate, assignee/due/vendor at create) ----
+
+def test_update_maintenance_clear_sends_null_and_leaves_omitted_fields_out():
+    seen = []
+    pm.update_maintenance(7, 3, {"title": None, "vendor": None, "priority": "p1"},
+                          clear=["assigned_manager_id", "due_date", "vendor", "blocked_reason"],
+                          transport=_transport(body={"item": {}}, seen=seen))
+    body = json.loads(seen[0].content)
+    assert seen[0].method == "PATCH"
+    assert seen[0].url.path == "/api/portal/team/maintenance/7"
+    assert body == {
+        "priority": "p1", "assignedManagerId": None, "dueDate": None, "vendor": None,
+        "blockedReason": None, "expectedVersion": 3,
+    }
+    assert "title" not in body
+
+
+def test_update_maintenance_clear_only_is_a_valid_update():
+    seen = []
+    pm.update_maintenance(7, 3, {}, clear=["assignedManagerId"], transport=_transport(body={"item": {}}, seen=seen))
+    assert json.loads(seen[0].content) == {"assignedManagerId": None, "expectedVersion": 3}
+
+
+def test_update_maintenance_without_clear_never_sends_null():
+    seen = []
+    pm.update_maintenance(7, 3, {"vendor": "Shop A", "dueDate": None, "assignedManagerId": None},
+                          transport=_transport(body={"item": {}}, seen=seen))
+    assert json.loads(seen[0].content) == {"vendor": "Shop A", "expectedVersion": 3}
+
+
+@pytest.mark.parametrize("clear, match", [
+    (["title"], "cannot clear"),
+    (["status"], "cannot clear"),
+    ("vendor", "list of field names"),
+])
+def test_update_maintenance_refuses_bad_clear_before_sending(clear, match):
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match=match):
+        pm.update_maintenance(7, 3, {}, clear=clear, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_update_maintenance_refuses_set_and_clear_of_same_field():
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="both set and clear"):
+        pm.update_maintenance(7, 3, {"vendor": "Shop A"}, clear=["vendor"], transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_update_maintenance_tool_passes_clear_through():
+    server = pm.build_server()
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert "clear" in tools["panam_update_maintenance"].inputSchema["properties"]
+    props = tools["panam_add_maintenance"].inputSchema["properties"]
+    assert {"assigned_manager_id", "due_date", "vendor"} <= set(props)
+
+
+def test_add_maintenance_allows_zero_estimate_and_rejects_negative():
+    seen = []
+    pm.add_maintenance(2, "Inspection", "inspection_registration", estimate_cents=0,
+                       transport=_transport(201, {"item": {}}, seen))
+    assert json.loads(seen[0].content)["estimateCents"] == 0
+    with pytest.raises(pm.CarConnectorError, match="zero or more"):
+        pm.add_maintenance(2, "Inspection", "inspection_registration", estimate_cents=-1,
+                           transport=_transport(201, {"item": {}}, seen))
+    assert len(seen) == 1
+
+
+def test_add_maintenance_sets_assignee_due_date_and_vendor():
+    seen = []
+    pm.add_maintenance(2, "Front tires", "tires", status="assigned", assigned_manager_id=5,
+                       due_date="2026-12-20", vendor="Tire Shop",
+                       transport=_transport(201, {"item": {}}, seen))
+    body = json.loads(seen[0].content)
+    assert body["assignedManagerId"] == 5
+    assert body["dueDate"] == "2026-12-20"
+    assert body["vendor"] == "Tire Shop"
+    assert body["status"] == "assigned"
+
+
+def test_add_maintenance_omits_unset_optional_fields():
+    seen = []
+    pm.add_maintenance(2, "Front tires", "tires", transport=_transport(201, {"item": {}}, seen))
+    assert json.loads(seen[0].content) == {"title": "Front tires", "category": "tires"}
+
+
+@pytest.mark.parametrize("kwargs, match", [
+    ({"assigned_manager_id": 0}, "assigned_manager_id"),
+    ({"assigned_manager_id": "5"}, "assigned_manager_id"),
+    ({"due_date": "12/20/2026"}, "due_date"),
+    ({"vendor": "   "}, "vendor"),
+    ({"vendor": "x" * 121}, "vendor"),
+])
+def test_add_maintenance_validates_new_fields_like_update(kwargs, match):
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match=match):
+        pm.add_maintenance(2, "Front tires", "tires", transport=_transport(seen=seen), **kwargs)
+    with pytest.raises(pm.CarConnectorError, match=match):
+        fields = {{"assigned_manager_id": "assignedManagerId", "due_date": "dueDate", "vendor": "vendor"}[k]: v
+                  for k, v in kwargs.items()}
+        pm.update_maintenance(7, 3, fields, transport=_transport(seen=seen))
+    assert seen == []
+

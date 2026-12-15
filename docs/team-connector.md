@@ -254,6 +254,8 @@ The read token can GET those routes. Any other method is `403` `read_only_token`
 
 MCP tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
 
+`panam_add_maintenance` takes optional `assigned_manager_id`, `due_date` and `vendor`, and `estimate_cents` may be 0 (never negative). `panam_update_maintenance` leaves omitted fields unchanged; to remove a value, name it in `clear` (for example `clear=["assigned_manager_id"]` to unassign, or `["due_date", "vendor", "blocked_reason"]`), which sends `null` for those fields.
+
 ## Admin docs page
 
 `/admin/connector/` shows what the connector can and can't do. The static page is only a loader. After the admin session check it fetches `GET /api/portal/admin/connector-capabilities`, which goes through the same server-side admin check as the other admin APIs: 401 when signed out (the team token does not count), 403 for non-admins.

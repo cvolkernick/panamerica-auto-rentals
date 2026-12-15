@@ -159,7 +159,7 @@ describe("live since go-live (PR5)", () => {
     const headers = readFileSync("public/_headers", "utf8");
     assert.doesNotMatch(headers, /^\/marketplace\/\n/m);
     assert.doesNotMatch(headers, /^\/marketplace\/\*\n/m);
-    assert.match(headers, /^\/marketplace\/inquire\/\n\s+X-Robots-Tag: noindex, nofollow/m);
+    assert.doesNotMatch(headers, /^\/marketplace\/inquire\/\n/m);
     assert.match(headers, /^\/marketplace\/inquire\/\*\n\s+X-Robots-Tag: noindex, nofollow/m);
     const routes = JSON.parse(readFileSync("public/_routes.json", "utf8")) as FunctionRoutes;
     assert.equal(functionsInvokedFor("/api/public/marketplace", routes), true);
