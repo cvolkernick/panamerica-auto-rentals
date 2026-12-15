@@ -6,13 +6,17 @@ import { fileURLToPath } from "node:url";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { MaintenanceFleetView } from "../../components/portal/maintenance/maintenance-fleet";
+import { MaintenanceManagerSummaryView } from "../../components/portal/maintenance/maintenance-manager-summary";
 import { MaintenancePanelView } from "../../components/portal/maintenance/maintenance-panel";
 import { blankMaintenanceForm } from "../../components/portal/maintenance/maintenance-form";
 import { ManagerCarMaintenance } from "../../app/manager/manager-portal";
 import {
   activityLine,
+  doNotRentCars,
   formatEastern,
   MAINTENANCE_RECORD_EXPENSE_ENABLED,
+  maintenanceListQuery,
   nextStatuses,
   suggestedDueDate,
 } from "../../lib/portal/maintenance-display";
@@ -233,5 +237,59 @@ describe("maintenance UI", () => {
     assert.match(current, /Loading maintenance/);
     const past = render(createElement(ManagerCarMaintenance, { carId: 4, current: false, today: "2026-12-14" }));
     assert.equal(past.includes("data-maintenance-panel"), false);
+  });
+
+  test("fleet do-not-rent block, filters, nav, and needs-record", () => {
+    const hold = item({ id: 1, carId: 4, carLabel: "2022 Tesla Model 3 (26EWUH)", title: "Rear tires", rentalImpact: "do_not_rent", priority: "p0" });
+    const other = item({ id: 2, carId: 8, carLabel: "2024 Corolla (25EWUH)", title: "GPS", rentalImpact: "none", needsRecord: true, status: "completed" });
+    const html = render(
+      createElement(MaintenanceFleetView, {
+        summary: summary({ doNotRent: 1, needsRecord: 1 }),
+        blockItems: [hold, other],
+        items: [hold],
+        filters: { status: "open", needsRecord: true, overdue: true, priority: "p0", carId: "4", managerId: "2", assignedManagerId: "2" },
+        detail: null,
+        today: "2026-12-14",
+        onFilters: noop,
+        onSelect: noop,
+        onChanged: noop,
+      })
+    );
+    assert.match(html, /data-do-not-rent-block/);
+    assert.match(html, /26EWUH/);
+    assert.equal(html.includes("25EWUH"), false);
+    assert.match(html, /data-do-not-rent/);
+    assert.match(html, /data-needs-record-filter/);
+    assert.match(html, /\/admin\/cars\/26EWUH\//);
+    assert.deepEqual(doNotRentCars([hold, other]).map((car) => car.carId), [4]);
+    assert.equal(
+      maintenanceListQuery({ status: "open", priority: "p1", carId: "4", managerId: "2", assignedManagerId: "9", rentalImpact: "do_not_rent", overdue: true, needsRecord: true, assignedToMe: true }),
+      "?status=open&priority=p1&carId=4&managerId=2&assignedManagerId=9&rentalImpact=do_not_rent&overdue=1&needsRecord=1&assignedToMe=1"
+    );
+    const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+    assert.match(readFileSync(join(root, "components/portal/admin-nav.tsx"), "utf8"), /Maintenance/);
+    assert.match(readFileSync(join(root, "components/portal/admin-nav.tsx"), "utf8"), /\/admin\/maintenance\//);
+    assert.match(readFileSync(join(root, "app/admin/maintenance/page.tsx"), "utf8"), /noindex/);
+    assert.match(readFileSync(join(root, "app/admin/maintenance/page.tsx"), "utf8"), /force-static/);
+    assert.doesNotMatch(readFileSync(join(root, "app/sitemap.ts"), "utf8"), /\/admin\/maintenance/);
+  });
+
+  test("manager summary shows the queue and the assigned-to-me control", () => {
+    const mine = item({ id: 1, title: "Mine", assignedManagerId: 2, assigneeName: "Pat" });
+    const html = render(
+      createElement(MaintenanceManagerSummaryView, {
+        summary: summary(),
+        items: [mine],
+        assignedToMe: true,
+        onAssignedToMe: noop,
+      })
+    );
+    assert.match(html, /data-manager-maintenance/);
+    assert.match(html, /data-assigned-to-me/);
+    assert.match(html, /Mine/);
+    assert.match(html, /data-maintenance-summary/);
+    const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
+    const manager = readFileSync(join(root, "app/manager/manager-portal.tsx"), "utf8");
+    assert.ok(manager.indexOf("<MaintenanceManagerSummary") < manager.indexOf('id="earnings-title"'));
   });
 });

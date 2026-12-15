@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { MaintenanceManagerSummary } from "@/components/portal/maintenance/maintenance-manager-summary";
 import { MaintenancePanel } from "@/components/portal/maintenance/maintenance-panel";
 import { W9Section } from "@/components/portal/w9-section";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
@@ -264,6 +265,7 @@ export function ManagerPortal() {
       switcher={<PortalRoleSwitcher roles={sessionRoleFlags(session)} current="manager" />}
       actions={<PortalLogout onDone={() => setReloadToken((v) => v + 1)} />}
     >
+      <MaintenanceManagerSummary />
       <section className={`mt-10 ${card}`} aria-labelledby="earnings-title">
         <h2 id="earnings-title" className="font-heading text-sm tracking-[0.16em] text-gold uppercase">
           Your earnings
