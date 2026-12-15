@@ -159,7 +159,7 @@ CSRF on every non-GET, same as the rest of the portal. Missing 0036: `409` `{"er
 
 Item, link, and unlink routes are registered for admin, for a manager with an open assignment, and for the team connector. Item GET returns `events`, resolved `links`, and `linkedTotalCents`. `needsRecord` counts active rows in `maintenance_links`.
 
-Admin "Record expense for this item" is `POST /api/portal/admin/maintenance/:itemId/record-expense`. It inserts the expense, a row in `expense_idempotency` (migration `0037_expense_idempotency.sql`), and the link in one batch. The same `idempotencyKey` on a retry returns that expense and does not insert another. 0037 is not applied by this pull request. Until it is applied, that one route answers `409` `migration_pending`. Link and unlink of an existing record do not need 0037.
+Admin "Record expense for this item" is `POST /api/portal/admin/maintenance/:itemId/record-expense`. It inserts the expense, a row in `expense_idempotency` (migration `0037_expense_idempotency.sql`), and the link in one batch. The same `idempotencyKey` on a retry with the same date, amount and note returns that expense and does not insert another. The same key with a different date, amount or note answers `409` `idempotency_key_reused` and saves nothing. 0037 is not applied by this pull request. Until it is applied, that one route answers `409` `migration_pending`. Link and unlink of an existing record do not need 0037.
 
 Maintenance code never updates an expense amount, a request, a reimbursement, a payout, or a statement. The record-expense route is the only maintenance path that inserts an expense, and only together with its link.
 
@@ -188,6 +188,7 @@ Connector (service token; events use `actor_type` `connector`; not `team_write_l
 - Expense, payout, and ops_payout tokens: `403` `maintenance_token_scope` before D1.
 - No reopen, no delete, no reimbursement link.
 - Tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
+- `panam_add_maintenance` accepts `assigned_manager_id`, `due_date`, `vendor`, and a $0 `estimate_cents`. `panam_update_maintenance` clears a field only when it is named in `clear` (sent as `null`); omitted fields stay unchanged.
 
 Owners have no route. Owner car JSON does not grow a maintenance field.
 

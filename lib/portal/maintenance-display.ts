@@ -44,11 +44,12 @@ export function categoryLabel(category: string): string {
 export function formatEastern(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return new Intl.DateTimeFormat("en-US", {
+  const text = new Intl.DateTimeFormat("en-US", {
     timeZone: "America/New_York",
     dateStyle: "medium",
     timeStyle: "short",
   }).format(date);
+  return `${text} ET`;
 }
 
 export function nextStatuses(from: MaintenanceStatus, actor: "admin" | "manager"): MaintenanceStatus[] {
@@ -106,16 +107,20 @@ export function maintenanceExpensePrefill(item: Pick<MaintenanceItemJson, "title
 
 /**
  * On. Record expense posts one idempotent route: the expense and its link commit together,
- * and the same idempotency key on a retry returns the first expense.
+ * and the same idempotency key on a retry with the same payload returns the first expense (a different
+ * payload with that key is a 409).
  */
 export const MAINTENANCE_RECORD_EXPENSE_ENABLED = true;
 
 export const LINK_FAILED_MESSAGE = "Expense saved and linked. The receipt did not save. Retry to attach it.";
 
+export const KEY_REUSED_MESSAGE =
+  "An expense was already saved from this form with a different date, amount or note. Reload the item to see it.";
+
 type Caller = (
   path: string,
   init?: { method?: string; body?: unknown }
-) => Promise<{ ok: boolean; status: number; data: { id?: number; expense?: { id: number } } | null }>;
+) => Promise<{ ok: boolean; status: number; data: { id?: number; expense?: { id: number }; reason?: string } | null }>;
 
 /**
  * One admin route creates the expense and the link. The caller keeps idempotencyKey until
@@ -137,6 +142,9 @@ export async function recordExpenseThenLink(
       documentKind: "receipt",
     },
   });
+  if (saved.status === 409 && saved.data?.reason === "idempotency_key_reused") {
+    return { ok: false, expenseSaved: true, message: KEY_REUSED_MESSAGE };
+  }
   const expenseId = saved.data?.expense?.id ?? saved.data?.id;
   if (!saved.ok || !expenseId) return { ok: false, expenseSaved: false, message: "Could not save the expense." };
   return { ok: true, expenseId };

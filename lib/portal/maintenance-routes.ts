@@ -3,7 +3,8 @@
  * team connector (slice S5). Every audit write calls buildMaintenanceEvent and commits that
  * event in the same D1 batch. Link and unlink do not change a money row. The admin
  * record-expense route is the one write that inserts an expense: the expense, its idempotency
- * key, and the link commit together, and a repeated key returns the first expense.
+ * key, and the link commit together. A repeated key with the same payload returns the first expense; the same
+ * key with a different date, amount or note is refused with 409 idempotency_key_reused.
  */
 import type { D1Prepared, PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
@@ -168,7 +169,11 @@ export function isManagerMaintenancePath(path: string): boolean {
   return isMaintenancePath(MANAGER, path);
 }
 
-/** Team connector maintenance paths, including link and unlink. Not record-expense. */
+/**
+ * Team connector maintenance paths: the list, per-car list and create, one item, notes, reopen, link and unlink.
+ * The record-expense path matches too, so team.ts applies the same token-scope check to it, but the connector
+ * never records an expense: record-expense is admin-only and answers 404 to the connector.
+ */
 export function isTeamMaintenancePath(path: string): boolean {
   return isMaintenancePath(TEAM, path);
 }
@@ -952,7 +957,7 @@ async function recordExpense(request: Request, db: PortalD1, itemId: number, act
     return validationError(fields);
   }
   const existing = await recordedExpense(db, idempotencyKey);
-  if (existing) return reuseRecordedExpense(db, row, actor, existing, documentKind);
+  if (existing) return reuseRecordedExpense(db, row, actor, existing, documentKind, parsed.value);
   const tooEarly = await ledgerStartGuard(db, Number(row.car_id), { entryDate: parsed.value.entryDate });
   if (tooEarly) return validationError(tooEarly);
   const built = buildMaintenanceEvent({
@@ -977,14 +982,14 @@ async function recordExpense(request: Request, db: PortalD1, itemId: number, act
     if (Number((results[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0) !== 1) {
       const again = await loadItem(db, itemId);
       const raced = await recordedExpense(db, idempotencyKey);
-      if (raced) return reuseRecordedExpense(db, again ?? row, actor, raced, documentKind);
+      if (raced) return reuseRecordedExpense(db, again ?? row, actor, raced, documentKind, parsed.value);
       return again ? stale(again) : json({ error: "not_found" }, 404);
     }
   } catch (error) {
     if (isMissingIdempotency(error)) return maintenanceMigrationPending();
     if (isIdempotencyConflict(error)) {
       const raced = await recordedExpense(db, idempotencyKey);
-      if (raced) return reuseRecordedExpense(db, row, actor, raced, documentKind);
+      if (raced) return reuseRecordedExpense(db, row, actor, raced, documentKind, parsed.value);
     }
     throw error;
   }
@@ -999,10 +1004,21 @@ async function reuseRecordedExpense(
   db: PortalD1,
   row: ItemRow,
   actor: MaintenanceActor,
-  existing: { expenseId: number; carId: number },
-  documentKind: MaintenanceDocumentKind
+  existing: RecordedExpense,
+  documentKind: MaintenanceDocumentKind,
+  payload: RecordedPayload
 ): Promise<Response> {
   if (existing.carId !== Number(row.car_id)) return json({ error: "conflict", reason: "wrong_car" }, 409);
+  if (!samePayload(existing, payload)) {
+    return json(
+      {
+        error: "conflict",
+        reason: "idempotency_key_reused",
+        detail: "This idempotency key was already used for a different expense. Nothing was saved. Use a new key.",
+      },
+      409
+    );
+  }
   const already = await findActiveLink(db, Number(row.id), "expense", existing.expenseId, actor);
   if (already) return json({ expense: { id: existing.expenseId }, link: already, reused: true });
   const checked = await validateMaintenanceLink(db, {
@@ -1073,16 +1089,37 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function recordedExpense(
-  db: PortalD1,
-  key: string
-): Promise<{ expenseId: number; carId: number } | null> {
+type RecordedPayload = { entryDate: string; amountCents: number; note: string | null };
+type RecordedExpense = { expenseId: number; carId: number; payload: RecordedPayload | null };
+
+/** The stored expense matches this request: same date, amount and note (category is always maintenance). */
+function samePayload(existing: RecordedExpense, payload: RecordedPayload): boolean {
+  const saved = existing.payload;
+  if (!saved) return false;
+  return (
+    saved.entryDate === payload.entryDate &&
+    saved.amountCents === payload.amountCents &&
+    (saved.note ?? null) === (payload.note ?? null)
+  );
+}
+
+async function recordedExpense(db: PortalD1, key: string): Promise<RecordedExpense | null> {
   try {
     const row = await db
-      .prepare(`SELECT expense_id, car_id FROM expense_idempotency WHERE idempotency_key = ?`)
+      .prepare(
+        `SELECT k.expense_id, k.car_id, e.entry_date, e.amount_cents, e.note
+         FROM expense_idempotency k
+         LEFT JOIN expenses e ON e.id = k.expense_id
+         WHERE k.idempotency_key = ?`
+      )
       .bind(key)
-      .first<{ expense_id: number; car_id: number }>();
-    return row ? { expenseId: Number(row.expense_id), carId: Number(row.car_id) } : null;
+      .first<{ expense_id: number; car_id: number; entry_date: string | null; amount_cents: number | null; note: string | null }>();
+    if (!row) return null;
+    const payload =
+      row.entry_date === null || row.entry_date === undefined || row.amount_cents === null || row.amount_cents === undefined
+        ? null
+        : { entryDate: String(row.entry_date), amountCents: Number(row.amount_cents), note: row.note ?? null };
+    return { expenseId: Number(row.expense_id), carId: Number(row.car_id), payload };
   } catch (error) {
     if (isMissingIdempotency(error)) return null;
     throw error;

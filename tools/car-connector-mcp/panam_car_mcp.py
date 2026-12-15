@@ -54,6 +54,16 @@ MAINTENANCE_STATUSES = (
 )
 MAINTENANCE_LINK_TYPES = ("expense", "expense_request_entry")
 MAINTENANCE_DOCUMENT_KINDS = ("quote", "invoice", "receipt", "other")
+MAINTENANCE_VENDOR_MAX = 120  # keep equal to VENDOR_MAX in lib/portal/maintenance.ts
+MAINTENANCE_BLOCKED_REASON_MAX = 200  # keep equal to BLOCKED_REASON_MAX in lib/portal/maintenance.ts
+# Fields panam_update_maintenance can clear (send null). Title, category, priority, rental impact and status
+# always have a value, so they cannot be cleared.
+MAINTENANCE_CLEARABLE = {
+    "description": "description", "assigned_manager_id": "assignedManagerId", "blocked_reason": "blockedReason",
+    "due_date": "dueDate", "scheduled_date": "scheduledDate", "vendor": "vendor", "estimate_cents": "estimateCents",
+    "actual_cents": "actualCents", "odometer_mi": "odometerMi", "completed_date": "completedDate",
+    "resolution_note": "resolutionNote",
+}
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 
 
@@ -380,7 +390,9 @@ def get_maintenance(item_id: int, transport=None):
 
 def add_maintenance(car_id: int, title: str, category: str, priority: str | None = None,
                     rental_impact: str | None = None, status: str | None = None,
-                    estimate_cents: int | None = None, note: str | None = None, transport=None):
+                    estimate_cents: int | None = None, note: str | None = None,
+                    assigned_manager_id: int | None = None, due_date: str | None = None,
+                    vendor: str | None = None, transport=None):
     if not isinstance(title, str) or not title.strip():
         raise CarConnectorError("title is required")
     if category not in MAINTENANCE_CATEGORIES:
@@ -399,14 +411,63 @@ def add_maintenance(car_id: int, title: str, category: str, priority: str | None
             raise CarConnectorError(f"status must be one of {', '.join(MAINTENANCE_STATUSES)}")
         body["status"] = status
     if estimate_cents is not None:
-        _check_cents("estimate_cents", estimate_cents)
+        _check_cents("estimate_cents", estimate_cents, positive=False)
         body["estimateCents"] = estimate_cents
     if note is not None:
         body["description"] = note
+    assigned = _maintenance_fields({"assignedManagerId": assigned_manager_id, "dueDate": due_date, "vendor": vendor})
+    body.update(assigned)
     return request("POST", f"/cars/{_id('car_id', car_id)}/maintenance", body=body, transport=transport)
 
 
-def update_maintenance(item_id: int, expected_version: int, fields: dict, transport=None):
+def _maintenance_fields(fields: dict) -> dict:
+    """Drop omitted (None) fields and check the shape of the rest, the same way for add and update."""
+    body = _clean(fields)
+    for key in ("assignedManagerId",):
+        if key in body:
+            _id("assigned_manager_id", body[key])
+    for key, name in (("dueDate", "due_date"), ("scheduledDate", "scheduled_date"),
+                      ("completedDate", "completed_date")):
+        if key in body:
+            if not isinstance(body[key], str):
+                raise CarConnectorError(f"{name} must be YYYY-MM-DD, got {body[key]!r}")
+            _check_date(name, body[key])
+    for key, name in (("estimateCents", "estimate_cents"), ("actualCents", "actual_cents")):
+        if key in body:
+            _check_cents(name, body[key], positive=False)
+    for key, name, cap in (("vendor", "vendor", MAINTENANCE_VENDOR_MAX),
+                           ("blockedReason", "blocked_reason", MAINTENANCE_BLOCKED_REASON_MAX)):
+        if key in body:
+            value = body[key]
+            if not isinstance(value, str) or not value.strip() or len(value.strip()) > cap:
+                raise CarConnectorError(
+                    f"{name} must be 1 to {cap} characters; to remove it, pass clear=[\"{name}\"]"
+                )
+    return body
+
+
+def _clear_fields(clear: list[str] | None) -> dict:
+    """Turn clear=["vendor", ...] into {"vendor": None, ...}. Accepts snake_case or the API's camelCase."""
+    if clear is None:
+        return {}
+    if isinstance(clear, str) or not isinstance(clear, (list, tuple)):
+        raise CarConnectorError("clear must be a list of field names, e.g. [\"due_date\", \"vendor\"]")
+    camel_to_snake = {v: k for k, v in MAINTENANCE_CLEARABLE.items()}
+    out: dict[str, None] = {}
+    for name in clear:
+        key = MAINTENANCE_CLEARABLE.get(name) or (name if name in camel_to_snake else None)
+        if key is None:
+            raise CarConnectorError(
+                f"cannot clear {name!r}; clearable: {', '.join(sorted(MAINTENANCE_CLEARABLE))}"
+            )
+        out[key] = None
+    return out
+
+
+def update_maintenance(item_id: int, expected_version: int, fields: dict, transport=None,
+                       clear: list[str] | None = None):
+    """PATCH an item. A field that is None (or absent) is left unchanged. Name a field in clear to remove its
+    value (sent as null), e.g. clear=["assigned_manager_id"] unassigns the manager."""
     _id("expected_version", expected_version)
     allowed = {
         "title", "description", "category", "priority", "rentalImpact", "status", "assignedManagerId",
@@ -416,7 +477,12 @@ def update_maintenance(item_id: int, expected_version: int, fields: dict, transp
     extra = set(fields) - allowed
     if extra:
         raise CarConnectorError(f"cannot set {sorted(extra)}")
-    body = _clean(fields)
+    body = _maintenance_fields(fields)
+    cleared = _clear_fields(clear)
+    both = sorted(set(body) & set(cleared))
+    if both:
+        raise CarConnectorError(f"cannot both set and clear {both}")
+    body.update(cleared)
     if not body:
         raise CarConnectorError("nothing to update")
     body["expectedVersion"] = expected_version
@@ -1149,10 +1215,14 @@ def build_server():
     @mcp.tool()
     def panam_add_maintenance(car_id: int, title: str, category: str, priority: str | None = None,
                               rental_impact: str | None = None, status: str | None = None,
-                              estimate_cents: int | None = None, note: str | None = None) -> dict:
+                              estimate_cents: int | None = None, note: str | None = None,
+                              assigned_manager_id: int | None = None, due_date: str | None = None,
+                              vendor: str | None = None) -> dict:
         """Add a maintenance item. category is one of the fleet categories (tires, brakes, ...).
-        Full token only. This does not create an expense."""
-        return add_maintenance(car_id, title, category, priority, rental_impact, status, estimate_cents, note)
+        estimate_cents may be 0 (never negative). Optional at create: assigned_manager_id (a manager who manages
+        this car), due_date (YYYY-MM-DD) and vendor. Full token only. This does not create an expense."""
+        return add_maintenance(car_id, title, category, priority, rental_impact, status, estimate_cents, note,
+                               assigned_manager_id, due_date, vendor)
 
     @mcp.tool()
     def panam_update_maintenance(item_id: int, expected_version: int, title: str | None = None,
@@ -1163,8 +1233,12 @@ def build_server():
                                  scheduled_date: str | None = None, vendor: str | None = None,
                                  estimate_cents: int | None = None, actual_cents: int | None = None,
                                  odometer_mi: int | None = None, completed_date: str | None = None,
-                                 resolution_note: str | None = None) -> dict:
+                                 resolution_note: str | None = None, clear: list[str] | None = None) -> dict:
         """Edit a maintenance item. expected_version is the version from panam_get_maintenance.
+        Omitted fields stay as they are. To remove a value, name it in clear, e.g.
+        clear=["assigned_manager_id"] to unassign, or ["due_date", "vendor", "blocked_reason"].
+        Clearable: description, assigned_manager_id, blocked_reason, due_date, scheduled_date, vendor,
+        estimate_cents, actual_cents, odometer_mi, completed_date, resolution_note.
         Cannot reopen a completed or canceled item."""
         return update_maintenance(item_id, expected_version, {
             "title": title, "description": description, "category": category, "priority": priority,
@@ -1172,7 +1246,7 @@ def build_server():
             "blockedReason": blocked_reason, "dueDate": due_date, "scheduledDate": scheduled_date,
             "vendor": vendor, "estimateCents": estimate_cents, "actualCents": actual_cents,
             "odometerMi": odometer_mi, "completedDate": completed_date, "resolutionNote": resolution_note,
-        })
+        }, clear=clear)
 
     @mcp.tool()
     def panam_add_maintenance_note(item_id: int, text: str) -> dict:

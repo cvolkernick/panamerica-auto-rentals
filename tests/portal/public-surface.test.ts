@@ -235,7 +235,23 @@ test("the Marketplace is live: in the sitemap, the shared nav and footer, indexa
   const headers = source("public/_headers");
   assert.doesNotMatch(headers, /^\/marketplace\/\n/m);
   assert.doesNotMatch(headers, /^\/marketplace\/\*\n/m);
-  assert.match(headers, /^\/marketplace\/inquire\/\n\s+X-Robots-Tag: noindex/m);
+  assert.match(headers, /^\/marketplace\/inquire\/\*\n\s+X-Robots-Tag: noindex/m);
   assert.match(source("app/marketplace/inquire/page.tsx"), /index: false/);
   assert.doesNotMatch(source("app/sitemap.ts"), /inquire/);
 });
+
+
+test("each noindex path sends X-Robots-Tag once: no /x/ rule beside its /x/* rule", () => {
+  const headers = source("public/_headers");
+  const paths = headers.split("\n").filter((line) => line.startsWith("/"));
+  for (const path of paths) {
+    if (!path.endsWith("/*")) continue;
+    assert.equal(paths.includes(path.slice(0, -1)), false, `${path.slice(0, -1)} is also matched by ${path}`);
+  }
+  for (const portal of ["/owner/*", "/manager/*", "/admin/*", "/sign-in/*", "/api/portal/*"]) {
+    const at = headers.indexOf(`${portal}\n`);
+    assert.ok(at >= 0, portal);
+    assert.match(headers.slice(at, at + 80), /X-Robots-Tag: noindex/);
+  }
+});
+

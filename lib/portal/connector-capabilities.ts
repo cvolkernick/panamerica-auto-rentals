@@ -183,12 +183,12 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_add_maintenance",
     access: "write",
-    summary: "Full token: add a maintenance item on a car. Source is connector. No owner name or email.",
+    summary: "Full token: add a maintenance item on a car, optionally with assignee, due date, vendor, and a $0 or higher estimate. Source is connector. No owner name or email.",
   },
   {
     name: "panam_update_maintenance",
     access: "write",
-    summary: "Full token: edit a maintenance item or move its status. Send the version you read. Cannot reopen.",
+    summary: "Full token: edit a maintenance item or move its status. Send the version you read. Omitted fields stay; name a field in clear to remove it (unassign, no due date, no vendor). Cannot reopen.",
   },
   { name: "panam_add_maintenance_note", access: "write", summary: "Full token: append a note. Notes stay on the item." },
   {

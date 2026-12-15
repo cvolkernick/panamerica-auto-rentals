@@ -96,7 +96,7 @@ test("sign-in is a portal surface: apex redirects it to www so the host-only coo
   assert.equal(redirect?.headers.get("location"), "https://www.panamericafleet.com/sign-in/");
   assert.equal(portalApexRedirect(new Request("https://www.panamericafleet.com/sign-in/")), null);
   const headers = source("public/_headers");
-  assert.match(headers, /\/sign-in\/\n  X-Robots-Tag: noindex/);
+  assert.doesNotMatch(headers, /^\/sign-in\/\n/m);
   assert.match(headers, /\/sign-in\/\*\n  X-Robots-Tag: noindex/);
 });
 

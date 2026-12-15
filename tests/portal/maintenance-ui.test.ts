@@ -133,7 +133,8 @@ describe("maintenance UI", () => {
     assert.match(lines[7], /Admin #7/);
     const eastern = formatEastern("2026-12-15T05:00:00.000Z");
     assert.match(eastern, /Dec 15, 2026/);
-    assert.match(eastern, /12:00 AM/);
+    assert.match(eastern, /12:00 AM ET$/);
+    assert.match(lines[0], / ET /);
     const html = render(
       createElement(MaintenancePanelView, {
         state: {

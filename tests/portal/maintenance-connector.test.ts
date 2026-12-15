@@ -262,3 +262,48 @@ describe("maintenance connector and record-expense", () => {
     assert.equal(calls.some((entry) => entry.path.includes("/expenses")), false);
   });
 });
+
+
+describe("record-expense idempotency key reuse", () => {
+  test("the same key with a different amount, date or note is 409 and saves nothing; the same payload is reused", async () => {
+    const db = createMemoryD1();
+    const env = envFor(db);
+    const carId = await seedCar(db, "M5-KEY", "5YJ3E1EA7MF000054");
+    const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, {
+      title: "Wipers",
+      category: "other",
+    });
+    assert.equal(created.status, 201, created.text);
+    const itemId = (created.data?.item as { id: number }).id;
+    const path = `/api/portal/admin/maintenance/${itemId}/record-expense`;
+    const body = { entryDate: "2026-12-02", amountCents: 2500, note: "Wipers", idempotencyKey: "reuse-key-00000002" };
+    const first = await call(env, "POST", path, body);
+    assert.equal(first.status, 201, first.text);
+    const expenseId = (first.data?.expense as { id: number }).id;
+
+    for (const changed of [{ amountCents: 2600 }, { entryDate: "2026-12-03" }, { note: "Wiper blades" }]) {
+      const again = await call(env, "POST", path, { ...body, ...changed });
+      assert.equal(again.status, 409, again.text);
+      assert.equal((again.data as { reason?: string }).reason, "idempotency_key_reused");
+      assert.equal(await expenseCount(db), 1);
+    }
+    const amount = await db.prepare(`SELECT amount_cents FROM expenses WHERE id = ?`).bind(expenseId).first<{ amount_cents: number }>();
+    assert.equal(Number(amount?.amount_cents), 2500);
+
+    const same = await call(env, "POST", path, body);
+    assert.equal(same.status, 200, same.text);
+    assert.equal((same.data?.expense as { id: number }).id, expenseId);
+    assert.equal((same.data as { reused?: boolean }).reused, true);
+    assert.equal(await expenseCount(db), 1);
+  });
+
+  test("the record-expense helper explains a reused key", async () => {
+    const result = await recordExpenseThenLink(
+      async () => ({ ok: false, status: 409, data: { reason: "idempotency_key_reused" } as never }),
+      { carId: 2, itemId: 4, entryDate: "2026-12-02", amount: "26.00", note: "Wipers", idempotencyKey: KEY }
+    );
+    assert.equal(result.ok, false);
+    assert.match((result as { message: string }).message, /different date, amount or note/);
+  });
+});
+
