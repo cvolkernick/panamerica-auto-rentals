@@ -105,12 +105,12 @@ export function maintenanceExpensePrefill(item: Pick<MaintenanceItemJson, "title
 }
 
 /**
- * Off until create-and-link is idempotent. While this is false, the maintenance panel
- * does not render a control that can create an expense.
+ * On. Record expense posts one idempotent route: the expense and its link commit together,
+ * and the same idempotency key on a retry returns the first expense.
  */
-export const MAINTENANCE_RECORD_EXPENSE_ENABLED = false;
+export const MAINTENANCE_RECORD_EXPENSE_ENABLED = true;
 
-export const LINK_FAILED_MESSAGE = "Expense saved, link failed, retry link.";
+export const LINK_FAILED_MESSAGE = "Expense saved and linked. The receipt did not save. Retry to attach it.";
 
 type Caller = (
   path: string,
@@ -118,31 +118,27 @@ type Caller = (
 ) => Promise<{ ok: boolean; status: number; data: { id?: number; expense?: { id: number } } | null }>;
 
 /**
- * Posts the existing admin expense route, then the maintenance link route.
- * A failed link leaves the expense in place. This function never writes money itself.
+ * One admin route creates the expense and the link. The caller keeps idempotencyKey until
+ * this succeeds, so a retry cannot insert a second expense.
  */
 export async function recordExpenseThenLink(
   call: Caller,
-  input: { carId: number; itemId: number; entryDate: string; amount: string; note: string }
+  input: { carId: number; itemId: number; entryDate: string; amount: string; note: string; idempotencyKey: string }
 ): Promise<{ ok: true; expenseId: number } | { ok: false; expenseSaved: boolean; message: string }> {
   const amountCents = dollarsToCents(input.amount);
   if (amountCents === null) return { ok: false, expenseSaved: false, message: "Enter an amount greater than zero." };
-  const saved = await call(`/api/portal/admin/cars/${input.carId}/expenses`, {
+  const saved = await call(`/api/portal/admin/maintenance/${input.itemId}/record-expense`, {
     method: "POST",
     body: {
       entryDate: input.entryDate,
-      category: "maintenance",
       amountCents,
       note: input.note,
+      idempotencyKey: input.idempotencyKey,
+      documentKind: "receipt",
     },
   });
   const expenseId = saved.data?.expense?.id ?? saved.data?.id;
   if (!saved.ok || !expenseId) return { ok: false, expenseSaved: false, message: "Could not save the expense." };
-  const linked = await call(`/api/portal/admin/maintenance/${input.itemId}/links`, {
-    method: "POST",
-    body: { linkType: "expense", targetId: expenseId, documentKind: "receipt" },
-  });
-  if (!linked.ok) return { ok: false, expenseSaved: true, message: LINK_FAILED_MESSAGE };
   return { ok: true, expenseId };
 }
 

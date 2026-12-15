@@ -20,6 +20,10 @@
  * - Business financials: GET /business-financials, read-only, full and read tokens only (scope business_financials:read).
  *   Returns the admin page's rollups through the same businessFinancials() code and omits the free-text expenses[] and
  *   revenues[] lists. The expense, payout and ops payout tokens get 403.
+ * - Maintenance (maintenance-routes.ts): list, read, create, update, note, link and unlink.
+ *   Full token reads and writes. Read token is GET only. Expense, payout and ops payout tokens
+ *   get 403 maintenance_token_scope before D1. No reopen, no delete, no reimbursement link.
+ *   Writes are maintenance_item_events, not team_write_log.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -58,6 +62,7 @@ import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expe
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
 import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
+import { isTeamMaintenancePath, routeTeamMaintenance } from "./maintenance-routes";
 import { businessFinancials, isMissingBusinessTable, parseBusinessPeriod } from "./business-financials";
 export { noteLooksLikePii };
 import { carStatement } from "./statement-store";
@@ -170,8 +175,8 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read",
-  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read,maintenance:read,maintenance:write",
+  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read,maintenance:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt",
   payout: "owner_fleet_statement:read,owner_payouts:create",
@@ -268,6 +273,19 @@ async function authorize(
   }
   if (scope === "read" && !readTokenAllows(request.method)) {
     return json({ error: "read_only_token", reason: "This token is read-only. Only GET is allowed." }, 403);
+  }
+  if (
+    (scope === "expense" || scope === "payout" || scope === "ops_payout") &&
+    isTeamMaintenancePath(`${TEAM_PREFIX}${rest}`)
+  ) {
+    return json(
+      {
+        error: "forbidden",
+        reason: "maintenance_token_scope",
+        detail: "Maintenance needs the full team token, or the read token for GET. Nothing was read or saved.",
+      },
+      403
+    );
   }
   if (scope === "payout" || scope === "ops_payout") {
     const method = request.method.toUpperCase();
@@ -525,6 +543,11 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (auth instanceof Response) return auth;
   const agent = auth.agent;
   const method = request.method.toUpperCase();
+
+  if (isTeamMaintenancePath(path)) {
+    const maintenance = await routeTeamMaintenance(request, db, path, method, agent);
+    return maintenance ?? notFound();
+  }
 
   if (isOwnerPath(rest)) return handleTeamOwnerRoute(request, db, rest, agent, auth.scope === "ops_payout");
   if (isTeamRenterChargePath(rest)) {

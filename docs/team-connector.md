@@ -240,6 +240,20 @@ and stages nothing.
 2. Deploy `main` the normal way. No new secret: the routes use the existing `PORTAL_TEAM_TOKEN`.
 3. Check: `GET /whoami` (full token) lists `trip_imports:write`; payout and ops payout tokens get `403 payout_token_scope` on `GET /imports/1`.
 
+## Maintenance
+
+Full team token: list, read, create, update, note, link, and unlink maintenance items.
+
+- `GET /maintenance` and `GET /cars/:id/maintenance` use the same filters as the admin list (`status`, `priority`, `carId`, `managerId`, `assignedManagerId`, `rentalImpact`, `overdue=1`, `needsRecord=1`).
+- `GET /maintenance/:itemId` returns the item, its events, and resolved links.
+- `POST /cars/:id/maintenance`, `PATCH /maintenance/:itemId` (`expectedVersion`), `POST /maintenance/:itemId/notes`.
+- `POST /maintenance/:itemId/links` links an existing expense or expense-request entry. A reimbursement link is `409` `connector_reimbursement` and the reimbursement row is not read.
+- `DELETE /maintenance/:itemId/links/:linkId` soft-unlinks.
+
+The read token can GET those routes. Any other method is `403` `read_only_token`. The expense, payout, and ops payout tokens are `403` `maintenance_token_scope` before D1, including GET. There is no reopen and no delete. Maintenance writes are `maintenance_item_events`, not `team_write_log`.
+
+MCP tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
+
 ## Admin docs page
 
 `/admin/connector/` shows what the connector can and can't do. The static page is only a loader. After the admin session check it fetches `GET /api/portal/admin/connector-capabilities`, which goes through the same server-side admin check as the other admin APIs: 401 when signed out (the team token does not count), 403 for non-admins.

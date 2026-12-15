@@ -208,9 +208,9 @@ describe("maintenance UI", () => {
     assert.match(html, /data-needs-record/);
     assert.match(html, /removed/);
     assert.match(html, /receipt on file/);
-    assert.equal(MAINTENANCE_RECORD_EXPENSE_ENABLED, false);
-    assert.equal(html.includes("data-record-expense"), false);
-    assert.equal(html.includes("Record expense"), false);
+    assert.equal(MAINTENANCE_RECORD_EXPENSE_ENABLED, true);
+    assert.match(html, /data-record-expense/);
+    assert.match(html, /Record expense/);
     assert.match(html, /Kept title/);
     assert.match(html, /still in the form/);
     const reportedOptions = nextStatuses("reported", "admin");

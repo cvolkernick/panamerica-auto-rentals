@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-12",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read",
+  updated: "2026-12-15",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -174,6 +174,29 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     access: "read",
     summary: "Read recent connector writes with the agent name, action, before and after.",
   },
+  {
+    name: "panam_list_maintenance",
+    access: "read",
+    summary: "List maintenance items and the fleet summary. Full or read token. Filters: status, priority, car, manager, assignee, impact, overdue, needs record.",
+  },
+  { name: "panam_get_maintenance", access: "read", summary: "Read one maintenance item with its activity and linked records." },
+  {
+    name: "panam_add_maintenance",
+    access: "write",
+    summary: "Full token: add a maintenance item on a car. Source is connector. No owner name or email.",
+  },
+  {
+    name: "panam_update_maintenance",
+    access: "write",
+    summary: "Full token: edit a maintenance item or move its status. Send the version you read. Cannot reopen.",
+  },
+  { name: "panam_add_maintenance_note", access: "write", summary: "Full token: append a note. Notes stay on the item." },
+  {
+    name: "panam_link_maintenance",
+    access: "write",
+    summary: "Full token: link an existing expense or request line. Does not create an expense and cannot link a reimbursement.",
+  },
+  { name: "panam_unlink_maintenance", access: "write", summary: "Full token: soft-unlink a maintenance record. The expense or request line stays." },
 ];
 
 /** Things the connector refuses or does not have. Keep each one true of the current code. */
@@ -194,6 +217,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Guest names, emails, phone numbers or addresses from trip import CSVs. Import responses carry trip, car and money fields only.",
   "Business financials line items: the free-text expense and revenue entries the admin keeps (names, notes). The connector reads monthly rollups only, and never writes business financials.",
   "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
+  "Maintenance for the expense, payout, or ops payout token. Reopening a maintenance item, deleting one, or linking a reimbursement.",
 ];
 
 /** Rules every write follows. */
@@ -210,6 +234,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "Trip imports need the full team token. A preview writes no trips; commit is refused while any row is unmatched or ambiguous, skips closed periods and retired cars, and updates a trip already imported instead of adding it.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
+  "Maintenance writes are audit events on the item, not team write-log rows. The expense, payout, and ops payout tokens are refused before any read. A read token can list and get items only. Linking does not create or change an expense.",
 ];
 
 /** JSON body for GET /api/portal/admin/connector-capabilities (admin session only). */

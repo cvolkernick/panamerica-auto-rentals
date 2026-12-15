@@ -456,7 +456,11 @@ describe("maintenance migration 0036", () => {
     const files = readdirSync(migrationsDir())
       .filter((name) => name.endsWith(".sql"))
       .sort();
-    assert.deepEqual(files, [...Object.keys(PRIOR_MIGRATION_SHA256), MIGRATION].sort());
+    assert.deepEqual(files, [...Object.keys(PRIOR_MIGRATION_SHA256), MIGRATION, "0037_expense_idempotency.sql"].sort());
+    const idempotency = createHash("sha256")
+      .update(readFileSync(join(migrationsDir(), "0037_expense_idempotency.sql")))
+      .digest("hex");
+    assert.equal(idempotency, "a63e8b8d96e7cca8c2911fc57fd1443c2a4e8f3bc32904ed39c8fd99460881e6");
     assert.equal(files.includes("0020_anything.sql"), false);
     assert.equal(files.includes("0024_anything.sql"), false);
     for (const [name, expected] of Object.entries(PRIOR_MIGRATION_SHA256)) {
