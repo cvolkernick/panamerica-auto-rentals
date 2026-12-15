@@ -774,6 +774,19 @@ describe("manager view authz", () => {
         assert.equal(res.status, 405, `${method} ${path}`);
       }
     }
+    // Maintenance on a currently managed car is the only non-GET exception (Chris, 2026-12-12).
+    const ben = as(f.env, OTHER_EMAIL);
+    const maintenance = await call(ben, "POST", `/api/portal/manager/cars/${f.handedOver}/maintenance`, {
+      title: "Open item",
+      category: "tires",
+    });
+    assert.notEqual(maintenance.status, 405);
+    assert.equal(maintenance.status, 201, maintenance.text);
+    const ended = await call(mia, "POST", `/api/portal/manager/cars/${f.handedOver}/maintenance`, {
+      title: "Past window",
+      category: "tires",
+    });
+    assert.equal(ended.status, 404);
     for (const table of ["expenses", "trips", "car_ledger", "payouts"]) {
       assert.equal(Number((await first<{ n: number }>(f.env, `SELECT COUNT(*) AS n FROM ${table}`))?.n), 0, table);
     }

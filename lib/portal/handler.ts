@@ -38,6 +38,7 @@ import { guardConflictCode } from "./car-history";
 import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCsrf } from "./login";
 import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
+import { routeAdminMaintenance } from "./maintenance-routes";
 import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
@@ -395,6 +396,9 @@ async function routeAdmin(
   method: string,
   actorId: number
 ): Promise<Response> {
+  const maintenance = await routeAdminMaintenance(request, db, path, method, actorId);
+  if (maintenance) return maintenance;
+
   if (path === "/api/portal/admin/connector-capabilities") {
     if (method !== "GET") return methodNotAllowed("GET");
     return json(connectorCapabilitiesJson());

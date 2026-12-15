@@ -9,8 +9,8 @@
  * The acting user id is owners.id (there is no users table). Connector writers pass teamActorId()
  * plus the X-Agent-Name and token scope; this module does not invent an account.
  *
- * Category list and priority wording are the spec defaults. Helm's S0 confirmation was not in the
- * issue when S1 was written. Enums stay fixed if the wording changes.
+ * Categories stay the 13 spec defaults (Helm S0, issue 1462, 2026-12-14). Priority wording and the
+ * suggested due dates are Helm's: p0 today, p1 today+3, p2 today+14, p3 none. Enums stay fixed.
  */
 import type { D1Prepared, PortalD1 } from "./d1";
 import { json } from "./http";
@@ -93,19 +93,19 @@ export type MaintenanceSource = (typeof MAINTENANCE_SOURCES)[number];
 export const MAINTENANCE_ACTOR_TYPES = ["admin", "manager", "connector"] as const;
 export type MaintenanceActorType = (typeof MAINTENANCE_ACTOR_TYPES)[number];
 
-/** Spec defaults. Helm may refine the sentences; the p0–p3 enums stay. */
+/** Helm S0 wording (2026-12-14). The p0–p3 enums stay fixed. */
 export const PRIORITY_DEFINITIONS: Record<MaintenancePriority, string> = {
-  p0: "Safety-critical. The car does not go out. Target same day.",
-  p1: "High. Within 7 days. May rent with caution.",
-  p2: "Normal. Within 30 days.",
-  p3: "Low or cosmetic.",
+  p0: "Safety problem, or the car can't be rented. Pull it now; rental impact is do_not_rent.",
+  p1: "Fix before the next trip or within 72 hours. May rent only with caution.",
+  p2: "Schedule within about 2 weeks.",
+  p3: "Nice to have, cosmetic, or just watching.",
 };
 
-/** Days added to today (Eastern) for the form's suggested due date. P3 has no suggestion. */
+/** Days added to today (Eastern) for the form's suggested due date. P3 has no suggestion. Helm S0. */
 export const SUGGESTED_DUE_DAYS: Record<MaintenancePriority, number | null> = {
   p0: 0,
-  p1: 7,
-  p2: 30,
+  p1: 3,
+  p2: 14,
   p3: null,
 };
 

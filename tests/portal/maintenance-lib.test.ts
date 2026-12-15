@@ -335,8 +335,8 @@ describe("maintenance summary and triage", () => {
     assert.deepEqual(sql.results.map((row) => row.id), expected);
 
     assert.equal(suggestedDueDate("p0", "2026-01-31"), "2026-01-31");
-    assert.equal(suggestedDueDate("p1", "2026-01-31"), "2026-02-07");
-    assert.equal(suggestedDueDate("p2", "2026-01-31"), "2026-03-02");
+    assert.equal(suggestedDueDate("p1", "2026-01-31"), "2026-02-03");
+    assert.equal(suggestedDueDate("p2", "2026-01-31"), "2026-02-14");
     assert.equal(suggestedDueDate("p3", "2026-01-31"), null);
     assert.equal(addIsoDays("2026-12-14", 7), "2026-12-21");
     assert.equal(capMaintenanceList([1, 2]).truncated, false);
@@ -689,6 +689,11 @@ describe("maintenance docs", () => {
     assert.match(doc, /migration_pending/);
     assert.match(doc, /teamActorId/);
     assert.match(doc, /does not approve or pay/i);
+    const role = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../docs/manager-role.md"), "utf8");
+    assert.match(role, /2026-12-12/);
+    assert.match(role, /maintenance/i);
+    assert.match(role, /read-only/);
+    assert.match(role, /Every other manager route stays read-only/);
   });
 });
 
