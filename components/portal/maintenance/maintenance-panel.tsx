@@ -1,0 +1,282 @@
+"use client";
+
+import { useEffect, useState, type FormEvent } from "react";
+
+import { portalRequest } from "@/components/portal/api";
+import { MaintenanceDetail } from "@/components/portal/maintenance/maintenance-detail";
+import { MaintenanceForm, blankMaintenanceForm, type MaintenanceFormValues } from "@/components/portal/maintenance/maintenance-form";
+import { MaintenanceRow } from "@/components/portal/maintenance/maintenance-row";
+import { MaintenanceSummary } from "@/components/portal/maintenance/maintenance-summary";
+import { isTerminal, MAINTENANCE_RECORD_EXPENSE_ENABLED, type MaintenanceStatus } from "@/lib/portal/maintenance-display";
+import type { MaintenanceDetailJson, MaintenanceItemJson, MaintenanceListJson } from "@/lib/portal/types";
+
+export type MaintenanceView =
+  | { kind: "loading" }
+  | { kind: "error" }
+  | { kind: "migration_pending" }
+  | { kind: "ready"; list: MaintenanceListJson; detail: MaintenanceDetailJson | null };
+
+export function MaintenancePanelView({
+  state,
+  actor,
+  today,
+  adding,
+  form,
+  formErrors,
+  formMessage,
+  canRecordExpense,
+  canReopen,
+  apiBase,
+  onToggleAdd,
+  onForm,
+  onCreate,
+  onSelect,
+  onStatus,
+  onChanged,
+}: {
+  state: MaintenanceView;
+  actor: "admin" | "manager";
+  today: string;
+  adding: boolean;
+  form: MaintenanceFormValues;
+  formErrors: Record<string, string>;
+  formMessage: string;
+  canRecordExpense: boolean;
+  canReopen: boolean;
+  apiBase: string;
+  onToggleAdd: () => void;
+  onForm: (values: MaintenanceFormValues) => void;
+  onCreate: (event: FormEvent) => void;
+  onSelect: (id: number) => void;
+  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
+  onChanged: () => void;
+}) {
+  return (
+    <section className="mt-14" aria-labelledby="maintenance-title" data-maintenance-panel>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="maintenance-title" className="text-2xl font-bold text-white">
+          Maintenance
+        </h2>
+        {state.kind === "ready" ? (
+          <button type="button" className="text-sm text-gold hover:underline" onClick={onToggleAdd}>
+            {adding ? "Close" : "Add item"}
+          </button>
+        ) : null}
+      </div>
+      {state.kind === "loading" ? <p className="mt-4 text-base text-white/70">Loading maintenance.</p> : null}
+      {state.kind === "error" ? (
+        <p className="mt-4 text-base text-white/70" data-maintenance-error>
+          Could not load maintenance.
+        </p>
+      ) : null}
+      {state.kind === "migration_pending" ? (
+        <p className="mt-4 text-base text-white/70" data-maintenance-pending>
+          Maintenance is not available yet. The database update has not been applied.
+        </p>
+      ) : null}
+      {state.kind === "ready" ? (
+        <div className="mt-6 grid gap-6">
+          <MaintenanceSummary summary={state.list.summary} />
+          {adding ? (
+            <MaintenanceForm
+              values={form}
+              errors={formErrors}
+              message={formMessage}
+              today={today}
+              submitting={false}
+              onChange={onForm}
+              onSubmit={onCreate}
+            />
+          ) : null}
+          <OpenList items={state.list.items.filter((item) => !isTerminal(item.status))} actor={actor} selectedId={state.detail?.item.id ?? null} onSelect={onSelect} onStatus={onStatus} />
+          <History items={state.list.items.filter((item) => isTerminal(item.status))} actor={actor} selectedId={state.detail?.item.id ?? null} onSelect={onSelect} onStatus={onStatus} />
+          {state.detail ? (
+            <MaintenanceDetail
+              detail={state.detail}
+              today={today}
+              canRecordExpense={canRecordExpense}
+              canReopen={canReopen}
+              apiBase={apiBase}
+              onChanged={onChanged}
+            />
+          ) : null}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+function OpenList({
+  items,
+  actor,
+  selectedId,
+  onSelect,
+  onStatus,
+}: {
+  items: MaintenanceItemJson[];
+  actor: "admin" | "manager";
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
+}) {
+  if (items.length === 0) {
+    return (
+      <p className="text-base text-white/70" data-maintenance-empty>
+        No open maintenance items.
+      </p>
+    );
+  }
+  return (
+    <div className="grid gap-3" data-maintenance-open>
+      {items.map((item) => (
+        <MaintenanceRow
+          key={item.id}
+          item={item}
+          actor={actor}
+          selected={item.id === selectedId}
+          onSelect={() => onSelect(item.id)}
+          onStatus={(status) => onStatus(item, status)}
+        />
+      ))}
+    </div>
+  );
+}
+
+function History({
+  items,
+  actor,
+  selectedId,
+  onSelect,
+  onStatus,
+}: {
+  items: MaintenanceItemJson[];
+  actor: "admin" | "manager";
+  selectedId: number | null;
+  onSelect: (id: number) => void;
+  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
+}) {
+  if (items.length === 0) return null;
+  return (
+    <details data-maintenance-history>
+      <summary className="cursor-pointer text-sm text-white/70">Completed and canceled</summary>
+      <div className="mt-3 grid gap-3">
+        {items.map((item) => (
+          <MaintenanceRow
+            key={item.id}
+            item={item}
+            actor={actor}
+            selected={item.id === selectedId}
+            onSelect={() => onSelect(item.id)}
+            onStatus={(status) => onStatus(item, status)}
+          />
+        ))}
+      </div>
+    </details>
+  );
+}
+
+export function MaintenancePanel({
+  apiBase,
+  carId,
+  actor,
+  today,
+}: {
+  apiBase: string;
+  carId: number;
+  actor: "admin" | "manager";
+  today: string;
+}) {
+  const [state, setState] = useState<MaintenanceView>({ kind: "loading" });
+  const [adding, setAdding] = useState(false);
+  const [form, setForm] = useState(() => blankMaintenanceForm(today));
+  const [formErrors, setFormErrors] = useState<Record<string, string>>({});
+  const [formMessage, setFormMessage] = useState("");
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const list = await portalRequest<MaintenanceListJson>(`${apiBase}/cars/${carId}/maintenance?status=all`);
+      if (cancelled) return;
+      if (list.status === 409 && list.error?.reason === "migration_pending") {
+        setState({ kind: "migration_pending" });
+        return;
+      }
+      if (!list.ok || !list.data) {
+        setState({ kind: "error" });
+        return;
+      }
+      let detail: MaintenanceDetailJson | null = null;
+      if (selectedId !== null) {
+        const loaded = await portalRequest<MaintenanceDetailJson>(`${apiBase}/maintenance/${selectedId}`);
+        if (loaded.ok && loaded.data) detail = loaded.data;
+      }
+      if (!cancelled) setState({ kind: "ready", list: list.data, detail });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [apiBase, carId, reload, selectedId]);
+
+  async function onCreate(event: FormEvent) {
+    event.preventDefault();
+    const saved = await portalRequest<{ item: MaintenanceItemJson }>(`${apiBase}/cars/${carId}/maintenance`, {
+      method: "POST",
+      body: {
+        title: form.title,
+        category: form.category,
+        priority: form.priority,
+        rentalImpact: form.rentalImpact,
+        dueDate: form.dueDate || null,
+        description: form.description || null,
+      },
+    });
+    if (!saved.ok) {
+      setFormErrors(saved.error?.fields ?? {});
+      setFormMessage("Could not save. Your entry is still in the form.");
+      return;
+    }
+    setForm(blankMaintenanceForm(today));
+    setFormErrors({});
+    setFormMessage("");
+    setAdding(false);
+    setReload((value) => value + 1);
+  }
+
+  async function onStatus(item: MaintenanceItemJson, status: MaintenanceStatus) {
+    const body: Record<string, unknown> = { status, expectedVersion: item.version };
+    if (status === "completed") body.completedDate = today;
+    if (status === "canceled") body.resolutionNote = "Canceled from the car panel.";
+    if (status === "blocked") body.blockedReason = "Blocked from the car panel.";
+    if (status === "quoted" && item.estimateCents === null) body.estimateCents = 0;
+    if (status === "assigned" && item.assignedManagerId) body.assignedManagerId = item.assignedManagerId;
+    const saved = await portalRequest(`${apiBase}/maintenance/${item.id}`, { method: "PATCH", body });
+    if (!saved.ok) {
+      setFormMessage(saved.error?.fields ? Object.values(saved.error.fields).join(" ") : "Could not update the status.");
+      return;
+    }
+    setReload((value) => value + 1);
+  }
+
+  return (
+    <MaintenancePanelView
+      state={state}
+      actor={actor}
+      today={today}
+      adding={adding}
+      form={form}
+      formErrors={formErrors}
+      formMessage={formMessage}
+      canRecordExpense={actor === "admin" && MAINTENANCE_RECORD_EXPENSE_ENABLED}
+      canReopen={actor === "admin"}
+      apiBase={apiBase}
+      onToggleAdd={() => setAdding((value) => !value)}
+      onForm={setForm}
+      onCreate={onCreate}
+      onSelect={(id) => setSelectedId(id)}
+      onStatus={onStatus}
+      onChanged={() => setReload((value) => value + 1)}
+    />
+  );
+}
