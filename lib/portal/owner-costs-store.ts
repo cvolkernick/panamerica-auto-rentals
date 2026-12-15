@@ -1,6 +1,7 @@
 /**
  * FE-81 "My costs": storage and owner-only routes for owner_private_costs (migration 0029).
  *
+ *   GET    /api/portal/fleet/my-costs?month=YYYY-MM      Overview: the month's costs summed across all the owner's cars
  *   GET    /api/portal/cars/:id/my-costs?month=YYYY-MM   entries, the month's costs, lifetime after-costs ROI
  *   POST   /api/portal/cars/:id/my-costs                 add an entry
  *   PATCH  /api/portal/cars/:id/my-costs/:entryId        correct an entry in place (any field)
@@ -270,6 +271,40 @@ export async function ownerCostsSummary(
   };
 }
 
+/**
+ * Overview "Your costs" (Chris GO 2026-12-15): the owner's own costs for one month, summed across ALL their
+ * cars. Same rules as the car page's My costs panel (occurrencesInRange inside monthCostRange, which clamps
+ * to the month, the owner's window on the car and today), applied once per ownership window so a car the
+ * owner held twice counts each period once. Owner-scoped by owner_id like everything else in this file.
+ * It is a separate read: the Overview analytics, statements, payouts, fees and manager pay never see it.
+ */
+export type OwnerYourCostsJson = {
+  available: true;
+  month: string;
+  totalCents: number;
+  cars: { carId: number; totalCents: number }[];
+};
+
+export async function ownerYourCostsForMonth(db: PortalD1, ownerId: number, month: string, today: string): Promise<OwnerYourCostsJson> {
+  const windows = await ownerCarWindows(db, ownerId);
+  const rows = (
+    await db
+      .prepare("SELECT " + COLUMNS + " FROM owner_private_costs WHERE owner_id = ? ORDER BY car_id, start_date, id")
+      .bind(ownerId)
+      .all<Row>()
+  ).results.map(toEntry);
+  const perCar = new Map<number, number>();
+  for (const window of windows) {
+    const range = monthCostRange(month, today, window);
+    if (!range) continue;
+    const entries = rows.filter((entry) => entry.carId === window.carId);
+    const cents = sumCents(occurrencesInRange(entries, range.from, range.to));
+    perCar.set(window.carId, (perCar.get(window.carId) ?? 0) + cents);
+  }
+  const cars = [...perCar.entries()].sort((a, b) => a[0] - b[0]).map(([carId, totalCents]) => ({ carId, totalCents }));
+  return { available: true, month, totalCents: cars.reduce((t, c) => t + c.totalCents, 0), cars };
+}
+
 function constraintResponse(error: unknown): Response | null {
   const message = error instanceof Error ? error.message : String(error);
   if (/CHECK constraint failed/i.test(message)) return validationError({ body: "That cost entry is not valid." });
@@ -299,6 +334,19 @@ export async function routeOwnerCosts(
   ownerId: number,
   deps: OwnerCostsDeps = {}
 ): Promise<Response | null> {
+  if (path === "/api/portal/fleet/my-costs") {
+    if (method !== "GET") return notFound();
+    const parsedMonth = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
+    if (!parsedMonth.ok) return validationError(parsedMonth.fields);
+    const todayNow = deps.today ?? todayEastern();
+    try {
+      return json(await ownerYourCostsForMonth(db, ownerId, parsedMonth.value ?? todayNow.slice(0, 7), todayNow));
+    } catch (error) {
+      if (isMissingOwnerCostsTable(error)) return json({ available: false });
+      throw error;
+    }
+  }
+
   const match = path.match(/^\/api\/portal\/cars\/([^/]+)\/my-costs(?:\/([^/]+)(\/change-amount)?)?$/);
   if (!match) return null;
   const carId = parsePathId(match[1]);
