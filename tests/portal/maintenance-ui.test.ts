@@ -12,8 +12,8 @@ import { ManagerCarMaintenance } from "../../app/manager/manager-portal";
 import {
   activityLine,
   formatEastern,
+  MAINTENANCE_RECORD_EXPENSE_ENABLED,
   nextStatuses,
-  recordExpenseThenLink,
   suggestedDueDate,
 } from "../../lib/portal/maintenance-display";
 import type { MaintenanceDetailJson, MaintenanceEventJson, MaintenanceItemJson, MaintenanceListJson, MaintenanceSummaryJson } from "../../lib/portal/types";
@@ -92,7 +92,7 @@ function view(list: MaintenanceListJson, detail: MaintenanceDetailJson | null = 
       form: { ...blankMaintenanceForm("2026-12-14"), title: "Kept title", category: "tires" },
       formErrors: {},
       formMessage: "Could not save. Your entry is still in the form.",
-      canRecordExpense: true,
+      canRecordExpense: MAINTENANCE_RECORD_EXPENSE_ENABLED,
       canReopen: true,
       apiBase: "/api/portal/admin",
       onToggleAdd: noop,
@@ -204,7 +204,9 @@ describe("maintenance UI", () => {
     assert.match(html, /data-needs-record/);
     assert.match(html, /removed/);
     assert.match(html, /receipt on file/);
-    assert.match(html, /data-record-expense/);
+    assert.equal(MAINTENANCE_RECORD_EXPENSE_ENABLED, false);
+    assert.equal(html.includes("data-record-expense"), false);
+    assert.equal(html.includes("Record expense"), false);
     assert.match(html, /Kept title/);
     assert.match(html, /still in the form/);
     const reportedOptions = nextStatuses("reported", "admin");
@@ -217,21 +219,6 @@ describe("maintenance UI", () => {
     assert.match(view({ items: [], summary: summary(), truncated: false }, null, "migration_pending"), /data-maintenance-pending/);
     assert.equal(suggestedDueDate("p1", "2026-12-14"), "2026-12-17");
     assert.equal(suggestedDueDate("p2", "2026-12-14"), "2026-12-28");
-  });
-
-  test("record expense keeps the expense when the link fails", async () => {
-    const result = await recordExpenseThenLink(
-      async (path) => {
-        if (path.endsWith("/expenses")) return { ok: true, status: 201, data: { expense: { id: 55 } } };
-        return { ok: false, status: 404, data: null };
-      },
-      { carId: 4, itemId: 1, entryDate: "2026-12-14", amount: "12.50", note: "Rear tires" }
-    );
-    assert.equal(result.ok, false);
-    if (!result.ok) {
-      assert.equal(result.expenseSaved, true);
-      assert.equal(result.message, "Expense saved, link failed, retry link.");
-    }
   });
 
   test("admin panel sits below money and the manager panel is only on a current car", () => {

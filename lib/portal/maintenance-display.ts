@@ -103,6 +103,12 @@ export function maintenanceExpensePrefill(item: Pick<MaintenanceItemJson, "title
   return { entryDate: today, category: "maintenance" as const, note: item.title };
 }
 
+/**
+ * Off until create-and-link is idempotent. While this is false, the maintenance panel
+ * does not render a control that can create an expense.
+ */
+export const MAINTENANCE_RECORD_EXPENSE_ENABLED = false;
+
 export const LINK_FAILED_MESSAGE = "Expense saved, link failed, retry link.";
 
 type Caller = (

@@ -7,7 +7,7 @@ import { MaintenanceDetail } from "@/components/portal/maintenance/maintenance-d
 import { MaintenanceForm, blankMaintenanceForm, type MaintenanceFormValues } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceRow } from "@/components/portal/maintenance/maintenance-row";
 import { MaintenanceSummary } from "@/components/portal/maintenance/maintenance-summary";
-import { isTerminal, type MaintenanceStatus } from "@/lib/portal/maintenance-display";
+import { isTerminal, MAINTENANCE_RECORD_EXPENSE_ENABLED, type MaintenanceStatus } from "@/lib/portal/maintenance-display";
 import type { MaintenanceDetailJson, MaintenanceItemJson, MaintenanceListJson } from "@/lib/portal/types";
 
 export type MaintenanceView =
@@ -268,7 +268,7 @@ export function MaintenancePanel({
       form={form}
       formErrors={formErrors}
       formMessage={formMessage}
-      canRecordExpense={actor === "admin"}
+      canRecordExpense={actor === "admin" && MAINTENANCE_RECORD_EXPENSE_ENABLED}
       canReopen={actor === "admin"}
       apiBase={apiBase}
       onToggleAdd={() => setAdding((value) => !value)}

@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   LINK_FAILED_MESSAGE,
+  MAINTENANCE_RECORD_EXPENSE_ENABLED,
   maintenanceExpensePrefill,
   recordExpenseThenLink,
 } from "@/lib/portal/maintenance-display";
@@ -131,7 +132,7 @@ export function MaintenanceLinks({
           ))}
         </ul>
       )}
-      {canRecordExpense ? (
+      {canRecordExpense && MAINTENANCE_RECORD_EXPENSE_ENABLED ? (
         <form className="mt-4 grid gap-3" data-record-expense onSubmit={onSubmit}>
           <p className="text-sm text-white/70">Record expense for this item. Category is maintenance. Linking does not approve or pay it.</p>
           <PortalField id={`expense-date-${item.id}`} label="Date">
