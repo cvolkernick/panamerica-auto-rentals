@@ -15,6 +15,8 @@ import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
 import { CHART, chartGeometry } from "@/lib/portal/owner-overview-chart";
+import { netAfterCostsCents } from "@/lib/portal/owner-costs";
+import type { OwnerYourCostsJson } from "@/lib/portal/owner-costs-store";
 
 function adrText(cents: number | null): string {
   return cents === null ? "—" : formatUsdFromCents(cents);
@@ -187,7 +189,30 @@ function Vehicles({ data }: { data: OwnerOverviewJson }) {
   );
 }
 
-export function OwnerOverviewView({ data }: { data: OwnerOverviewJson }) {
+/**
+ * "Your costs" and "Net after your costs" (FE-112): the owner's own My costs for the month, summed across their
+ * cars, and Net to owner minus them. Their own numbers only: Net to owner and the Expenses tile above are never
+ * changed. Like the other tiles it shows $0.00 when there are no costs; it is absent only while loading or
+ * before the My costs migration exists (yourCosts null).
+ */
+function YourCosts({ data, yourCosts }: { data: OwnerOverviewJson; yourCosts: OwnerYourCostsJson }) {
+  const costs = yourCosts.totalCents;
+  const net = netAfterCostsCents(data.kpis.ownerNetCents, costs);
+  return (
+    <div data-your-costs className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+      <Tile label="Your costs" accent="royal" value={formatUsdFromCents(costs)} note="From My costs on your vehicles. Only you see this." />
+      <Tile
+        label="Net after your costs"
+        accent="green"
+        value={formatUsdFromCents(net)}
+        valueClassName={moneyToneClass(net)}
+        note="Net to owner minus your costs."
+      />
+    </div>
+  );
+}
+
+export function OwnerOverviewView({ data, yourCosts = null }: { data: OwnerOverviewJson; yourCosts?: OwnerYourCostsJson | null }) {
   if (!data.hasCars) {
     return <EmptyFleet />;
   }
@@ -233,6 +258,7 @@ export function OwnerOverviewView({ data }: { data: OwnerOverviewJson }) {
           />
         </Tile>
       </div>
+      {yourCosts ? <YourCosts data={data} yourCosts={yourCosts} /> : null}
       <div className="mt-6 grid gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <Chart data={data} />
         <Snapshot data={data} />
