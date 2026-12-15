@@ -14,6 +14,7 @@ import {
   type MaintenanceStatus,
 } from "./maintenance";
 import { dollarsToCents } from "./ledger";
+import { carAdminHref } from "./car-path";
 import type { MaintenanceEventJson, MaintenanceItemJson } from "./types";
 
 export { PRIORITY_DEFINITIONS, suggestedDueDate, MAINTENANCE_CATEGORIES, MAINTENANCE_PRIORITIES };
@@ -147,6 +148,46 @@ export async function recordExpenseThenLink(
 
 export function dueDateForPriority(priority: MaintenancePriority, today: string): string {
   return suggestedDueDate(priority, today) ?? "";
+}
+
+export type MaintenanceListFilters = {
+  status?: string;
+  priority?: string;
+  carId?: string;
+  managerId?: string;
+  assignedManagerId?: string;
+  rentalImpact?: string;
+  overdue?: boolean;
+  needsRecord?: boolean;
+  assignedToMe?: boolean;
+};
+
+/** Query string for the maintenance list routes. Empty values are omitted. */
+export function maintenanceListQuery(filters: MaintenanceListFilters): string {
+  const params = new URLSearchParams();
+  for (const key of ["status", "priority", "carId", "managerId", "assignedManagerId", "rentalImpact"] as const) {
+    const value = filters[key];
+    if (value) params.set(key, value);
+  }
+  if (filters.overdue) params.set("overdue", "1");
+  if (filters.needsRecord) params.set("needsRecord", "1");
+  if (filters.assignedToMe) params.set("assignedToMe", "1");
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+/** Cars with an open do-not-rent item, one row per car, first-seen order. */
+export function doNotRentCars(items: readonly MaintenanceItemJson[]): { carId: number; carLabel: string; href: string }[] {
+  const seen = new Map<number, string>();
+  for (const item of items) {
+    if (showDoNotRent(item) && !seen.has(item.carId)) seen.set(item.carId, item.carLabel);
+  }
+  return [...seen].map(([carId, carLabel]) => ({ carId, carLabel, href: carHrefFromLabel(carId, carLabel) }));
+}
+
+export function carHrefFromLabel(carId: number, carLabel: string): string {
+  const match = carLabel.match(/\(([^)]+)\)\s*$/);
+  return carAdminHref({ id: carId, licensePlate: match?.[1] ?? "" });
 }
 
 export type { MaintenanceCategory, MaintenancePriority, MaintenanceStatus };
