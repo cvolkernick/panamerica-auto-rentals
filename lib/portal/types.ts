@@ -174,3 +174,100 @@ export type StatementHistoryJson = CarStatementJson["history"][number];
 export type PayoutJson = ReturnType<typeof import("./statement-store").payoutJson>;
 
 export type ManagerLedgerJson = Awaited<ReturnType<typeof import("./manager-ledger").managerLedgerReport>>;
+
+/**
+ * Maintenance JSON. User ids are owners.id. No owner name, owner email, or guest data.
+ * actorLabel is "Admin", the manager's name, or "connector: <agent>".
+ */
+export type MaintenanceItemJson = {
+  id: number;
+  carId: number;
+  carLabel: string;
+  title: string;
+  description: string | null;
+  category: import("./maintenance").MaintenanceCategory;
+  priority: import("./maintenance").MaintenancePriority;
+  rentalImpact: import("./maintenance").MaintenanceImpact;
+  status: import("./maintenance").MaintenanceStatus;
+  assignedManagerId: number | null;
+  assigneeName: string | null;
+  /** True when the assignee is set and is not the car's current open manager. */
+  assigneeDrift: boolean;
+  currentManagerId: number | null;
+  currentManagerName: string | null;
+  blockedReason: string | null;
+  dueDate: string | null;
+  scheduledDate: string | null;
+  vendor: string | null;
+  estimateCents: number | null;
+  actualCents: number | null;
+  odometerMi: number | null;
+  completedDate: string | null;
+  resolutionNote: string | null;
+  overdue: boolean;
+  needsRecord: boolean;
+  linkedTotalCents: number;
+  source: import("./maintenance").MaintenanceSource;
+  agentName: string | null;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
+  createdByUserId: number;
+  updatedByUserId: number;
+};
+
+export type MaintenanceEventJson = {
+  id: number;
+  at: string;
+  actorType: import("./maintenance").MaintenanceActorType;
+  actorUserId: number;
+  actorLabel: string;
+  actorManagerId: number | null;
+  agentName: string | null;
+  action: import("./maintenance").MaintenanceAction;
+  fromStatus: import("./maintenance").MaintenanceStatus | null;
+  toStatus: import("./maintenance").MaintenanceStatus | null;
+  changes: Record<string, [unknown, unknown]> | null;
+  noteText: string | null;
+  linkId: number | null;
+};
+
+export type MaintenanceLinkJson = {
+  id: number;
+  itemId: number;
+  linkType: import("./maintenance").MaintenanceLinkType;
+  targetId: number;
+  documentKind: import("./maintenance").MaintenanceDocumentKind;
+  snapshotCents: number;
+  snapshotDate: string;
+  /** Live amount, or null when the target is gone. */
+  amountCents: number | null;
+  date: string | null;
+  /** manager_reimbursements.status. Null for other link types. */
+  status: string | null;
+  requestStatus: string | null;
+  decision: string | null;
+  hasFile: boolean;
+  /** Set only when the viewer may open the file. Maintenance grants no extra receipt access. */
+  fileUrl: string | null;
+  missing: boolean;
+  createdAt: string;
+  createdByUserId: number;
+  unlinkedAt: string | null;
+  unlinkedByUserId: number | null;
+};
+
+export type MaintenanceSummaryJson = import("./maintenance").MaintenanceSummary;
+
+export type MaintenanceListJson = {
+  items: MaintenanceItemJson[];
+  summary: MaintenanceSummaryJson;
+  truncated: boolean;
+};
+
+export type MaintenanceDetailJson = {
+  item: MaintenanceItemJson;
+  events: MaintenanceEventJson[];
+  links: MaintenanceLinkJson[];
+  linkedTotalCents: number;
+};
