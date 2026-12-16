@@ -7,7 +7,13 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { portalInputClass } from "@/components/portal/ui";
 import { MaintenanceActivity } from "@/components/portal/maintenance/maintenance-activity";
+import { MaintenanceEditForm } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceLinks } from "@/components/portal/maintenance/maintenance-links";
+import {
+  editValuesFromItem,
+  submitMaintenanceEdit,
+  type MaintenanceEditValues,
+} from "@/lib/portal/maintenance-display";
 import type { MaintenanceDetailJson } from "@/lib/portal/types";
 
 const secondaryButton =
@@ -19,6 +25,8 @@ export function MaintenanceDetail({
   canRecordExpense,
   canReopen,
   apiBase,
+  actor,
+  viewerUserId = null,
   onChanged,
 }: {
   detail: MaintenanceDetailJson;
@@ -26,10 +34,30 @@ export function MaintenanceDetail({
   canRecordExpense: boolean;
   canReopen: boolean;
   apiBase: string;
+  actor: "admin" | "manager";
+  viewerUserId?: number | null;
   onChanged: () => void;
 }) {
   const [note, setNote] = useState("");
   const [message, setMessage] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [values, setValues] = useState<MaintenanceEditValues>(() => editValuesFromItem(detail.item));
+  const [editErrors, setEditErrors] = useState<Record<string, string>>({});
+  const [editMessage, setEditMessage] = useState("");
+  const [stale, setStale] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [seenId, setSeenId] = useState(detail.item.id);
+  const [seenVersion, setSeenVersion] = useState(detail.item.version);
+  if (seenId !== detail.item.id || seenVersion !== detail.item.version) {
+    setSeenId(detail.item.id);
+    setSeenVersion(detail.item.version);
+    setValues(editValuesFromItem(detail.item));
+    setEditErrors({});
+    setEditMessage("");
+    setStale(false);
+    setSaving(false);
+    if (seenId !== detail.item.id) setEditing(false);
+  }
 
   async function addNote(event: FormEvent) {
     event.preventDefault();
@@ -52,8 +80,56 @@ export function MaintenanceDetail({
     if (saved.ok) onChanged();
   }
 
+  async function saveEdit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    const saved = await submitMaintenanceEdit(portalRequest, {
+      apiBase,
+      itemId: detail.item.id,
+      version: detail.item.version,
+      values,
+    });
+    setSaving(false);
+    if (!saved.ok) {
+      setEditErrors(saved.feedback.fields);
+      setEditMessage(saved.feedback.message);
+      setStale(saved.feedback.kind === "stale");
+      return;
+    }
+    setEditing(false);
+    setEditMessage("");
+    setStale(false);
+    onChanged();
+  }
+
   return (
     <div className="grid gap-6 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10" data-maintenance-detail>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-white/60">Version {detail.item.version}</p>
+        <Button className={secondaryButton} type="button" data-maintenance-edit-toggle onClick={() => setEditing((open) => !open)}>
+          {editing ? "Close edit" : "Edit item"}
+        </Button>
+      </div>
+      {editing ? (
+        <MaintenanceEditForm
+          item={detail.item}
+          values={values}
+          errors={editErrors}
+          message={editMessage}
+          stale={stale}
+          submitting={saving}
+          onChange={setValues}
+          onSubmit={saveEdit}
+          onReload={onChanged}
+          onCancel={() => {
+            setEditing(false);
+            setValues(editValuesFromItem(detail.item));
+            setEditErrors({});
+            setEditMessage("");
+            setStale(false);
+          }}
+        />
+      ) : null}
       <MaintenanceActivity events={detail.events} />
       <form className="grid gap-2" onSubmit={addNote} data-maintenance-note>
         <label className="font-heading text-xs tracking-[0.16em] text-white/70 uppercase" htmlFor={`note-${detail.item.id}`}>
@@ -71,6 +147,9 @@ export function MaintenanceDetail({
         linkedTotalCents={detail.linkedTotalCents}
         today={today}
         canRecordExpense={canRecordExpense}
+        actor={actor}
+        viewerUserId={viewerUserId}
+        apiBase={apiBase}
         onChanged={onChanged}
       />
       {canReopen && (detail.item.status === "completed" || detail.item.status === "canceled") ? (

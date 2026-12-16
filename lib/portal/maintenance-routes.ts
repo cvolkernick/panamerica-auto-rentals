@@ -352,7 +352,8 @@ async function listItems(
   }
   const rows = await loadItems(db, managerCars, carId);
   const today = todayEastern();
-  const all = rows.map((row) => itemJson(row, today));
+  const totals = await loadLinkedTotals(db);
+  const all = rows.map((row) => itemJson(row, today, totals.get(Number(row.id)) ?? 0));
   const summary = maintenanceSummary(rows.map(rowSummary), today);
   const filtered = all.filter((item) => matchesFilter(item, filter, actor));
   const sorted = triageSort(
@@ -380,11 +381,12 @@ async function getItem(
   const today = todayEastern();
   const events = await loadEvents(db, itemId);
   const links = await loadLinks(db, itemId, actor);
+  const total = linkedTotalCents(links.map(linkAmount));
   const body: MaintenanceDetailJson = {
-    item: itemJson(row, today),
+    item: itemJson(row, today, total),
     events,
     links,
-    linkedTotalCents: linkedTotalCents(links.map(linkAmount)),
+    linkedTotalCents: total,
   };
   return json(body);
 }
@@ -746,7 +748,39 @@ function draftOf(row: ItemRow): MaintenanceDraft {
   };
 }
 
-function itemJson(row: ItemRow, today: string): MaintenanceItemJson {
+/**
+ * One grouped read for every list row. Same rules as linkedTotalCents on the item GET:
+ * active links only, live expense amounts, and approved request lines. Reimbursements,
+ * missing targets, and unlinked rows add nothing.
+ */
+async function loadLinkedTotals(db: PortalD1): Promise<Map<number, number>> {
+  const result = await db
+    .prepare(
+      `SELECT l.item_id AS item_id,
+              SUM(
+                CASE
+                  WHEN l.link_type = 'expense' AND e.amount_cents IS NOT NULL THEN e.amount_cents
+                  WHEN l.link_type = 'expense_request_entry'
+                   AND n.decision = 'approved'
+                   AND n.amount_cents IS NOT NULL THEN n.amount_cents
+                  ELSE 0
+                END
+              ) AS total
+       FROM maintenance_links l
+       LEFT JOIN expenses e
+         ON l.link_type = 'expense' AND e.id = l.target_id AND e.car_id = l.car_id
+       LEFT JOIN expense_request_entries n
+         ON l.link_type = 'expense_request_entry' AND n.id = l.target_id AND n.car_id = l.car_id
+       WHERE l.unlinked_at IS NULL
+       GROUP BY l.item_id`
+    )
+    .all<{ item_id: number; total: number }>();
+  const totals = new Map<number, number>();
+  for (const row of result.results) totals.set(Number(row.item_id), Number(row.total ?? 0));
+  return totals;
+}
+
+function itemJson(row: ItemRow, today: string, linkedTotal = 0): MaintenanceItemJson {
   const draft = draftOf(row);
   const activeLinks = Number(row.active_links ?? 0);
   const record = needsRecord({
@@ -786,7 +820,7 @@ function itemJson(row: ItemRow, today: string): MaintenanceItemJson {
     resolutionNote: draft.resolutionNote,
     overdue: isOpenStatus(draft.status) && draft.dueDate !== null && draft.dueDate < today,
     needsRecord: record,
-    linkedTotalCents: 0,
+    linkedTotalCents: linkedTotal,
     source: draft.source,
     agentName: draft.agentName,
     version: Number(row.version),

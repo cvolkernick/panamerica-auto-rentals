@@ -3,12 +3,18 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { Button } from "@/components/ui/button";
 import { MaintenanceDetail } from "@/components/portal/maintenance/maintenance-detail";
 import { MaintenanceForm, blankMaintenanceForm, type MaintenanceFormValues } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceRow } from "@/components/portal/maintenance/maintenance-row";
 import { MaintenanceSummary } from "@/components/portal/maintenance/maintenance-summary";
-import { isTerminal, MAINTENANCE_RECORD_EXPENSE_ENABLED, type MaintenanceStatus } from "@/lib/portal/maintenance-display";
-import type { MaintenanceDetailJson, MaintenanceItemJson, MaintenanceListJson } from "@/lib/portal/types";
+import {
+  isTerminal,
+  MAINTENANCE_RECORD_EXPENSE_ENABLED,
+  maintenanceWriteFeedback,
+  type MaintenanceStatus,
+} from "@/lib/portal/maintenance-display";
+import type { MaintenanceDetailJson, MaintenanceItemJson, MaintenanceListJson, SessionJson } from "@/lib/portal/types";
 
 export type MaintenanceView =
   | { kind: "loading" }
@@ -27,12 +33,16 @@ export function MaintenancePanelView({
   canRecordExpense,
   canReopen,
   apiBase,
+  viewerUserId = null,
+  statusMessage = "",
+  stale = false,
   onToggleAdd,
   onForm,
   onCreate,
   onSelect,
   onStatus,
   onChanged,
+  onReload,
 }: {
   state: MaintenanceView;
   actor: "admin" | "manager";
@@ -44,12 +54,16 @@ export function MaintenancePanelView({
   canRecordExpense: boolean;
   canReopen: boolean;
   apiBase: string;
+  viewerUserId?: number | null;
+  statusMessage?: string;
+  stale?: boolean;
   onToggleAdd: () => void;
   onForm: (values: MaintenanceFormValues) => void;
   onCreate: (event: FormEvent) => void;
   onSelect: (id: number) => void;
   onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
   onChanged: () => void;
+  onReload?: () => void;
 }) {
   return (
     <section className="mt-14" aria-labelledby="maintenance-title" data-maintenance-panel>
@@ -77,6 +91,21 @@ export function MaintenancePanelView({
       {state.kind === "ready" ? (
         <div className="mt-6 grid gap-6">
           <MaintenanceSummary summary={state.list.summary} />
+          {statusMessage ? (
+            <p className="text-sm text-white/80" data-maintenance-status-message>
+              {statusMessage}{" "}
+              {stale && onReload ? (
+                <Button
+                  type="button"
+                  className="h-11 border-white/25 bg-transparent px-5 font-heading tracking-[0.16em] text-white uppercase hover:bg-white/10 hover:text-white"
+                  data-maintenance-reload
+                  onClick={onReload}
+                >
+                  Reload
+                </Button>
+              ) : null}
+            </p>
+          ) : null}
           {adding ? (
             <MaintenanceForm
               values={form}
@@ -97,6 +126,8 @@ export function MaintenancePanelView({
               canRecordExpense={canRecordExpense}
               canReopen={canReopen}
               apiBase={apiBase}
+              actor={actor}
+              viewerUserId={viewerUserId}
               onChanged={onChanged}
             />
           ) : null}
@@ -191,8 +222,22 @@ export function MaintenancePanel({
   const [form, setForm] = useState(() => blankMaintenanceForm(today));
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [formMessage, setFormMessage] = useState("");
+  const [statusMessage, setStatusMessage] = useState("");
+  const [stale, setStale] = useState(false);
+  const [viewerUserId, setViewerUserId] = useState<number | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const session = await portalRequest<SessionJson>("/api/portal/session");
+      if (!cancelled && session.ok && session.data) setViewerUserId(session.data.owner.id);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -253,9 +298,13 @@ export function MaintenancePanel({
     if (status === "assigned" && item.assignedManagerId) body.assignedManagerId = item.assignedManagerId;
     const saved = await portalRequest(`${apiBase}/maintenance/${item.id}`, { method: "PATCH", body });
     if (!saved.ok) {
-      setFormMessage(saved.error?.fields ? Object.values(saved.error.fields).join(" ") : "Could not update the status.");
+      const feedback = maintenanceWriteFeedback(saved);
+      setStatusMessage(feedback.message);
+      setStale(feedback.kind === "stale");
       return;
     }
+    setStatusMessage("");
+    setStale(false);
     setReload((value) => value + 1);
   }
 
@@ -271,12 +320,20 @@ export function MaintenancePanel({
       canRecordExpense={actor === "admin" && MAINTENANCE_RECORD_EXPENSE_ENABLED}
       canReopen={actor === "admin"}
       apiBase={apiBase}
+      viewerUserId={viewerUserId}
+      statusMessage={statusMessage}
+      stale={stale}
       onToggleAdd={() => setAdding((value) => !value)}
       onForm={setForm}
       onCreate={onCreate}
       onSelect={(id) => setSelectedId(id)}
       onStatus={onStatus}
       onChanged={() => setReload((value) => value + 1)}
+      onReload={() => {
+        setStatusMessage("");
+        setStale(false);
+        setReload((value) => value + 1);
+      }}
     />
   );
 }

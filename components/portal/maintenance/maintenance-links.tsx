@@ -8,9 +8,17 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
   LINK_FAILED_MESSAGE,
+  MAINTENANCE_DOCUMENT_KINDS,
   MAINTENANCE_RECORD_EXPENSE_ENABLED,
+  blankLinkForm,
+  canUnlinkMaintenanceLink,
+  linkConflictMessage,
+  linkTypesForActor,
   maintenanceExpensePrefill,
+  maintenanceLinkBody,
+  maintenanceWriteFeedback,
   recordExpenseThenLink,
+  type MaintenanceLinkFormValues,
 } from "@/lib/portal/maintenance-display";
 import { formatUsdFromCents } from "@/lib/portal/ledger";
 import type { MaintenanceItemJson, MaintenanceLinkJson } from "@/lib/portal/types";
@@ -29,6 +37,9 @@ export function MaintenanceLinks({
   linkedTotalCents,
   today,
   canRecordExpense,
+  actor,
+  viewerUserId = null,
+  apiBase,
   onChanged,
 }: {
   item: MaintenanceItemJson;
@@ -36,6 +47,9 @@ export function MaintenanceLinks({
   linkedTotalCents: number;
   today: string;
   canRecordExpense: boolean;
+  actor: "admin" | "manager";
+  viewerUserId?: number | null;
+  apiBase: string;
   onChanged: () => void;
 }) {
   const prefill = maintenanceExpensePrefill(item, today);
@@ -46,7 +60,13 @@ export function MaintenanceLinks({
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey(item.id));
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  const [linkForm, setLinkForm] = useState<MaintenanceLinkFormValues>(blankLinkForm);
+  const [linkErrors, setLinkErrors] = useState<Record<string, string>>({});
+  const [linkMessage, setLinkMessage] = useState("");
+  const [linkStale, setLinkStale] = useState(false);
+  const [linking, setLinking] = useState(false);
   const active = links.filter((link) => !link.unlinkedAt);
+  const linkTypes = linkTypesForActor(actor);
 
   async function onSubmit(event: FormEvent) {
     event.preventDefault();
@@ -82,6 +102,47 @@ export function MaintenanceLinks({
     setSaving(false);
     setIdempotencyKey(newIdempotencyKey(item.id));
     setFile(null);
+    onChanged();
+  }
+
+  async function onLink(event: FormEvent) {
+    event.preventDefault();
+    const body = maintenanceLinkBody(linkForm);
+    if (!body.ok) {
+      setLinkErrors(body.fields);
+      setLinkMessage(Object.values(body.fields).join(" "));
+      setLinkStale(false);
+      return;
+    }
+    setLinking(true);
+    setLinkMessage("");
+    const saved = await portalRequest(`${apiBase}/maintenance/${item.id}/links`, { method: "POST", body: body.body });
+    setLinking(false);
+    if (!saved.ok) {
+      const feedback = maintenanceWriteFeedback(saved);
+      const text = saved.status === 404 ? linkConflictMessage("not_found") : feedback.message;
+      setLinkErrors(feedback.fields);
+      setLinkMessage(text);
+      setLinkStale(feedback.kind === "stale");
+      return;
+    }
+    setLinkForm(blankLinkForm());
+    setLinkErrors({});
+    setLinkMessage("");
+    setLinkStale(false);
+    onChanged();
+  }
+
+  async function onUnlink(linkId: number) {
+    setLinkMessage("");
+    const saved = await portalRequest(`${apiBase}/maintenance/${item.id}/links/${linkId}`, { method: "DELETE" });
+    if (!saved.ok) {
+      const feedback = maintenanceWriteFeedback(saved);
+      const text = saved.status === 404 ? "That link is already gone." : feedback.message;
+      setLinkMessage(text);
+      setLinkStale(feedback.kind === "stale");
+      return;
+    }
     onChanged();
   }
 
@@ -122,10 +183,95 @@ export function MaintenanceLinks({
                   " · receipt on file"
                 )
               ) : null}
+              {canUnlinkMaintenanceLink(actor, viewerUserId, link) ? (
+                <button
+                  type="button"
+                  className="ml-2 text-gold hover:underline"
+                  data-unlink={link.id}
+                  onClick={() => onUnlink(link.id)}
+                >
+                  Unlink
+                </button>
+              ) : null}
             </li>
           ))}
         </ul>
       )}
+      <form className="mt-4 grid gap-3" data-link-record onSubmit={onLink}>
+        <p className="text-sm text-white/70">Link an existing record. Linking does not approve or pay it.</p>
+        <PortalField id={`link-type-${item.id}`} label="Record type" error={linkErrors.linkType}>
+          <select
+            id={`link-type-${item.id}`}
+            className={`${portalInputClass} w-full`}
+            value={linkForm.linkType}
+            onChange={(event) => setLinkForm({ ...linkForm, linkType: event.target.value as MaintenanceLinkFormValues["linkType"] })}
+          >
+            {linkTypes.map((type) => (
+              <option key={type} value={type}>
+                {type.replaceAll("_", " ")}
+              </option>
+            ))}
+          </select>
+        </PortalField>
+        <PortalField id={`link-kind-${item.id}`} label="Document kind">
+          <select
+            id={`link-kind-${item.id}`}
+            className={`${portalInputClass} w-full`}
+            value={linkForm.documentKind}
+            onChange={(event) => setLinkForm({ ...linkForm, documentKind: event.target.value as MaintenanceLinkFormValues["documentKind"] })}
+          >
+            {MAINTENANCE_DOCUMENT_KINDS.map((kind) => (
+              <option key={kind} value={kind}>
+                {kind}
+              </option>
+            ))}
+          </select>
+        </PortalField>
+        <PortalField id={`link-target-${item.id}`} label="Record id" error={linkErrors.targetId}>
+          <Input
+            id={`link-target-${item.id}`}
+            className={portalInputClass}
+            inputMode="numeric"
+            value={linkForm.targetId}
+            onChange={(event) => setLinkForm({ ...linkForm, targetId: event.target.value })}
+          />
+        </PortalField>
+        {linkForm.linkType === "expense_request_entry" ? (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <PortalField id={`link-request-${item.id}`} label="Request id" error={linkErrors.requestId}>
+              <Input
+                id={`link-request-${item.id}`}
+                className={portalInputClass}
+                inputMode="numeric"
+                value={linkForm.requestId}
+                onChange={(event) => setLinkForm({ ...linkForm, requestId: event.target.value })}
+              />
+            </PortalField>
+            <PortalField id={`link-position-${item.id}`} label="Position" error={linkErrors.position}>
+              <Input
+                id={`link-position-${item.id}`}
+                className={portalInputClass}
+                inputMode="numeric"
+                value={linkForm.position}
+                onChange={(event) => setLinkForm({ ...linkForm, position: event.target.value })}
+              />
+            </PortalField>
+          </div>
+        ) : null}
+        {linkMessage ? (
+          <p className="text-sm text-white/80" data-link-message>
+            {linkMessage}
+          </p>
+        ) : null}
+        {linkStale ? (
+          <Button className={`${secondaryButton} w-fit`} type="button" data-maintenance-reload onClick={onChanged}>
+            Reload
+          </Button>
+        ) : null}
+        <Button className={secondaryButton} type="submit" disabled={linking} data-link-submit>
+          {linking ? "Linking" : "Link record"}
+        </Button>
+      </form>
       {canRecordExpense && MAINTENANCE_RECORD_EXPENSE_ENABLED ? (
         <form className="mt-4 grid gap-3" data-record-expense onSubmit={onSubmit}>
           <p className="text-sm text-white/70">Record expense for this item. Category is maintenance. Linking does not approve or pay it.</p>
