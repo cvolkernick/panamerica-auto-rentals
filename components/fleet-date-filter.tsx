@@ -146,7 +146,7 @@ export function FleetDateFilter({ cars }: { cars: { slug: string; card: ReactNod
         </p>
         {load.status === "failed" && (
           <p className="mt-1 text-sm text-gold" role="status">
-            Availability couldn&apos;t be loaded right now, so all cars are shown. Open a car to check its dates.
+            Availability couldn&apos;t be loaded right now, so all cars are shown. Use a car's booking link to check its dates.
           </p>
         )}
       </section>
