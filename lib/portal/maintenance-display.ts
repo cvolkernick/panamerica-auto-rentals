@@ -4,18 +4,24 @@
  */
 import {
   MAINTENANCE_CATEGORIES,
+  MAINTENANCE_DOCUMENT_KINDS,
+  MAINTENANCE_LINK_TYPES,
   MAINTENANCE_PRIORITIES,
   MAINTENANCE_STATUSES,
   PRIORITY_DEFINITIONS,
   classifyTransition,
   suggestedDueDate,
   type MaintenanceCategory,
+  type MaintenanceDocumentKind,
+  type MaintenanceImpact,
+  type MaintenanceLinkType,
   type MaintenancePriority,
   type MaintenanceStatus,
 } from "./maintenance";
-import { dollarsToCents } from "./ledger";
+import { centsToDollarInput, dollarsToCents } from "./ledger";
 import { carAdminHref } from "./car-path";
-import type { MaintenanceEventJson, MaintenanceItemJson } from "./types";
+import { MAX_ENTRY_CENTS } from "./team-store";
+import type { MaintenanceEventJson, MaintenanceItemJson, MaintenanceLinkJson } from "./types";
 
 export { PRIORITY_DEFINITIONS, suggestedDueDate, MAINTENANCE_CATEGORIES, MAINTENANCE_PRIORITIES };
 
@@ -194,4 +200,252 @@ export function carHrefFromLabel(carId: number, carLabel: string): string {
   return carAdminHref({ id: carId, licensePlate: match?.[1] ?? "" });
 }
 
-export type { MaintenanceCategory, MaintenancePriority, MaintenanceStatus };
+export const STALE_ITEM_MESSAGE = "This item was changed by someone else. Reload to see the latest.";
+
+export const BAD_TRANSITION_MESSAGE = "That status change is not allowed.";
+
+export type MaintenanceEditValues = {
+  title: string;
+  category: MaintenanceCategory | "";
+  priority: MaintenancePriority;
+  rentalImpact: MaintenanceImpact;
+  dueDate: string;
+  vendor: string;
+  assignedManagerId: string;
+  estimate: string;
+};
+
+export type AssigneeOption = { id: string; label: string };
+
+export function editValuesFromItem(item: MaintenanceItemJson): MaintenanceEditValues {
+  return {
+    title: item.title,
+    category: item.category,
+    priority: item.priority,
+    rentalImpact: item.rentalImpact,
+    dueDate: item.dueDate ?? "",
+    vendor: item.vendor ?? "",
+    assignedManagerId: item.assignedManagerId === null ? "" : String(item.assignedManagerId),
+    estimate: item.estimateCents === null ? "" : centsToDollarInput(item.estimateCents),
+  };
+}
+
+/** Current manager, plus a drifted assignee so the form can show the stored value. */
+export function assigneeOptions(
+  item: Pick<
+    MaintenanceItemJson,
+    "assignedManagerId" | "assigneeName" | "assigneeDrift" | "currentManagerId" | "currentManagerName"
+  >
+): AssigneeOption[] {
+  const options: AssigneeOption[] = [{ id: "", label: "Unassigned" }];
+  if (item.currentManagerId !== null) {
+    options.push({
+      id: String(item.currentManagerId),
+      label: item.currentManagerName ?? `Manager ${item.currentManagerId}`,
+    });
+  }
+  if (item.assignedManagerId !== null && item.assignedManagerId !== item.currentManagerId) {
+    const drift = item.assigneeDrift ? " (no longer manages this car)" : "";
+    options.push({
+      id: String(item.assignedManagerId),
+      label: `${item.assigneeName ?? `Manager ${item.assignedManagerId}`}${drift}`,
+    });
+  }
+  return options;
+}
+
+/** Blank estimate clears the quote. 0 is allowed. */
+export function parseEstimateInput(raw: string): { ok: true; cents: number | null } | { ok: false } {
+  const text = raw.trim().replace(/[$,\s]/g, "");
+  if (!text) return { ok: true, cents: null };
+  if (!/^\d+(\.\d{1,2})?$/.test(text)) return { ok: false };
+  const [whole, fraction = ""] = text.split(".");
+  if (whole.length > 13) return { ok: false };
+  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents > MAX_ENTRY_CENTS) return { ok: false };
+  return { ok: true, cents };
+}
+
+export function maintenanceEditPatch(
+  version: number,
+  values: MaintenanceEditValues
+): { ok: true; body: Record<string, unknown> } | { ok: false; fields: Record<string, string> } {
+  const fields: Record<string, string> = {};
+  const title = values.title.trim().replace(/\s+/g, " ");
+  if (title.length < 1 || title.length > 120) fields.title = "Use 1 to 120 characters.";
+  if (!values.category) fields.category = "Choose a category.";
+  const estimate = parseEstimateInput(values.estimate);
+  if (!estimate.ok) fields.estimateCents = "Enter a dollar amount, or leave it blank.";
+  let assignedManagerId: number | null = null;
+  if (values.assignedManagerId !== "") {
+    if (!/^[1-9]\d*$/.test(values.assignedManagerId)) fields.assignedManagerId = "Choose a manager.";
+    else assignedManagerId = Number(values.assignedManagerId);
+  }
+  if (Object.keys(fields).length > 0 || !estimate.ok) return { ok: false, fields };
+  return {
+    ok: true,
+    body: {
+      expectedVersion: version,
+      title,
+      category: values.category,
+      priority: values.priority,
+      rentalImpact: values.rentalImpact,
+      dueDate: values.dueDate || null,
+      vendor: values.vendor.trim().replace(/\s+/g, " ") || null,
+      assignedManagerId,
+      estimateCents: estimate.cents,
+    },
+  };
+}
+
+export type MaintenanceWriteResult = {
+  ok: boolean;
+  status: number;
+  error: { error?: string; reason?: string; fields?: Record<string, string> } | null;
+};
+
+export type MaintenanceWriteFeedback = {
+  kind: "stale" | "bad_transition" | "validation" | "other";
+  message: string;
+  fields: Record<string, string>;
+};
+
+/** Plain text for a failed maintenance write. Stale keeps a stable sentence the UI can pair with Reload. */
+export function maintenanceWriteFeedback(result: MaintenanceWriteResult): MaintenanceWriteFeedback {
+  const fields = result.error?.fields ?? {};
+  if (result.status === 409 && result.error?.reason === "stale") {
+    return { kind: "stale", message: STALE_ITEM_MESSAGE, fields: {} };
+  }
+  if (result.status === 409 && result.error?.reason === "bad_transition") {
+    return { kind: "bad_transition", message: BAD_TRANSITION_MESSAGE, fields: {} };
+  }
+  if (result.status === 400 || result.error?.error === "validation") {
+    const message = Object.values(fields).filter(Boolean).join(" ") || "Check the highlighted fields.";
+    return { kind: "validation", message, fields };
+  }
+  if (result.status === 409 && result.error?.reason) {
+    return { kind: "other", message: linkConflictMessage(result.error.reason), fields };
+  }
+  return { kind: "other", message: "Could not save. Your entry is still in the form.", fields };
+}
+
+export function linkConflictMessage(reason: string): string {
+  switch (reason) {
+    case "duplicate":
+      return "That record is already linked.";
+    case "not_own":
+      return "You can only change a link you added.";
+    case "not_visible":
+      return "That expense is outside the dates you manage this car.";
+    case "not_writable":
+      return "You do not currently manage this car.";
+    case "wrong_car":
+      return "That record belongs to a different car.";
+    case "plate_required":
+      return "That reimbursement needs a plate that matches this car.";
+    case "connector_reimbursement":
+      return "A reimbursement cannot be linked here.";
+    case "stale":
+      return STALE_ITEM_MESSAGE;
+    case "bad_transition":
+      return BAD_TRANSITION_MESSAGE;
+    case "not_found":
+      return "That record was not found.";
+    default:
+      return "Could not update the link.";
+  }
+}
+
+type EditCaller = (
+  path: string,
+  init: { method: string; body: unknown }
+) => Promise<MaintenanceWriteResult>;
+
+/** PATCH the existing item. The caller supplies expectedVersion from the row it is editing. */
+export async function submitMaintenanceEdit(
+  call: EditCaller,
+  input: { apiBase: string; itemId: number; version: number; values: MaintenanceEditValues }
+): Promise<{ ok: true } | { ok: false; feedback: MaintenanceWriteFeedback }> {
+  const patch = maintenanceEditPatch(input.version, input.values);
+  if (!patch.ok) {
+    return {
+      ok: false,
+      feedback: {
+        kind: "validation",
+        message: Object.values(patch.fields).join(" "),
+        fields: patch.fields,
+      },
+    };
+  }
+  const saved = await call(`${input.apiBase}/maintenance/${input.itemId}`, { method: "PATCH", body: patch.body });
+  if (!saved.ok) return { ok: false, feedback: maintenanceWriteFeedback(saved) };
+  return { ok: true };
+}
+
+/** Admin and a manager may link a reimbursement. The route still refuses one that is not theirs. */
+export function linkTypesForActor(actor: "admin" | "manager"): readonly MaintenanceLinkType[] {
+  return actor === "admin" || actor === "manager" ? MAINTENANCE_LINK_TYPES : [];
+}
+
+export type MaintenanceLinkFormValues = {
+  linkType: MaintenanceLinkType;
+  documentKind: MaintenanceDocumentKind;
+  targetId: string;
+  requestId: string;
+  position: string;
+};
+
+export function blankLinkForm(): MaintenanceLinkFormValues {
+  return { linkType: "expense", documentKind: "other", targetId: "", requestId: "", position: "" };
+}
+
+function positiveId(raw: string, field: string, fields: Record<string, string>): number | null {
+  const text = raw.trim();
+  if (!text) return null;
+  if (!/^[1-9]\d*$/.test(text)) {
+    fields[field] = "Enter a whole number.";
+    return null;
+  }
+  return Number(text);
+}
+
+export function maintenanceLinkBody(
+  values: MaintenanceLinkFormValues
+): { ok: true; body: Record<string, unknown> } | { ok: false; fields: Record<string, string> } {
+  const fields: Record<string, string> = {};
+  const targetId = positiveId(values.targetId, "targetId", fields);
+  const requestId = positiveId(values.requestId, "requestId", fields);
+  const position = positiveId(values.position, "position", fields);
+  if (values.linkType === "expense_request_entry") {
+    const pair = requestId !== null || position !== null;
+    if (pair && (requestId === null || position === null) && !fields.position && !fields.requestId) {
+      fields.position = "Enter both request id and position.";
+    }
+    if (!pair && targetId === null && !fields.targetId) fields.targetId = "Enter the entry id, or request id and position.";
+  } else if (targetId === null && !fields.targetId) {
+    fields.targetId = "Enter the record id.";
+  }
+  if (Object.keys(fields).length > 0) return { ok: false, fields };
+  const body: Record<string, unknown> = { linkType: values.linkType, documentKind: values.documentKind };
+  if (targetId !== null) body.targetId = targetId;
+  if (values.linkType === "expense_request_entry" && requestId !== null && position !== null) {
+    body.requestId = requestId;
+    body.position = position;
+  }
+  return { ok: true, body };
+}
+
+/** Managers unlink only a link they added. Admins unlink any active link. */
+export function canUnlinkMaintenanceLink(
+  actor: "admin" | "manager",
+  viewerUserId: number | null,
+  link: Pick<MaintenanceLinkJson, "createdByUserId" | "unlinkedAt">
+): boolean {
+  if (link.unlinkedAt) return false;
+  if (actor === "admin") return true;
+  return viewerUserId !== null && link.createdByUserId === viewerUserId;
+}
+
+export { MAINTENANCE_DOCUMENT_KINDS, MAINTENANCE_LINK_TYPES };
+
+export type { MaintenanceCategory, MaintenancePriority, MaintenanceStatus, MaintenanceImpact, MaintenanceLinkType, MaintenanceDocumentKind };

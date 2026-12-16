@@ -214,4 +214,218 @@ describe("maintenance items API", () => {
     assert.equal(pending.data?.reason, "migration_pending");
     assert.equal((await call(env, "GET", "/api/portal/admin/cars")).status, 200);
   });
+
+  test("list linkedTotalCents matches the item GET from one aggregate", async () => {
+    const db = createMemoryD1();
+    const env = adminEnv(db);
+    const carId = await seedCar(db, "M3-LINK", "5YJ3E1EA7MF000038");
+    const manager = await seedManager(db, "Alex Rivera", "alex.rivera@example.com");
+    await assignManager(db, carId, manager.id);
+    const counted = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Counted", category: "tires" });
+    const quiet = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Quiet", category: "other" });
+    const countedId = (counted.data?.item as { id: number }).id;
+    const quietId = (quiet.data?.item as { id: number }).id;
+
+    const expense = await call(env, "POST", `/api/portal/admin/cars/${carId}/expenses`, {
+      entryDate: "2026-12-01",
+      category: "maintenance",
+      amountCents: 2500,
+      note: "Pads",
+    });
+    const expenseId = (expense.data?.expense as { id: number }).id;
+    const linked = await call(env, "POST", `/api/portal/admin/maintenance/${countedId}/links`, {
+      linkType: "expense",
+      targetId: expenseId,
+      documentKind: "invoice",
+    });
+    assert.equal(linked.status, 201, linked.text);
+
+    const gone = await call(env, "POST", `/api/portal/admin/cars/${carId}/expenses`, {
+      entryDate: "2026-12-02",
+      category: "maintenance",
+      amountCents: 900,
+      note: "Gone",
+    });
+    const goneId = (gone.data?.expense as { id: number }).id;
+    const goneLink = await call(env, "POST", `/api/portal/admin/maintenance/${countedId}/links`, {
+      linkType: "expense",
+      targetId: goneId,
+      documentKind: "receipt",
+    });
+    assert.equal(goneLink.status, 201, goneLink.text);
+    assert.equal((await call(env, "DELETE", `/api/portal/admin/cars/${carId}/expenses/${goneId}`)).status, 200);
+
+    const dropped = await call(env, "POST", `/api/portal/admin/cars/${carId}/expenses`, {
+      entryDate: "2026-12-03",
+      category: "maintenance",
+      amountCents: 400,
+      note: "Unlinked",
+    });
+    const droppedId = (dropped.data?.expense as { id: number }).id;
+    const droppedLink = await call(env, "POST", `/api/portal/admin/maintenance/${countedId}/links`, {
+      linkType: "expense",
+      targetId: droppedId,
+      documentKind: "other",
+    });
+    const droppedLinkId = (droppedLink.data?.link as { id: number }).id;
+    assert.equal((await call(env, "DELETE", `/api/portal/admin/maintenance/${countedId}/links/${droppedLinkId}`)).status, 200);
+
+    const approvedRequest = await db
+      .prepare(
+        `INSERT INTO expense_requests (source, submitted_by_account_id, status, entry_count, total_cents, summary_hash)
+         VALUES ('manager', ?, 'pending', 1, 1000, ?)`
+      )
+      .bind(manager.accountId, "a".repeat(64))
+      .run();
+    const approvedEntry = await db
+      .prepare(
+        `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing, decision)
+         VALUES (?, 1, ?, '2026-06-01', 'maintenance', 1000, 'approved line', 'owner', 'approved')`
+      )
+      .bind(Number(approvedRequest.meta.last_row_id), carId)
+      .run();
+    assert.equal(
+      (
+        await call(env, "POST", `/api/portal/admin/maintenance/${countedId}/links`, {
+          linkType: "expense_request_entry",
+          targetId: Number(approvedEntry.meta.last_row_id),
+          documentKind: "quote",
+        })
+      ).status,
+      201
+    );
+
+    const pendingRequest = await db
+      .prepare(
+        `INSERT INTO expense_requests (source, submitted_by_account_id, status, entry_count, total_cents, summary_hash)
+         VALUES ('manager', ?, 'pending', 1, 800, ?)`
+      )
+      .bind(manager.accountId, "b".repeat(64))
+      .run();
+    const pendingEntry = await db
+      .prepare(
+        `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing, decision)
+         VALUES (?, 1, ?, '2026-06-02', 'maintenance', 800, 'pending line', 'owner', 'pending')`
+      )
+      .bind(Number(pendingRequest.meta.last_row_id), carId)
+      .run();
+    assert.equal(
+      (
+        await call(env, "POST", `/api/portal/admin/maintenance/${countedId}/links`, {
+          linkType: "expense_request_entry",
+          targetId: Number(pendingEntry.meta.last_row_id),
+        })
+      ).status,
+      201
+    );
+
+    const reimbursement = await db
+      .prepare(
+        `INSERT INTO manager_reimbursements (manager_id, plate, date, amount_cents, description, status, created_by)
+         VALUES (?, 'M3-LINK', '2026-12-01', 700, 'Shop', 'approved', 1)`
+      )
+      .bind(manager.id)
+      .run();
+    assert.equal(
+      (
+        await call(env, "POST", `/api/portal/admin/maintenance/${countedId}/links`, {
+          linkType: "manager_reimbursement",
+          targetId: Number(reimbursement.meta.last_row_id),
+          documentKind: "receipt",
+        })
+      ).status,
+      201
+    );
+
+    let aggregates = 0;
+    const original = db.prepare.bind(db);
+    db.prepare = (query: string) => {
+      if (query.includes("SUM(") && query.includes("maintenance_links")) aggregates += 1;
+      return original(query);
+    };
+    const listed = await call(env, "GET", `/api/portal/admin/cars/${carId}/maintenance?status=all`);
+    assert.equal(aggregates, 1, "list totals use one aggregate");
+    const items = listed.data?.items as { id: number; linkedTotalCents: number; title: string }[];
+    const countedRow = items.find((item) => item.id === countedId);
+    const quietRow = items.find((item) => item.id === quietId);
+    assert.equal(countedRow?.linkedTotalCents, 3500);
+    assert.equal(quietRow?.linkedTotalCents, 0);
+    const detail = await call(env, "GET", `/api/portal/admin/maintenance/${countedId}`);
+    assert.equal(detail.data?.linkedTotalCents, 3500);
+    assert.equal((detail.data?.item as { linkedTotalCents: number }).linkedTotalCents, 3500);
+  });
+
+  test("a manager links and unlinks only their own links", async () => {
+    const db = createMemoryD1();
+    const env = adminEnv(db);
+    const carId = await seedCar(db, "M3-OWN", "5YJ3E1EA7MF000039");
+    const otherCar = await seedCar(db, "OTHER", "5YJ3E1EA7MF000040");
+    const manager = await seedManager(db, "Alex Rivera", "alex.rivera@example.com");
+    await assignManager(db, carId, manager.id);
+    const managerEnv = portalEnv(db, "alex.rivera@example.com");
+    const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Brakes", category: "brakes" });
+    const itemId = (created.data?.item as { id: number }).id;
+    const adminExpense = await call(env, "POST", `/api/portal/admin/cars/${carId}/expenses`, {
+      entryDate: "2026-12-01",
+      category: "maintenance",
+      amountCents: 1200,
+      note: "Admin shop",
+    });
+    const adminExpenseId = (adminExpense.data?.expense as { id: number }).id;
+    const adminLink = await call(env, "POST", `/api/portal/admin/maintenance/${itemId}/links`, {
+      linkType: "expense",
+      targetId: adminExpenseId,
+    });
+    assert.equal(adminLink.status, 201, adminLink.text);
+    const adminLinkId = (adminLink.data?.link as { id: number }).id;
+
+    const denied = await call(managerEnv, "DELETE", `/api/portal/manager/maintenance/${itemId}/links/${adminLinkId}`);
+    assert.equal(denied.status, 409, denied.text);
+    assert.equal(denied.data?.reason, "not_own");
+    const still = await db
+      .prepare(`SELECT unlinked_at FROM maintenance_links WHERE id = ?`)
+      .bind(adminLinkId)
+      .first<{ unlinked_at: string | null }>();
+    assert.equal(still?.unlinked_at, null);
+
+    const ownExpense = await call(env, "POST", `/api/portal/admin/cars/${carId}/expenses`, {
+      entryDate: "2026-12-04",
+      category: "maintenance",
+      amountCents: 500,
+      note: "Manager shop",
+    });
+    const ownExpenseId = (ownExpense.data?.expense as { id: number }).id;
+    const ownLink = await call(managerEnv, "POST", `/api/portal/manager/maintenance/${itemId}/links`, {
+      linkType: "expense",
+      targetId: ownExpenseId,
+      documentKind: "invoice",
+    });
+    assert.equal(ownLink.status, 201, ownLink.text);
+    const ownLinkId = (ownLink.data?.link as { id: number }).id;
+    const unlinked = await call(managerEnv, "DELETE", `/api/portal/manager/maintenance/${itemId}/links/${ownLinkId}`);
+    assert.equal(unlinked.status, 200, unlinked.text);
+    const row = await db
+      .prepare(`SELECT id, unlinked_at, unlinked_by FROM maintenance_links WHERE id = ?`)
+      .bind(ownLinkId)
+      .first<{ id: number; unlinked_at: string | null; unlinked_by: number | null }>();
+    assert.ok(row?.unlinked_at);
+    assert.equal(Number(row?.unlinked_by), manager.accountId);
+
+    const removed = await call(env, "DELETE", `/api/portal/admin/maintenance/${itemId}/links/${adminLinkId}`);
+    assert.equal(removed.status, 200, removed.text);
+
+    const createdOther = await call(env, "POST", `/api/portal/admin/cars/${otherCar}/maintenance`, { title: "Glass", category: "body_glass" });
+    const otherId = (createdOther.data?.item as { id: number }).id;
+    const hidden = await call(managerEnv, "POST", `/api/portal/manager/maintenance/${otherId}/links`, {
+      linkType: "expense",
+      targetId: adminExpenseId,
+    });
+    assert.equal(hidden.status, 404, hidden.text);
+
+    const ownerId = await seedOwner(db, "Casey Owner", "casey.owner@example.com");
+    void ownerId;
+    const owner = portalEnv(db, "casey.owner@example.com");
+    assert.equal((await call(owner, "POST", `/api/portal/admin/maintenance/${itemId}/links`, { linkType: "expense", targetId: ownExpenseId })).status, 403);
+    assert.equal((await call(owner, "DELETE", `/api/portal/manager/maintenance/${itemId}/links/${adminLinkId}`)).status, 403);
+  });
 });

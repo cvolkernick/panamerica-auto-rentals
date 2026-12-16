@@ -27,6 +27,13 @@ before writing.
 | `panam_get_car_manager(car_id)` | `GET /cars/:id/manager` | read |
 | `panam_list_car_managers()` | `GET /managers/assignments` | read |
 | `panam_get_business_financials(period?, month?)` | `GET /business-financials` (full or read token only; monthly rollups, no line items) | read |
+| `panam_list_maintenance(status?, priority?, car_id?, ...)` | `GET /maintenance` (full or read token) | read |
+| `panam_get_maintenance(item_id)` | `GET /maintenance/:id` (activity and links) | read |
+| `panam_add_maintenance(car_id, title, category, ...)` | `POST /cars/:id/maintenance` (full token; does not create an expense) | write |
+| `panam_update_maintenance(item_id, expected_version, ...)` | `PATCH /maintenance/:id` (full token; omitted fields stay; `clear` removes a value) | write |
+| `panam_add_maintenance_note(item_id, text)` | `POST /maintenance/:id/notes` (full token) | write |
+| `panam_link_maintenance(item_id, link_type, target_id?, ...)` | `POST /maintenance/:id/links` (full token; expense or expense-request entry; no reimbursement) | write |
+| `panam_unlink_maintenance(item_id, link_id)` | `DELETE /maintenance/:id/links/:linkId` (full token; soft unlink, the money record stays) | write |
 
 ### Expense token (create-only) and approval
 

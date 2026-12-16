@@ -7,20 +7,26 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import { MaintenanceFleetView } from "../../components/portal/maintenance/maintenance-fleet";
+import { MaintenanceEditForm, blankMaintenanceForm } from "../../components/portal/maintenance/maintenance-form";
+import { MaintenanceLinks } from "../../components/portal/maintenance/maintenance-links";
 import { MaintenanceManagerSummaryView } from "../../components/portal/maintenance/maintenance-manager-summary";
 import { MaintenancePanelView } from "../../components/portal/maintenance/maintenance-panel";
-import { blankMaintenanceForm } from "../../components/portal/maintenance/maintenance-form";
 import { ManagerCarMaintenance } from "../../app/manager/manager-portal";
 import {
+  BAD_TRANSITION_MESSAGE,
+  STALE_ITEM_MESSAGE,
   activityLine,
+  canUnlinkMaintenanceLink,
   doNotRentCars,
+  editValuesFromItem,
   formatEastern,
   MAINTENANCE_RECORD_EXPENSE_ENABLED,
   maintenanceListQuery,
   nextStatuses,
+  submitMaintenanceEdit,
   suggestedDueDate,
 } from "../../lib/portal/maintenance-display";
-import type { MaintenanceDetailJson, MaintenanceEventJson, MaintenanceItemJson, MaintenanceListJson, MaintenanceSummaryJson } from "../../lib/portal/types";
+import type { MaintenanceDetailJson, MaintenanceEventJson, MaintenanceItemJson, MaintenanceLinkJson, MaintenanceListJson, MaintenanceSummaryJson } from "../../lib/portal/types";
 
 const render = (element: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(element);
 
@@ -293,4 +299,198 @@ describe("maintenance UI", () => {
     const manager = readFileSync(join(root, "app/manager/manager-portal.tsx"), "utf8");
     assert.ok(manager.indexOf("<MaintenanceManagerSummary") < manager.indexOf('id="earnings-title"'));
   });
+
+  test("edit PATCH sends expectedVersion and the UI shows stale, bad transition, and validation", async () => {
+    const calls: { path: string; method: string; body: unknown }[] = [];
+    const values = {
+      ...editValuesFromItem(item({ title: "Cabin filter", vendor: "Harbor Auto", estimateCents: 1250, dueDate: "2026-12-20" })),
+      dueDate: "",
+      vendor: "",
+      assignedManagerId: "",
+      estimate: "0",
+    };
+    const stale = await submitMaintenanceEdit(
+      async (path, init) => {
+        calls.push({ path, method: init.method, body: init.body });
+        return { ok: false, status: 409, error: { error: "conflict", reason: "stale" } };
+      },
+      { apiBase: "/api/portal/admin", itemId: 4, version: 3, values }
+    );
+    assert.equal(stale.ok, false);
+    if (!stale.ok) {
+      assert.equal(stale.feedback.kind, "stale");
+      assert.equal(stale.feedback.message, STALE_ITEM_MESSAGE);
+    }
+    assert.equal(calls[0]?.path, "/api/portal/admin/maintenance/4");
+    assert.equal(calls[0]?.method, "PATCH");
+    assert.deepEqual(calls[0]?.body, {
+      expectedVersion: 3,
+      title: "Cabin filter",
+      category: "tires",
+      priority: "p1",
+      rentalImpact: "rent_with_caution",
+      dueDate: null,
+      vendor: null,
+      assignedManagerId: null,
+      estimateCents: 0,
+    });
+
+    const blocked = await submitMaintenanceEdit(
+      async () => ({ ok: false, status: 409, error: { error: "conflict", reason: "bad_transition" } }),
+      { apiBase: "/api/portal/manager", itemId: 4, version: 3, values }
+    );
+    assert.equal(blocked.ok, false);
+    if (!blocked.ok) {
+      assert.equal(blocked.feedback.kind, "bad_transition");
+      assert.equal(blocked.feedback.message, BAD_TRANSITION_MESSAGE);
+    }
+
+    const invalid = await submitMaintenanceEdit(
+      async () => ({ ok: false, status: 400, error: { error: "validation", fields: { rentalImpact: "P0 requires do not rent." } } }),
+      { apiBase: "/api/portal/admin", itemId: 4, version: 3, values }
+    );
+    assert.equal(invalid.ok, false);
+    if (!invalid.ok) {
+      assert.equal(invalid.feedback.kind, "validation");
+      assert.equal(invalid.feedback.fields.rentalImpact, "P0 requires do not rent.");
+      assert.match(invalid.feedback.message, /P0 requires do not rent/);
+    }
+
+    const local = await submitMaintenanceEdit(async () => ({ ok: true, status: 200, error: null }), {
+      apiBase: "/api/portal/admin",
+      itemId: 4,
+      version: 3,
+      values: { ...values, title: "", estimate: "nope" },
+    });
+    assert.equal(local.ok, false);
+    if (!local.ok) {
+      assert.equal(local.feedback.kind, "validation");
+      assert.match(local.feedback.fields.title, /1 to 120/);
+      assert.match(local.feedback.fields.estimateCents, /dollar amount/);
+    }
+    assert.equal(calls.length, 1);
+
+    const edited = item({ id: 9, title: "Rear tires", vendor: "Harbor Auto", currentManagerId: 2, currentManagerName: "Alex Rivera", estimateCents: 54741 });
+    const html = render(
+      createElement(MaintenanceEditForm, {
+        item: edited,
+        values: editValuesFromItem(edited),
+        errors: { rentalImpact: "P0 requires do not rent." },
+        message: STALE_ITEM_MESSAGE,
+        stale: true,
+        submitting: false,
+        onChange: noop,
+        onSubmit: noop,
+        onReload: noop,
+        onCancel: noop,
+      })
+    );
+    assert.match(html, /data-maintenance-edit/);
+    assert.match(html, /Rear tires/);
+    assert.match(html, /Harbor Auto/);
+    assert.match(html, /Alex Rivera/);
+    assert.match(html, /547\.41/);
+    assert.match(html, /data-maintenance-edit-message/);
+    assert.match(html, /This item was changed by someone else\. Reload to see the latest\./);
+    assert.match(html, /data-maintenance-reload/);
+    assert.match(html, />Reload</);
+    assert.match(html, /P0 requires do not rent/);
+    assert.match(html, /Save changes/);
+
+    const statusHtml = render(
+      createElement(MaintenancePanelView, {
+        state: { kind: "ready", list: { items: [edited], summary: summary(), truncated: false }, detail: null },
+        actor: "admin",
+        today: "2026-12-14",
+        adding: false,
+        form: blankMaintenanceForm("2026-12-14"),
+        formErrors: {},
+        formMessage: "",
+        canRecordExpense: false,
+        canReopen: false,
+        apiBase: "/api/portal/admin",
+        statusMessage: BAD_TRANSITION_MESSAGE,
+        stale: false,
+        onToggleAdd: noop,
+        onForm: noop,
+        onCreate: noop,
+        onSelect: noop,
+        onStatus: noop,
+        onChanged: noop,
+      })
+    );
+    assert.match(statusHtml, /data-maintenance-status-message/);
+    assert.match(statusHtml, /That status change is not allowed/);
+  });
+
+  test("link and unlink controls follow who added the link", () => {
+    const own = linkRow({ id: 3, createdByUserId: 8 });
+    const theirs = linkRow({ id: 4, createdByUserId: 1, linkType: "expense_request_entry" });
+    assert.equal(canUnlinkMaintenanceLink("admin", null, own), true);
+    assert.equal(canUnlinkMaintenanceLink("manager", 8, own), true);
+    assert.equal(canUnlinkMaintenanceLink("manager", 8, theirs), false);
+    assert.equal(canUnlinkMaintenanceLink("manager", null, own), false);
+    assert.equal(canUnlinkMaintenanceLink("admin", 1, { ...own, unlinkedAt: "2026-12-14T00:00:00.000Z" }), false);
+
+    const managerHtml = render(
+      createElement(MaintenanceLinks, {
+        item: item(),
+        links: [own, theirs],
+        linkedTotalCents: 2500,
+        today: "2026-12-14",
+        canRecordExpense: false,
+        actor: "manager",
+        viewerUserId: 8,
+        apiBase: "/api/portal/manager",
+        onChanged: noop,
+      })
+    );
+    assert.match(managerHtml, /data-link-record/);
+    assert.match(managerHtml, /data-link-submit/);
+    assert.match(managerHtml, /Link record/);
+    assert.match(managerHtml, /expense request entry/);
+    assert.match(managerHtml, /manager reimbursement/);
+    assert.match(managerHtml, /data-unlink="3"/);
+    assert.equal(managerHtml.includes('data-unlink="4"'), false);
+
+    const adminHtml = render(
+      createElement(MaintenanceLinks, {
+        item: item(),
+        links: [own, theirs],
+        linkedTotalCents: 2500,
+        today: "2026-12-14",
+        canRecordExpense: false,
+        actor: "admin",
+        viewerUserId: 1,
+        apiBase: "/api/portal/admin",
+        onChanged: noop,
+      })
+    );
+    assert.match(adminHtml, /data-unlink="3"/);
+    assert.match(adminHtml, /data-unlink="4"/);
+    assert.match(adminHtml, /manager reimbursement/);
+  });
 });
+
+function linkRow(over: Partial<MaintenanceLinkJson> & Pick<MaintenanceLinkJson, "id" | "createdByUserId">): MaintenanceLinkJson {
+  return {
+    itemId: 1,
+    linkType: "expense",
+    targetId: 44,
+    documentKind: "invoice",
+    snapshotCents: 2500,
+    snapshotDate: "2026-12-01",
+    amountCents: 2500,
+    date: "2026-12-01",
+    status: null,
+    requestStatus: null,
+    decision: null,
+    hasFile: false,
+    fileUrl: null,
+    missing: false,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    unlinkedAt: null,
+    unlinkedByUserId: null,
+    ...over,
+  };
+}

@@ -10,12 +10,16 @@ import {
   MAINTENANCE_CATEGORIES,
   MAINTENANCE_PRIORITIES,
   PRIORITY_DEFINITIONS,
+  assigneeOptions,
   categoryLabel,
   dueDateForPriority,
+  type AssigneeOption,
   type MaintenanceCategory,
+  type MaintenanceEditValues,
   type MaintenancePriority,
 } from "@/lib/portal/maintenance-display";
 import { MAINTENANCE_IMPACTS } from "@/lib/portal/maintenance";
+import type { MaintenanceItemJson } from "@/lib/portal/types";
 
 const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
@@ -123,6 +127,140 @@ export function MaintenanceForm({
       <Button className={primaryButton} type="submit" disabled={submitting}>
         {submitting ? "Saving" : "Add item"}
       </Button>
+    </form>
+  );
+}
+
+const secondaryButton =
+  "h-11 border-white/25 bg-transparent px-5 font-heading tracking-[0.16em] text-white uppercase hover:bg-white/10 hover:text-white";
+
+export function MaintenanceEditForm({
+  item,
+  values,
+  errors,
+  message,
+  stale,
+  submitting,
+  onChange,
+  onSubmit,
+  onReload,
+  onCancel,
+}: {
+  item: Pick<
+    MaintenanceItemJson,
+    "id" | "assignedManagerId" | "assigneeName" | "assigneeDrift" | "currentManagerId" | "currentManagerName"
+  >;
+  values: MaintenanceEditValues;
+  errors: Record<string, string>;
+  message: string;
+  stale: boolean;
+  submitting: boolean;
+  onChange: (values: MaintenanceEditValues) => void;
+  onSubmit: (event: FormEvent) => void;
+  onReload: () => void;
+  onCancel: () => void;
+}) {
+  const id = (name: string) => `maintenance-edit-${name}-${item.id}`;
+  const managers: AssigneeOption[] = assigneeOptions(item);
+  function setPriority(priority: MaintenancePriority) {
+    const rentalImpact = priority === "p0" ? "do_not_rent" : values.rentalImpact;
+    onChange({ ...values, priority, rentalImpact });
+  }
+  return (
+    <form className="grid gap-4" data-maintenance-edit onSubmit={onSubmit}>
+      <PortalField id={id("title")} label="Title" error={errors.title}>
+        <Input id={id("title")} className={portalInputClass} value={values.title} onChange={(event) => onChange({ ...values, title: event.target.value })} />
+      </PortalField>
+      <PortalField id={id("category")} label="Category" error={errors.category}>
+        <select
+          id={id("category")}
+          className={`${portalInputClass} w-full`}
+          value={values.category}
+          onChange={(event) => onChange({ ...values, category: event.target.value as MaintenanceCategory })}
+        >
+          {MAINTENANCE_CATEGORIES.map((category) => (
+            <option key={category} value={category}>
+              {categoryLabel(category)}
+            </option>
+          ))}
+        </select>
+      </PortalField>
+      <PortalField id={id("priority")} label="Priority" error={errors.priority}>
+        <select
+          id={id("priority")}
+          className={`${portalInputClass} w-full`}
+          value={values.priority}
+          onChange={(event) => setPriority(event.target.value as MaintenancePriority)}
+        >
+          {MAINTENANCE_PRIORITIES.map((priority) => (
+            <option key={priority} value={priority}>
+              {priority} — {PRIORITY_DEFINITIONS[priority]}
+            </option>
+          ))}
+        </select>
+      </PortalField>
+      <PortalField id={id("impact")} label="Rental impact" error={errors.rentalImpact}>
+        <select
+          id={id("impact")}
+          className={`${portalInputClass} w-full`}
+          value={values.rentalImpact}
+          onChange={(event) => onChange({ ...values, rentalImpact: event.target.value as MaintenanceEditValues["rentalImpact"] })}
+        >
+          {MAINTENANCE_IMPACTS.map((impact) => (
+            <option key={impact} value={impact}>
+              {impact.replaceAll("_", " ")}
+            </option>
+          ))}
+        </select>
+      </PortalField>
+      <PortalField id={id("due")} label="Due date" error={errors.dueDate}>
+        <Input id={id("due")} className={portalInputClass} type="date" value={values.dueDate} onChange={(event) => onChange({ ...values, dueDate: event.target.value })} />
+      </PortalField>
+      <PortalField id={id("vendor")} label="Vendor" error={errors.vendor}>
+        <Input id={id("vendor")} className={portalInputClass} value={values.vendor} onChange={(event) => onChange({ ...values, vendor: event.target.value })} />
+      </PortalField>
+      <PortalField id={id("assignee")} label="Assignee" error={errors.assignedManagerId}>
+        <select
+          id={id("assignee")}
+          className={`${portalInputClass} w-full`}
+          value={values.assignedManagerId}
+          onChange={(event) => onChange({ ...values, assignedManagerId: event.target.value })}
+        >
+          {managers.map((manager) => (
+            <option key={manager.id || "none"} value={manager.id}>
+              {manager.label}
+            </option>
+          ))}
+        </select>
+      </PortalField>
+      <PortalField id={id("estimate")} label="Estimate" error={errors.estimateCents}>
+        <Input
+          id={id("estimate")}
+          className={portalInputClass}
+          inputMode="decimal"
+          placeholder="0.00"
+          value={values.estimate}
+          onChange={(event) => onChange({ ...values, estimate: event.target.value })}
+        />
+      </PortalField>
+      {message ? (
+        <p className="text-sm text-white/80" data-maintenance-edit-message>
+          {message}
+        </p>
+      ) : null}
+      {stale ? (
+        <Button className={`${secondaryButton} w-fit`} type="button" data-maintenance-reload onClick={onReload}>
+          Reload
+        </Button>
+      ) : null}
+      <div className="flex flex-wrap gap-3">
+        <Button className={primaryButton} type="submit" disabled={submitting}>
+          {submitting ? "Saving" : "Save changes"}
+        </Button>
+        <Button className={secondaryButton} type="button" onClick={onCancel}>
+          Cancel
+        </Button>
+      </div>
     </form>
   );
 }

@@ -139,6 +139,7 @@ export function MaintenanceFleetView({
           canRecordExpense={MAINTENANCE_RECORD_EXPENSE_ENABLED}
           canReopen
           apiBase="/api/portal/admin"
+          actor="admin"
           onChanged={onChanged}
         />
       ) : null}

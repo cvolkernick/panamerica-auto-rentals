@@ -2,7 +2,7 @@
  * Maintenance backlog: enums, validation, lifecycle, assignment, link checks, summary math,
  * triage order, and the one event builder every writer uses (slice S1).
  *
- * Routes, UI, and the team connector come in later slices. They must call buildMaintenanceEvent
+ * Routes, the portal UI, and the team connector call this module. They must call buildMaintenanceEvent
  * and insert that event in the same D1 batch as the change. This module never writes an expense,
  * request, reimbursement, payout, statement, or ledger row. Linking records a pointer only.
  *

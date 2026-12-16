@@ -2,7 +2,7 @@
 
 Per-car work still to do: prioritize it, schedule it, assign it, and close it. Quotes, invoices, and receipts stay on the money records that already hold them. A maintenance item may point at those records. The pointer never approves, posts, or pays.
 
-Slice S1 is the schema (`migrations/0036_maintenance.sql`), the rules in `lib/portal/maintenance.ts`, and this document. Admin, manager, and connector routes, the UI, and the MCP tools are later slices. They call the same library.
+The schema is `migrations/0036_maintenance.sql`. The rules live in `lib/portal/maintenance.ts`. Admin, manager, and connector routes, the portal UI, and the MCP tools call that library.
 
 Production is Cloudflare Pages plus D1. Do not apply 0036 from a deploy, from CI, or from a pull request. An operator applies it by hand after Grok's go.
 
@@ -149,7 +149,7 @@ Checked in `validateMaintenanceLink`. The function only reads.
 
 Linking is allowed on every status, including `completed` and `canceled`. It does not change the target's amount, status, decision, or file. It does not grant receipt access. `canOpenReceipt` is unchanged. A manager who cannot open the file sees that a receipt is on file and gets no URL.
 
-`linkedTotalCents` is the sum of live linked expenses and approved request lines. Unlinked rows, missing targets, pending or declined lines, and reimbursements are not in the sum. It sits beside `estimateCents` and `actualCents` as information.
+`linkedTotalCents` is the sum of live linked expenses and approved request lines. Unlinked rows, missing targets, pending or declined lines, and reimbursements are not in the sum. It sits beside `estimateCents` and `actualCents` as information. List rows include the same total as the item GET. The list reads it with one aggregate over active links, not one query per item.
 
 Link and unlink never write `expenses`, `expense_requests`, `expense_request_entries`, `expense_files`, `manager_reimbursements`, `manager_payouts`, payouts, statements, or ledger tables. The admin record-expense route is the exception: it inserts one `expenses` row and its idempotency key in the same batch as the link, and a retry with that key does not insert a second expense.
 
@@ -195,6 +195,14 @@ Owners have no route. Owner car JSON does not grow a maintenance field.
 List query: `status` (`open`, `all`, or one status), `priority`, `carId`, `managerId`, `assignedManagerId`, `rentalImpact`, `overdue=1`, `needsRecord=1`. Response: `{ items, summary, truncated }`. Items include a car label and the current manager's name and the assignee's name. They never include an owner name or email.
 
 Item GET adds `events` (oldest first) and `links`.
+
+## Portal UI
+
+The per-car panel is on the admin car page and inside a manager's current car card. The fleet page uses the same detail. Owners have no maintenance UI.
+
+An admin, or a manager on a car they currently manage, can edit an existing item: title, category, priority, due date, vendor, assignee, estimate, and rental impact. Save sends `PATCH .../maintenance/:itemId` with `expectedVersion`. A `409` `stale` answer shows "This item was changed by someone else. Reload to see the latest." and a Reload action. A `409` `bad_transition` and field validation errors are shown as plain text. The form keeps what was typed.
+
+The item detail can link an existing `expense` or `expense_request_entry`, and a `manager_reimbursement` where the API already allows it (admin, or a manager linking their own). That is `POST .../links`. Unlink is `DELETE .../links/:linkId` and only clears the pointer. A manager sees Unlink only on a link they added. There is no delete for the item, the event, or the link row.
 
 ## Apply and rollback
 
