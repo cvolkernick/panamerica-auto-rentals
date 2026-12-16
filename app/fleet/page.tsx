@@ -6,6 +6,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { BookDirectButton } from "@/components/book-direct-button";
+import { FleetDateFilter } from "@/components/fleet-date-filter";
 import { Button } from "@/components/ui/button";
 import {
   bookingButtons,
@@ -62,8 +63,8 @@ export default function FleetPage() {
         .
       </p>
 
-      <ul className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
-        {fleetPageVehicles().map((vehicle) => {
+      <FleetDateFilter
+        cars={fleetPageVehicles().map((vehicle) => {
           const name = vehicleName(vehicle);
           // Buttons come only from data/fleet.ts (listed + links).
           const buttons = bookingButtons(vehicle);
@@ -91,7 +92,7 @@ export default function FleetPage() {
               }
             />
           );
-          return (
+          const card = (
             <li key={vehicle.slug} id={vehicle.slug} className="scroll-mt-20">
               <article className="flex h-full flex-col overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10">
                 {photoHref ? (
@@ -168,8 +169,9 @@ export default function FleetPage() {
               </article>
             </li>
           );
-        })}
-      </ul>
+          return { slug: vehicle.slug, card };
+          })}
+      />
 
       <section className="mt-16 border-t border-white/10 pt-12">
         <p className="text-base leading-relaxed text-white/70">
