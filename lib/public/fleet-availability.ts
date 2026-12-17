@@ -212,6 +212,34 @@ export function parseFleetAvailability(body: unknown): CarAvailability[] | null 
   return out;
 }
 
+/**
+ * Permanent /fleet date-filter rule (Chris, 2026-12-16 11:22 PM ET): whenever a date filter is set, a fleet car whose
+ * availability is not tracked is always unavailable (hidden, like a booked car). No label is shown for it.
+ * A car is tracked when it is linked to a portal car (PORTAL_CAR_FLEET_SLUGS) AND listed in the availability response,
+ * so this also holds if the endpoint later lists only the tracked cars. With no date filter, every car shows.
+ */
+export const TRACKED_FLEET_SLUGS: ReadonlySet<string> = new Set(Object.values(PORTAL_CAR_FLEET_SLUGS));
+
+export function isTrackedForFilter(slug: string, returnedSlugs: ReadonlySet<string>): boolean {
+  return TRACKED_FLEET_SLUGS.has(slug) && returnedSlugs.has(slug);
+}
+
+/**
+ * Slugs to show while a valid date filter is active and availability loaded. Tracked cars are hidden only when one of
+ * their unavailable ranges overlaps the selected dates; untracked (partner) cars are always hidden.
+ */
+export function visibleSlugsForFilter(
+  pageSlugs: readonly string[],
+  availability: readonly CarAvailability[],
+  selected: DateRange,
+): string[] {
+  const returned = new Set(availability.map((c) => c.slug));
+  const unavailableBySlug = new Map(availability.map((c) => [c.slug, c.unavailable] as const));
+  return pageSlugs.filter(
+    (slug) => isTrackedForFilter(slug, returned) && !isUnavailableFor(unavailableBySlug.get(slug), selected),
+  );
+}
+
 export type RangeCheck =
   | { kind: "none" }
   | { kind: "partial" }

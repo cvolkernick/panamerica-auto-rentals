@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 import { fleetPageVehicles } from "../../data/fleet";
@@ -8,10 +9,14 @@ import {
   buildFleetAvailability,
   checkSelectedRange,
   clampRange,
+  isTrackedForFilter,
   isUnavailableFor,
   loadFleetAvailability,
   mergeRanges,
   parseFleetAvailability,
+  TRACKED_FLEET_SLUGS,
+  visibleSlugsForFilter,
+  type CarAvailability,
   tripUnavailableRange,
 } from "../../lib/public/fleet-availability";
 import { handleFleetAvailability } from "../../lib/public/fleet-availability-endpoint";
@@ -313,5 +318,74 @@ describe("client parser", () => {
     assert.equal(parseFleetAvailability({ cars: [{ slug: "a", unavailable: [], trips: 1 }] }), null);
     assert.equal(parseFleetAvailability({ cars: [{ slug: "a", unavailable: [{ start: "2026-12-20", end: "2026-12-20", platform: "turo" }] }] }), null);
     assert.deepEqual(parseFleetAvailability({ cars: [{ slug: "a", unavailable: [] }] }), [{ slug: "a", unavailable: [] }]);
+  });
+});
+
+describe("permanent partner-car rule for the /fleet date filter", () => {
+  const pageSlugs = fleetPageVehicles().map((v) => v.slug);
+  const tracked = ["corolla-2022", "corolla-2024", "r1s-2023", "model-3-2022", "rio-2016", "soul-2014"];
+  const partners = pageSlugs.filter((s) => !tracked.includes(s));
+  const sel = { start: "2026-12-22", end: "2026-12-24" };
+  // Today's endpoint lists every public slug; partner cars come back with no ranges.
+  const allListed = (booked: Record<string, { start: string; end: string }[]> = {}): CarAvailability[] =>
+    pageSlugs.map((slug) => ({ slug, unavailable: booked[slug] ?? [] }));
+  // A future endpoint (email sync) may list only the tracked cars.
+  const trackedOnly = (booked: Record<string, { start: string; end: string }[]> = {}): CarAvailability[] =>
+    tracked.map((slug) => ({ slug, unavailable: booked[slug] ?? [] }));
+
+  test("the page has 15 cars: 6 tracked Panamerica cars and 9 SafeWheels partner cars", () => {
+    assert.equal(pageSlugs.length, 15);
+    assert.equal(partners.length, 9);
+    assert.deepEqual([...TRACKED_FLEET_SLUGS].filter((s) => pageSlugs.includes(s)).sort(), [...tracked].sort());
+    for (const s of partners) assert.equal(fleetPageVehicles().find((v) => v.slug === s)?.partner, "SafeWheels");
+  });
+
+  test("with no date filter set, every car (partner cars included) is shown", () => {
+    assert.equal(checkSelectedRange("", "", TODAY).kind, "none");
+    // The component only applies visibleSlugsForFilter while a valid filter is active and availability loaded.
+    const src = readFileSync(new URL("../../components/fleet-date-filter.tsx", import.meta.url), "utf8");
+    assert.match(src, /const filtering = check\.kind === "ok" && load\.status === "ready";/);
+    assert.match(src, /const visible = filtering && visibleSlugs \? cars\.filter\(\(c\) => visibleSlugs\.has\(c\.slug\)\) : cars;/);
+  });
+
+  for (const [label, make] of [["all slugs listed", allListed], ["only tracked slugs listed", trackedOnly]] as const) {
+    test("date filter active (" + label + "): partner cars are always hidden, even with no bookings", () => {
+      const visible = visibleSlugsForFilter(pageSlugs, make(), sel);
+      assert.deepEqual([...visible].sort(), [...tracked].sort());
+      for (const s of partners) assert.equal(visible.includes(s), false, s + " hidden");
+    });
+
+    test("date filter active (" + label + "): 4 of 6 tracked available when 2 are booked", () => {
+      const visible = visibleSlugsForFilter(
+        pageSlugs,
+        make({ "corolla-2024": [{ start: "2026-12-23", end: "2027-01-06" }], "soul-2014": [{ start: "2026-12-22", end: "2026-12-22" }] }),
+        sel,
+      );
+      assert.equal(visible.length, 4);
+      assert.equal(visible.includes("corolla-2024"), false);
+      assert.equal(visible.includes("soul-2014"), false);
+    });
+
+    test("date filter active (" + label + "): all 6 tracked booked gives nothing visible (empty state)", () => {
+      const booked = Object.fromEntries(tracked.map((s) => [s, [{ start: "2026-12-20", end: "2026-12-30" }]]));
+      assert.deepEqual(visibleSlugsForFilter(pageSlugs, make(booked), sel), []);
+    });
+  }
+
+  test("a tracked car missing from the response is treated as untracked (hidden while filtering)", () => {
+    const avail = allListed().filter((c) => c.slug !== "rio-2016");
+    assert.equal(visibleSlugsForFilter(pageSlugs, avail, sel).includes("rio-2016"), false);
+    assert.equal(isTrackedForFilter("rio-2016", new Set(avail.map((c) => c.slug))), false);
+  });
+
+  test("availability failure keeps the existing fallback copy and shows all cars", () => {
+    const src = readFileSync(new URL("../../components/fleet-date-filter.tsx", import.meta.url), "utf8");
+    assert.match(src, /Availability couldn&apos;t be loaded right now, so all cars are shown\. Use a car's booking link to check its dates\./);
+    assert.match(src, /\{load\.status === "failed" && \(/);
+  });
+
+  test("no 'availability not confirmed' label is introduced", () => {
+    const src = readFileSync(new URL("../../components/fleet-date-filter.tsx", import.meta.url), "utf8");
+    assert.doesNotMatch(src, /not confirmed/i);
   });
 });
