@@ -74,6 +74,80 @@ function windowLabel(w: Window): string {
   return w.endDate ? `${w.startDate} to before ${w.endDate}` : `${w.startDate} to now`;
 }
 
+type PayoutItem =
+  | { kind: "share"; month: string; amountCents: number; tripCount: number }
+  | { kind: "expense"; id: number; date: string; amountCents: number; description: string; plate: string | null };
+
+type PayoutDueJson = {
+  ledgerReady: boolean;
+  paidSoFarCents: number;
+  owedCents: number;
+  endingOwedCents: number;
+  overpaidCents: number;
+  items: PayoutItem[];
+};
+
+function PayoutDue() {
+  const [due, setDue] = useState<PayoutDueJson | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const result = await portalRequest<PayoutDueJson>("/api/portal/manager/payout-due");
+      if (cancelled) return;
+      setFailed(!result.ok || !result.data);
+      setDue(result.ok && result.data ? result.data : null);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return (
+    <section className={`mt-10 ${card}`} aria-labelledby="payout-due-title">
+      <h2 id="payout-due-title" className="font-heading text-sm tracking-[0.16em] text-gold uppercase">
+        Payout due
+      </h2>
+      {failed ? <p className="mt-3 text-sm text-white/70">Could not load what you are owed.</p> : null}
+      {!failed && !due ? <p className="mt-3 text-sm text-white/60">Loading.</p> : null}
+      {due && !due.ledgerReady ? <p className="mt-3 text-sm text-white/70">Payout figures are not set up yet.</p> : null}
+      {due && due.ledgerReady ? (
+        <>
+          <p className={`mt-3 text-3xl font-bold ${moneyToneClass(due.owedCents)}`}>{usd(due.owedCents)}</p>
+          <p className="mt-1 text-sm text-white/60">
+            Owed through this month, after payouts already recorded ({usd(due.paidSoFarCents)} paid so far).
+            {due.overpaidCents > 0 ? ` The running balance is overpaid by ${usd(due.overpaidCents)}.` : ""}
+          </p>
+          {due.items.length === 0 ? <p className="mt-4 text-sm text-white/70">Nothing is waiting to be paid.</p> : null}
+          {due.items.length > 0 ? (
+            <ul className="mt-4 grid gap-2 text-sm">
+              {due.items.map((item) =>
+                item.kind === "share" ? (
+                  <li key={`share-${item.month}`} className="flex justify-between gap-4 border-t border-white/10 py-2">
+                    <span>
+                      Share accrued in {formatMonthLabel(item.month)}
+                      <span className="text-white/55"> · {item.tripCount} {item.tripCount === 1 ? "trip" : "trips"}</span>
+                    </span>
+                    <span className="tabular-nums">{usd(item.amountCents)}</span>
+                  </li>
+                ) : (
+                  <li key={`expense-${item.id}`} className="flex justify-between gap-4 border-t border-white/10 py-2">
+                    <span>
+                      {item.description}
+                      {item.plate ? <span className="text-white/55"> · {item.plate}</span> : null}
+                    </span>
+                    <span className="tabular-nums">{usd(item.amountCents)}</span>
+                  </li>
+                )
+              )}
+            </ul>
+          ) : null}
+          <p className="mt-3 text-xs text-white/45">Panamerica records the payout. This list is what is owed, not a paid flag on each line.</p>
+        </>
+      ) : null}
+    </section>
+  );
+}
+
 function CarStatement({ car }: { car: ManagedCar }) {
   const [month, setMonth] = useState(car.months[car.months.length - 1] ?? "");
   const [statement, setStatement] = useState<Statement | null>(null);
@@ -272,7 +346,11 @@ export function ManagerPortal() {
         </h2>
         <p className={`mt-3 text-3xl font-bold ${moneyToneClass(self.accrual.accruedCents)}`}>{usd(self.accrual.accruedCents)}</p>
         <p className="mt-1 text-sm text-white/60">
-          Accrued on {self.accrual.tripCount} trips. Payouts to managers come in a later phase.
+          Accrued on {self.accrual.tripCount} trips.{" "}
+          <Link href="/manager/expenses/" className="text-gold hover:underline">
+            Submit an expense
+          </Link>
+          .
         </p>
         {self.accrual.months.length > 0 ? (
           <table className="mt-6 w-full text-sm">
@@ -297,6 +375,8 @@ export function ManagerPortal() {
           </table>
         ) : null}
       </section>
+
+      <PayoutDue />
 
       {cars.length === 0 ? (
         <p className="mt-10 text-base leading-relaxed text-white/70">No cars assigned yet.</p>

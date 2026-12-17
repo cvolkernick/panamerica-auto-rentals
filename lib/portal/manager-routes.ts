@@ -29,6 +29,7 @@ import { carIsRetired, guardConflictCode, managerChangeStatements } from "./car-
 import { json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, MANAGER_INVITE_URL_PREFIX } from "./invite";
 import { currentMonthEastern, todayEastern } from "./ledger";
+import { reimbursementLinkedToRequest } from "./manager-expense-requests";
 import {
   dateBeforeFloor,
   deleteManagerPayout,
@@ -373,6 +374,9 @@ export async function routeAdminManagers(
     if (!(await getManager(db, id))) return notFound();
     if (method !== "DELETE") return methodNotAllowed("DELETE");
     if (!(await managerLedgerReady(db))) return migrationPending();
+    if (await reimbursementLinkedToRequest(db, id, reimbursementId)) {
+      return json({ error: "conflict", reason: "linked_to_request" }, 409);
+    }
     const changes = await deleteManagerReimbursement(db, id, reimbursementId);
     if (changes !== 1) return notFound();
     return json({ ok: true });

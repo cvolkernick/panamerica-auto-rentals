@@ -50,14 +50,16 @@ a flat name value on `managers`, not an account. This section is the prerequisit
 phase 2 sign-in and scoped car access. Spec merged in #34; implemented in the phase 2 build
 PR (issue #33).
 
-Phase 2 is **read-only except auth**, with one later exception. After sign-in, manager APIs and `/manager/` only
+Phase 2 is **read-only except auth**, with two later exceptions. After sign-in, manager APIs and `/manager/` only
 read assigned-car income, expenses, earnings, statements, and assignment or rate
 history, each limited to that manager's assignment date windows. The only writes in
 phase 2 are auth: login, logout, session, CSRF, and invite password setup. Managers
 do not create or edit trips, expenses, assignments, rates, payouts, or reimbursements
-in this phase. Reimbursement claims are phase 3; approval stays admin-only.
-Maintenance on a car the manager currently manages is the one exception, approved by
-Chris on 2026-12-12. Every other manager route stays read-only.
+in this phase. Approval stays admin-only.
+Maintenance on a car the manager currently manages is one exception, approved by
+Chris on 2026-12-12. Expense requests (FE-25, Chris 2026-12-05) are the other: a manager
+may submit, withdraw, and resubmit a request for a car during their assignment dates.
+Every other manager route stays read-only.
 
 ### Why a link on `managers`, not a new users table
 
@@ -211,7 +213,7 @@ auth, as stated above.
   in phase 2.
 - Approving reimbursements, expenses, or payouts (admin-only, including when this
   account is also an owner). Bank details and payout execution stay out of the
-  manager view. Submitting a reimbursement claim is phase 3; approval is still
+  manager view. A manager may submit an expense request (FE-25); approval is still
   admin-only.
 - Fleet-wide admin lists and imports, unless the same account is `is_admin`.
 
@@ -240,8 +242,8 @@ auth, as stated above.
 - A dual-role account that is not `is_admin` gets 403 on approval and payout
   routes.
 - Phase 2 manager routes reject non-auth writes (trips, expenses, assignments,
-  rates, reimbursements). Maintenance on a currently managed car is the only
-  exception (Chris, 2026-12-12). Every other manager route stays read-only.
+  rates, reimbursements). Maintenance on a currently managed car (Chris, 2026-12-12)
+  and expense requests (FE-25) are the exceptions. Every other manager route stays read-only.
 - Session JSON reports the manager role only when `account_id` matches, and can
   report owner and manager together.
 - Linking a manager row does not grant or revoke `is_admin`.
@@ -297,7 +299,7 @@ row has `account_id` = this account. `owner` is true when the account owns at le
 an admin granted the owner role (`owners.owner_role = 1`, migration 0010), or it is not a manager (an owner account with no cars yet keeps today's owner view). `admin` is
 the existing effective admin flag.
 
-### Manager API (signed-in manager; GET only, except maintenance; anything else is 405)
+### Manager API (signed-in manager; GET only, except maintenance and expense requests; anything else is 405)
 | Path | Returns |
 | --- | --- |
 | `/api/portal/manager` | own name, share, rate history, assignments, accrued share |
@@ -316,7 +318,7 @@ Approved by Chris on 2026-12-12. A manager may create, edit, assign, and add not
 maintenance items only for cars they currently manage: an open assignment on an active
 car (`writableWindow`). A car whose window has ended, another manager's car, and an
 unassigned car are 404, never 403, on read and on write. Managers cannot reopen a
-completed or canceled item. Every other manager route stays read-only: a non-GET still
+completed or canceled item. Expense requests are the other write (FE-25, below). Every other manager route stays read-only: a non-GET still
 returns 405 `manager_view_read_only`. Maintenance JSON never includes an owner name or email.
 
 | Method | Path |
@@ -330,19 +332,64 @@ Pages: `/manager/` (sign-in shell, noindex, not in nav, footer, or sitemap) and
 `/manager/invite/` (same `InvitePortal` as `/owner/invite/`). `_routes.json`, `_headers`,
 `robots.ts`, and the apex redirect include `/manager`.
 
+## FE-25 expense requests (built)
+
+A manager submits one expense for a car they manage, on a date inside their assignment
+window (start inclusive, end exclusive, not after today). They see only their own
+requests: pending, approved, declined (with the reason), or withdrawn. They can withdraw
+a pending request and resubmit a declined one as a new request, with no cap on how many
+times. The receipt is optional. If receipt storage is not switched on, the submit still
+saves and the page says so.
+
+An admin approves or declines on `/admin/expense-approvals/` (All / Agents / Managers).
+The manager may suggest owner vs internal; the admin chooses at approval. Approve posts
+an approved row on that manager's payout-due balance (the existing manager ledger, dated
+the approval day in Eastern time, with the expense date in the description). Owner billing
+also inserts the car expense, with the receipt when there is one. Internal billing does
+not touch the car, and the owner cannot open that file. A second approve, or an approve
+of a request that was withdrawn, does not post a second row.
+
+`/manager/` shows a payout-due card: accrued share, approved expenses, what has been paid,
+and the same ending balance as the admin manager ledger. Recording the payout stays the
+admin "record payout" action.
+
+| Method | Path | Who |
+| --- | --- | --- |
+| GET, POST | `/api/portal/manager/expense-requests` | this manager. POST is JSON, or multipart `data` plus an optional `file`. |
+| POST | `/api/portal/manager/expense-requests/:id/withdraw` | this manager, pending only, `{ version }` |
+| GET | `/api/portal/manager/payout-due` | this manager |
+| GET | `/api/portal/admin/expense-requests?source=manager&status=pending` | admin. `countOnly=1` returns `{ pendingCount }`. |
+| POST | `/api/portal/admin/expense-requests/:id/approve` | admin, `{ billing: "owner" or "internal", version, summaryHash }` |
+| POST | `/api/portal/admin/expense-requests/:id/decline` | admin, `{ version, reason? }` |
+
+Signed out is 401. An account that is not a manager is 403 `not_manager` on the manager
+routes. A manager who is not an admin is 403 `not_admin` on the approve and decline
+routes, including when that account also owns the car. Another manager's car or request
+is 404. Team and connector tokens cannot reach these routes.
+
+Migration `0038_manager_expense_requests.sql` is the one this feature adds. Apply it by
+hand after a backup and a D1 Time Travel bookmark. Do not apply it from a deploy. It
+depends on 0012 (manager ledger), 0016 and 0017 (expense requests), and 0018 (receipt
+files) already being applied. Until 0038 is applied, these routes answer 409
+`migration_pending` and the rest of the portal keeps working. Receipt bytes also need
+the private `RECEIPTS` binding; without it, submit still works and skips the file.
+
+An expense or manager reimbursement that was posted from a request cannot be deleted,
+and the expense amount cannot be edited (409 `linked_to_request`). Reversing an approval
+is not part of this feature.
+
 ## Later phases (not built)
 
 - Phase 2 (built, issue #33): manager sign-in; managers see
   income, expenses, and earnings for the date ranges they were the active
   manager, under the authz contract in this document. Owner and manager views
   stay separate when one account has both roles. Phase 2 is read-only except
-  auth and the maintenance carve-out approved by Chris on 2026-12-12. Every other
-  manager route stays read-only.
-- Phase 3: reimbursement claims (manager-submitted, admin approve or reject, never auto-posted to
-  the owner statement; an admin may create a separate linked owner expense), and recorded
-  payouts to managers (share payouts and reimbursements) with payout history and a
-  remaining-due balance. Receipt photos stay outside the system (Chris t1717u).
-  Approval stays admin-only, including when the claimant is also an owner.
+  auth, the maintenance carve-out approved by Chris on 2026-12-12, and FE-25 expense
+  requests. Every other manager route stays read-only.
+- Phase 3 payout recording is the admin manager ledger (0012): one payout reduces the
+  running balance. FE-25 is the manager-submitted request and the payout-due card.
+  Approval stays admin-only, including when the claimant is also an owner. Per-item
+  paid flags and reversing an approval are not built.
 
 ## Decisions and open questions
 1. Resolved (Grok, 11/24): fees accrue to whoever managed the car on the trip's start date.

@@ -59,6 +59,7 @@ import { receiptDownload } from "./receipts";
 import { readUsageRecord, storageStatusJson } from "./receipts-usage";
 import { handleTeam, isTeamPath } from "./team";
 import { routeAdminBatches } from "./team-expense-batches";
+import { routeAdminExpenseRequests } from "./manager-expense-requests";
 import { routeAdminW9, routeSelfW9, W9_SELF_PATH } from "./w9-routes";
 import { carDeleteConflict } from "./money-store";
 import {
@@ -228,7 +229,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   }
 
   // Manager view: read-only, scoped to this account's managers row and its assignment windows.
-  if (isManagerPath(path)) return routeManager(request, db, path, method, auth.owner.id);
+  if (isManagerPath(path)) return routeManager(request, db, path, method, auth.owner.id, env);
 
   // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
   if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, auth.owner.id);
@@ -448,6 +449,9 @@ async function routeAdmin(
 
   const batches = await routeAdminBatches(request, db, path, method, actorId);
   if (batches) return batches;
+
+  const managerExpenses = await routeAdminExpenseRequests(request, db, path, method, actorId);
+  if (managerExpenses) return managerExpenses;
 
   const money = await routeAdminMoney(request, db, path, method, actorId, env);
   if (money) return money;

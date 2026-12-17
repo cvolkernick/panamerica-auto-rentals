@@ -22,21 +22,25 @@ const ITEMS: { href: string; label: string; current: AdminNavCurrent }[] = [
 ];
 
 type CountResponse = { pendingLineCount?: number; batches?: { pendingLines?: number }[] };
+type ManagerCount = { pendingCount?: number };
 
 let cached: { at: number; count: number } | null = null;
 const CACHE_MS = 4000;
 
-/** Pending lines in non-expired pending batches. 0 when none, loading, or the API is unavailable. */
-export function usePendingApprovalCount(): number | null {
-  const [count, setCount] = useState<number | null>(cached && Date.now() - cached.at < CACHE_MS ? cached.count : null);
+/** Pending agent lines plus pending manager requests. 0 when none, loading, or the API is unavailable. */
+export function usePendingApprovalCount(refreshToken = 0): number | null {
+  const [count, setCount] = useState<number | null>(null);
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      if (cached && Date.now() - cached.at < CACHE_MS) {
+      if (refreshToken === 0 && cached && Date.now() - cached.at < CACHE_MS) {
         setCount(cached.count);
         return;
       }
-      const result = await portalRequest<CountResponse>("/api/portal/admin/team-expense-batches?countOnly=1");
+      const [result, managers] = await Promise.all([
+        portalRequest<CountResponse>("/api/portal/admin/team-expense-batches?countOnly=1"),
+        portalRequest<ManagerCount>("/api/portal/admin/expense-requests?countOnly=1"),
+      ]);
       if (cancelled) return;
       let n = 0;
       if (result.ok && result.data) {
@@ -45,24 +49,33 @@ export function usePendingApprovalCount(): number | null {
           n = result.data.batches.reduce((sum, batch) => sum + (batch.pendingLines ?? 0), 0);
         }
       }
+      if (managers.ok && managers.data && typeof managers.data.pendingCount === "number") n += managers.data.pendingCount;
       cached = { at: Date.now(), count: n };
       setCount(n);
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [refreshToken]);
   return count;
 }
 
-export function AdminNav({ current, onLogout }: { current: AdminNavCurrent; onLogout: () => void }) {
-  const count = usePendingApprovalCount();
+export function AdminNav({
+  current,
+  onLogout,
+  refreshToken = 0,
+}: {
+  current: AdminNavCurrent;
+  onLogout: () => void;
+  /** Bump this after an approval so the badge refetches instead of keeping the last count. */
+  refreshToken?: number;
+}) {
+  const count = usePendingApprovalCount(refreshToken);
   return (
     <nav aria-label="Admin" className="flex flex-wrap items-center gap-4">
       {ITEMS.map((item) => {
         const showBadge = item.current === "approvals" && count !== null && count > 0;
-        const label =
-          count === 1 ? "1 expense line awaiting approval" : `${count} expense lines awaiting approval`;
+        const label = count === 1 ? "1 expense awaiting approval" : `${count} expenses awaiting approval`;
         return (
           <Link
             key={item.href}
@@ -91,7 +104,7 @@ export function AdminNav({ current, onLogout }: { current: AdminNavCurrent; onLo
 export function PendingApprovalsCallout() {
   const count = usePendingApprovalCount();
   if (count === null || count < 1) return null;
-  const label = count === 1 ? "1 expense line awaiting approval" : `${count} expense lines awaiting approval`;
+  const label = count === 1 ? "1 expense awaiting approval" : `${count} expenses awaiting approval`;
   return (
     <p
       className="mt-8 rounded-xl bg-navy-mid p-5 ring-1 ring-gold/40"

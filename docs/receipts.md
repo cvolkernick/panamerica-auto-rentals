@@ -1,8 +1,9 @@
 # Expense receipts and invoices (FE-25, phase 1)
 
 An admin can attach one receipt or invoice file to a ledger expense. The car's owner sees it as a
-**Receipt** link on that expense. This phase adds files only: no manager submit flow, no approvals
-queue changes. (Those are later FE-25 PRs and reuse the same file table and file route.)
+**Receipt** link on that expense. Manager submit and the approvals queue (FE-25) reuse this
+file table and the same file route. A manager upload is optional: if `RECEIPTS` is not
+bound, the request is still saved and the page says uploads are not switched on.
 
 ## What it does
 
@@ -31,7 +32,7 @@ any of these routes, and connector expense output carries no receipt data.
 - A car's owner: a file only when it is on one of that car's ledger expenses (`expenses.file_id`).
   Later FE-25 PRs set that only for expenses billed to the owner, so an internal-expense file is
   never reachable by an owner.
-- The manager who submitted a request: the files on their own request entries (used by a later PR).
+- The manager who submitted a request: the files on their own request entries, any status. Another manager's file is 404.
 - Everyone else: 404.
 
 ## Storage and failure behavior
