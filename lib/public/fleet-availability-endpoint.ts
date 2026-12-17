@@ -1,8 +1,9 @@
 /**
- * GET /api/public/fleet-availability: merged unavailable date ranges per public fleet car for the next 90 days.
+ * GET /api/public/fleet-availability: merged unavailable date ranges per tracked Panamerica fleet car (no partner
+ * cars) for the next 90 days.
  * Unauthenticated, GET and HEAD only, no query parameters read. Body: { cars: [{ slug, unavailable: [{ start, end }] }] }.
  * Nothing else is returned. Cached publicly for 10 minutes. On a DB error: 503 { error: "unavailable" }, no-store.
- * No new tables or migrations.
+ * Reads fleet_availability_bookings (migration 0039) when present; works the same without it.
  */
 import type { PortalD1 } from "../../lib/portal/d1";
 import { todayEastern } from "../../lib/portal/ledger";

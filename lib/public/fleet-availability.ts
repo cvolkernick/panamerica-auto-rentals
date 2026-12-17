@@ -9,13 +9,22 @@
  *   - open maintenance items with rental impact do_not_rent (not completed, not canceled). Such an item has no end
  *     date, so the car is unavailable for the whole window.
  *
+ *   - platform booking emails (Turo, Wheelbase) synced into fleet_availability_bookings (migration 0039, see
+ *     lib/portal/fleet-availability-sync.ts): rows with status booked, inclusive start_date..end_date. When an email
+ *     row and a trip share a platform reservation id, the email row wins (it is newer than the CSV import, so a
+ *     cancellation or date change in email overrides a stale trip). Before 0039 is applied the table is skipped.
+ *
+ * Only the Panamerica cars tracked on /fleet are listed (trackedAvailabilitySlugs(): on /fleet, no partner). Partner
+ * (SafeWheels) cars are never listed: the page treats them as unavailable whenever a date filter is set (Chris,
+ * 2026-12-16, permanent rule), so they need no availability data.
+ *
  * Nothing else leaves: no trip ids, renter data, prices, platform, status or counts. The response is rebuilt field by
  * field from validated values, so a stray column can never pass through.
  */
-import { fleetPageVehicles } from "../../data/fleet";
 import type { PortalD1 } from "../portal/d1";
 import { tripStatusClass } from "../portal/owner-analytics";
 import { PORTAL_CAR_FLEET_SLUGS } from "../portal/portal-fleet-slugs";
+import { trackedAvailabilitySlugs } from "./availability-email";
 
 export const AVAILABILITY_WINDOW_DAYS = 90;
 
@@ -97,7 +106,32 @@ export type TripRow = {
   start_date: string | null;
   end_date: string | null;
   status: string | null;
+  /** Optional: lets an email-synced booking with the same reservation id replace this trip. */
+  platform?: string | null;
+  external_trip_id?: string | null;
 };
+
+/** A fleet_availability_bookings row (only the columns the public build needs). */
+export type AvailabilityBookingRow = {
+  fleet_slug: string;
+  source: string;
+  external_id: string;
+  start_date: string | null;
+  end_date: string | null;
+  status: string;
+};
+
+/** "turo" | "wheelbase" | null for a trips.platform value. */
+export function platformSource(platform: string | null | undefined): "turo" | "wheelbase" | null {
+  const p = (platform ?? "").toLowerCase();
+  if (p.includes("turo")) return "turo";
+  if (p.includes("wheelbase") || p.includes("outdoorsy") || p.includes("ride")) return "wheelbase";
+  return null;
+}
+
+function bookingKey(source: string, externalId: string): string {
+  return source + ":" + externalId.trim();
+}
 
 /** Unavailable range for one trip inside the window, or null (cancelled, outside, malformed). */
 export function tripUnavailableRange(trip: TripRow, window: DateRange): DateRange | null {
@@ -111,24 +145,36 @@ export function tripUnavailableRange(trip: TripRow, window: DateRange): DateRang
 }
 
 /**
- * Build the public body. Every public fleet slug is listed (empty unavailable when nothing blocks it), so the page can
- * tell "available" from "unknown"; a slug with no data is treated as available by the page either way.
+ * Build the public body. Every tracked slug is listed (empty unavailable when nothing blocks it). Partner and hidden
+ * cars are never listed.
  */
 export function buildFleetAvailability(input: {
   today: string;
   trips: readonly TripRow[];
   doNotRentCarIds: readonly number[];
+  bookings?: readonly AvailabilityBookingRow[];
   slugByCarId?: Readonly<Record<number, string>>;
   publicSlugs?: readonly string[];
 }): FleetAvailabilityResponse {
   const window = availabilityWindow(input.today);
   const slugByCarId = input.slugByCarId ?? PORTAL_CAR_FLEET_SLUGS;
-  const publicSlugs = input.publicSlugs ?? fleetPageVehicles().map((v) => v.slug);
+  const publicSlugs = input.publicSlugs ?? trackedAvailabilitySlugs();
   const allowed = new Set(publicSlugs);
   const bySlug = new Map<string, DateRange[]>();
   for (const slug of publicSlugs) bySlug.set(slug, []);
 
+  const bookings = input.bookings ?? [];
+  const emailKeys = new Set(bookings.map((b) => bookingKey(b.source, b.external_id)));
+  for (const booking of bookings) {
+    if (booking.status !== "booked" || !allowed.has(booking.fleet_slug)) continue;
+    if (!isIsoDate(booking.start_date) || !isIsoDate(booking.end_date)) continue;
+    const range = clampRange({ start: booking.start_date, end: booking.end_date }, window);
+    if (range) bySlug.get(booking.fleet_slug)!.push(range);
+  }
+
   for (const trip of input.trips) {
+    const source = platformSource(trip.platform);
+    if (source && trip.external_trip_id && emailKeys.has(bookingKey(source, trip.external_trip_id))) continue;
     const slug = slugByCarId[Number(trip.car_id)];
     if (!slug || !allowed.has(slug)) continue;
     const range = tripUnavailableRange(trip, window);
@@ -156,7 +202,7 @@ async function tableExists(db: PortalD1, name: string): Promise<boolean> {
   return Number(row?.n ?? 0) > 0;
 }
 
-/** Read-only load. Selects only car id, dates and status; cancelled trips are dropped in code. */
+/** Read-only load. Selects only car id, dates, status and reservation key; cancelled trips are dropped in code. */
 export async function loadFleetAvailability(
   db: PortalD1,
   today: string,
@@ -164,7 +210,7 @@ export async function loadFleetAvailability(
   const window = availabilityWindow(today);
   const tripRows = await db
     .prepare(
-      `SELECT car_id, start_date, end_date, status FROM trips
+      `SELECT car_id, start_date, end_date, status, platform, external_trip_id FROM trips
        WHERE start_date <= ? AND COALESCE(end_date, start_date) >= ?`,
     )
     .bind(window.end, window.start)
@@ -181,7 +227,19 @@ export async function loadFleetAvailability(
     doNotRentCarIds = rows.results.map((r) => Number(r.car_id));
   }
 
-  return buildFleetAvailability({ today, trips: tripRows.results, doNotRentCarIds });
+  // Email-synced bookings (migration 0039), all rows: a cancelled or moved booking overrides a stale trip with the same
+  // reservation id even when its own dates are outside the window. The table holds one small row per reservation.
+  let bookings: AvailabilityBookingRow[] = [];
+  if (await tableExists(db, "fleet_availability_bookings")) {
+    const rows = await db
+      .prepare(
+        `SELECT fleet_slug, source, external_id, start_date, end_date, status FROM fleet_availability_bookings`,
+      )
+      .all<AvailabilityBookingRow>();
+    bookings = rows.results;
+  }
+
+  return buildFleetAvailability({ today, trips: tripRows.results, doNotRentCarIds, bookings });
 }
 
 /** Strict client-side parse: returns null unless the body is exactly { cars: [{ slug, unavailable: [{start,end}] }] }. */
