@@ -180,7 +180,7 @@ Manager (open assignment only; any other car is `404`, never `403`):
 - `GET` and `PATCH /api/portal/manager/maintenance/:itemId`
 - `POST .../notes`, `POST .../links`, `DELETE .../links/:linkId` (own links only)
 
-Managers cannot reopen. Every other manager route stays GET-only (`405` `manager_view_read_only`). That carve-out was approved by Chris on 2026-12-12. `docs/manager-role.md` is amended when the routes land.
+Managers cannot reopen. Expense requests are a separate write (`docs/manager-role.md`, FE-25). Every other manager route stays GET-only (`405` `manager_view_read_only`). The maintenance carve-out was approved by Chris on 2026-12-12.
 
 Connector (service token; events use `actor_type` `connector`; not `team_write_log`):
 

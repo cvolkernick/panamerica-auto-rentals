@@ -1,6 +1,7 @@
 /**
  * Manager view, phase 2 (docs/manager-role.md). Read-only except maintenance on a car this
- * manager currently manages (Chris, 2026-12-12). Auth writes live in login.ts and invite.ts.
+ * manager currently manages (Chris, 2026-12-12) and expense requests for a car during this
+ * manager's assignment dates (FE-25). Auth writes live in login.ts and invite.ts.
  *
  * The caller has authenticated the session. The manager role is the managers row whose
  * account_id is this account. Every car read is limited to this manager's own
@@ -32,6 +33,8 @@ import {
   type RateRow,
 } from "./managers";
 import { isManagerMaintenancePath, routeManagerMaintenance } from "./maintenance-routes";
+import { isManagerExpensePath, routeManagerExpenses } from "./manager-expense-requests";
+import type { PortalEnv } from "./env";
 import { managerCarWindows } from "./party-windows";
 import { feeForTrip, nextMonth, tripStatementMonth, type StatementTripInput } from "./statement";
 import { expandPaymentTrips } from "./payout-statements";
@@ -369,16 +372,21 @@ export async function routeManager(
   db: PortalD1,
   path: string,
   method: string,
-  accountId: number
+  accountId: number,
+  env: PortalEnv
 ): Promise<Response> {
   const manager = await findManagerRole(db, accountId);
   if (!manager) return forbidden("not_manager");
-  // Chris, 2026-12-12: maintenance on a car this manager currently manages is the only write.
+  // Chris, 2026-12-12: maintenance on a car this manager currently manages.
   if (isManagerMaintenancePath(path)) {
     return routeManagerMaintenance(request, db, path, method, {
       accountId,
       managerId: Number(manager.id),
     });
+  }
+  // FE-25: submit, list, withdraw, and the payout-due read. Every other write stays 405.
+  if (isManagerExpensePath(path)) {
+    return routeManagerExpenses(request, db, env, path, method, accountId, manager);
   }
   if (method !== "GET" && method !== "HEAD") return readOnly();
   const managerId = Number(manager.id);

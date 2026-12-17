@@ -9,6 +9,7 @@ import type { PortalD1 } from "./d1";
 import { validationError, json, readJson } from "./http";
 import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
 import { ledgerStartGuard } from "./ledger-start";
+import { expenseLinkedToRequest } from "./manager-expense-requests";
 import {
   assignImportLine,
   carMoneyReport,
@@ -702,6 +703,9 @@ export async function routeAdminMoney(
       const next = expenseWriteFromRow(existing, parsed.value);
       const tooEarly = await ledgerStartGuard(db, carId, { entryDate: next.entryDate });
       if (tooEarly) return validationError(tooEarly);
+      if (next.amountCents !== Number(existing.amount_cents) && (await expenseLinkedToRequest(db, expenseId))) {
+        return json({ error: "conflict", reason: "linked_to_request" }, 409);
+      }
       try {
         await updateExpense(db, carId, expenseId, next);
       } catch (error) {
@@ -716,6 +720,9 @@ export async function routeAdminMoney(
     if (method === "DELETE") {
       const existing = await getExpense(db, carId, expenseId);
       if (!existing) return notFound();
+      if (await expenseLinkedToRequest(db, expenseId)) {
+        return json({ error: "conflict", reason: "linked_to_request" }, 409);
+      }
       await deleteExpense(db, carId, expenseId);
       // Remove the receipt too: its row and the stored object (R2 or Drive). Never fails the delete.
       await releaseReceiptForEnv(db, env, existing.file_id, "expense.delete");

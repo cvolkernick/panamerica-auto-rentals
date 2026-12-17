@@ -13,9 +13,10 @@
  * rewritten when a later trip import changes a fee. Pending and declined
  * reimbursements do not change owed.
  *
- * FE-25 (manager upload + approval) is not built here. It should insert into
- * manager_reimbursements with status 'pending' and later set 'approved' or
- * 'declined'. This module's write always stores 'approved'.
+ * FE-25 posts an approved reimbursement when an admin approves a manager expense
+ * request (manager-expense-requests.ts). Pending and declined rows still do not
+ * count. This module's own write always stores 'approved'. request_id, when the
+ * column exists, ties that row to the request so it cannot be deleted.
  */
 import type { PortalD1 } from "./d1";
 import { getCarByPlateKey } from "./db";
@@ -757,6 +758,79 @@ export async function managerLedgerReport(
     payouts: payouts.map(payoutJson),
     balance,
     adjustments: (accrual.adjustments ?? []).filter((line) => line.month === month),
+  };
+}
+
+export type PayoutDueShareItem = {
+  kind: "share";
+  month: string;
+  amountCents: number;
+  tripCount: number;
+};
+
+export type PayoutDueExpenseItem = {
+  kind: "expense";
+  id: number;
+  date: string;
+  amountCents: number;
+  description: string;
+  plate: string | null;
+};
+
+/**
+ * What this manager is owed through the current month: accrued share, approved
+ * reimbursements, payouts already recorded, and the same ending balance the admin
+ * manager ledger shows for that month. Per-item paid flags are not part of this.
+ */
+export async function managerPayoutDue(
+  db: PortalD1,
+  manager: ManagerRow,
+  rates: RateRow[],
+  assignments: AssignmentRow[]
+) {
+  const currentMonth = currentMonthEastern();
+  const [accrual, floors, tables] = await Promise.all([
+    managerAccrual(db, rates, assignments, Number(manager.id)),
+    listCarFloors(db),
+    loadLedgerRows(db, Number(manager.id)),
+  ]);
+  const balances = buildManagerBalances({
+    shareByMonth: accrual.months,
+    reimbursements: tables.reimbursements.map((row) => reimbursementToCounted(row, floors)),
+    payouts: tables.payouts.map(payoutToCounted),
+    throughMonth: currentMonth,
+    currentMonth,
+  });
+  const balance = balanceThrough(balances, currentMonth, currentMonth);
+  const shareItems: PayoutDueShareItem[] = accrual.months
+    .filter((row) => row.month <= currentMonth && row.shareCents !== 0)
+    .map((row) => ({ kind: "share", month: row.month, amountCents: row.shareCents, tripCount: row.tripCount }));
+  const expenseItems: PayoutDueExpenseItem[] = tables.reimbursements
+    .filter((row) => reimbursementCounts(reimbursementToCounted(row, floors)))
+    .map((row) => ({
+      kind: "expense",
+      id: Number(row.id),
+      date: row.date,
+      amountCents: Number(row.amount_cents),
+      description: row.description,
+      plate: row.plate,
+    }));
+  const paidSoFarCents = tables.payouts
+    .filter((row) => payoutCounts(payoutToCounted(row)))
+    .reduce((sum, row) => sum + Number(row.amount_cents), 0);
+  return {
+    month: currentMonth,
+    ledgerReady: tables.ready,
+    monthShareCents: balance.shareCents,
+    monthReimbursementCents: balance.reimbursementCents,
+    monthPayoutCents: balance.payoutCents,
+    accruedShareCents: shareItems.reduce((sum, row) => sum + row.amountCents, 0),
+    approvedExpenseCents: expenseItems.reduce((sum, row) => sum + row.amountCents, 0),
+    paidSoFarCents,
+    owedCents: balance.owedCents,
+    endingOwedCents: balance.endingOwedCents,
+    overpaidCents: balance.overpaidCents,
+    items: [...shareItems, ...expenseItems],
   };
 }
 
