@@ -458,7 +458,7 @@ describe("maintenance migration 0036", () => {
       .sort();
     assert.deepEqual(
       files,
-      [...Object.keys(PRIOR_MIGRATION_SHA256), MIGRATION, "0037_expense_idempotency.sql", "0038_manager_expense_requests.sql"].sort()
+      [...Object.keys(PRIOR_MIGRATION_SHA256), MIGRATION, "0037_expense_idempotency.sql", "0038_manager_expense_requests.sql", "0039_fleet_availability_bookings.sql"].sort()
     );
     const idempotency = createHash("sha256")
       .update(readFileSync(join(migrationsDir(), "0037_expense_idempotency.sql")))

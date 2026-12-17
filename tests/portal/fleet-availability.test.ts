@@ -216,7 +216,7 @@ describe("picker validation", () => {
 });
 
 describe("buildFleetAvailability", () => {
-  test("maps car ids to slugs, merges, drops unmapped cars, lists every public slug", () => {
+  test("maps car ids to slugs, merges, drops unmapped cars, lists every tracked slug", () => {
     const body = buildFleetAvailability({
       today: TODAY,
       trips: [
@@ -230,10 +230,16 @@ describe("buildFleetAvailability", () => {
     assert.deepEqual(bySlug(body, "corolla-2022"), [{ start: "2026-12-20", end: "2026-12-23" }]);
     assert.deepEqual(bySlug(body, "corolla-2024"), [WINDOW]);
     assert.deepEqual(bySlug(body, "rio-2016"), []);
+    // Only the tracked Panamerica cars: partner (SafeWheels) cars are never listed (always unavailable under a date
+    // filter, Chris 2026-12-16).
     assert.deepEqual(
       body.cars.map((c) => c.slug).sort(),
-      fleetPageVehicles().map((v) => v.slug).sort(),
+      fleetPageVehicles()
+        .filter((v) => !v.partner)
+        .map((v) => v.slug)
+        .sort(),
     );
+    assert.equal(body.cars.some((c) => c.slug === "k4-2025"), false, "partner car not listed");
     assert.equal(body.cars.some((c) => c.slug === "model-3-2020"), false, "hidden car not listed");
   });
 });

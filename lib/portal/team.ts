@@ -24,6 +24,9 @@
  *   Full token reads and writes. Read token is GET only. Expense, payout and ops payout tokens
  *   get 403 maintenance_token_scope before D1. No reopen, no delete, no reimbursement link.
  *   Writes are maintenance_item_events, not team_write_log.
+ * - Fleet availability (fleet-availability-sync.ts, migration 0039): POST /fleet-availability/emails ingests Turo and
+ *   Wheelbase booking/change/cancellation emails into fleet_availability_bookings (full token only); GET
+ *   /fleet-availability/bookings lists stored rows (full or read token). No renter data is stored or returned.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -62,6 +65,7 @@ import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expe
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
 import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
+import { handleTeamFleetAvailability, isTeamFleetAvailabilityPath } from "./fleet-availability-sync";
 import { isTeamMaintenancePath, routeTeamMaintenance } from "./maintenance-routes";
 import { businessFinancials, isMissingBusinessTable, parseBusinessPeriod } from "./business-financials";
 export { noteLooksLikePii };
@@ -320,6 +324,21 @@ async function authorize(
       403
     );
   }
+  // Fleet availability email sync (migration 0039): POST needs the full team token; GET the full or read token.
+  // Expense tokens never reach it (payout tokens were already refused above).
+  if (isTeamFleetAvailabilityPath(rest)) {
+    const method = request.method.toUpperCase();
+    if (!(scope === "full" || (scope === "read" && method === "GET"))) {
+      return json(
+        {
+          error: "forbidden",
+          reason: "fleet_availability_scope",
+          detail: "Fleet availability sync needs the full team token (the read token may GET). Nothing was read or saved.",
+        },
+        403
+      );
+    }
+  }
   // Renter charges carry renter names. The full team token reaches every renter-charge route. The create-only
   // expense token (Helm) reaches only create, log attempt and read (list, get, list attempts); waive/reopen
   // (PATCH) stays full-token or admin only. Read and payout tokens never reach them.
@@ -561,6 +580,12 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     // Unreachable for any token but full (refused in authorize); checked again so a future edit cannot widen it.
     if (auth.scope !== "full") return notFound();
     return handleTeamImports(request, db, rest, method, agent);
+  }
+
+  if (isTeamFleetAvailabilityPath(rest)) {
+    // Scope is checked again inside, so a future edit to authorize() cannot widen it.
+    const availability = await handleTeamFleetAvailability(request, db, rest, method, agent, auth.scope);
+    return availability ?? notFound();
   }
 
   if (isBatchPath(rest)) {
