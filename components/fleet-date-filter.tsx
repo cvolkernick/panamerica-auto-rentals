@@ -4,8 +4,9 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 
 import {
   checkSelectedRange,
-  isUnavailableFor,
+  isTrackedForFilter,
   parseFleetAvailability,
+  visibleSlugsForFilter,
   type CarAvailability,
 } from "@/lib/public/fleet-availability";
 
@@ -32,7 +33,7 @@ const INPUT =
 
 /**
  * Fleet date-range filter. Renders the picker above the grid and hides cards whose unavailable ranges overlap the
- * selected dates. Cards themselves are rendered on the server and passed in unchanged, so their links stay as today.
+ * selected dates. While a date filter is set, partner cars whose availability is not tracked are always hidden. Cards themselves are rendered on the server and passed in unchanged, so their links stay as today.
  * If availability can't load, every car stays visible with a small notice.
  */
 export function FleetDateFilter({ cars }: { cars: { slug: string; card: ReactNode }[] }) {
@@ -66,22 +67,34 @@ export function FleetDateFilter({ cars }: { cars: { slug: string; card: ReactNod
 
   const check = today ? checkSelectedRange(start, end, today) : ({ kind: "none" } as const);
   const filtering = check.kind === "ok" && load.status === "ready";
+  const rangeStart = check.kind === "ok" ? check.range.start : null;
+  const rangeEnd = check.kind === "ok" ? check.range.end : null;
 
-  const unavailableBySlug = useMemo(() => {
-    const map = new Map<string, CarAvailability["unavailable"]>();
-    if (load.status === "ready") for (const c of load.cars) map.set(c.slug, c.unavailable);
-    return map;
-  }, [load]);
+  const visibleSlugs = useMemo(() => {
+    if (!rangeStart || !rangeEnd || load.status !== "ready") return null;
+    return new Set(
+      visibleSlugsForFilter(
+        cars.map((c) => c.slug),
+        load.cars,
+        { start: rangeStart, end: rangeEnd },
+      ),
+    );
+  }, [cars, rangeStart, rangeEnd, load]);
 
-  const visible = filtering
-    ? cars.filter((c) => !isUnavailableFor(unavailableBySlug.get(c.slug), check.range))
-    : cars;
+  // No date filter (or availability not loaded): every car shows, partner cars included.
+  const visible = filtering && visibleSlugs ? cars.filter((c) => visibleSlugs.has(c.slug)) : cars;
 
   const clear = () => {
     setStart("");
     setEnd("");
   };
   const hasDates = Boolean(start || end);
+
+  // Denominator: only cars whose availability is tracked (partner cars are hidden while filtering).
+  const trackedCount =
+    load.status === "ready"
+      ? cars.filter((c) => isTrackedForFilter(c.slug, new Set(load.cars.map((a) => a.slug)))).length
+      : cars.length;
 
   let status: string | null = null;
   if (check.kind === "partial") status = "Pick both a pick-up and a drop-off date to filter.";
@@ -91,7 +104,7 @@ export function FleetDateFilter({ cars }: { cars: { slug: string; card: ReactNod
     status =
       visible.length === 0
         ? null
-        : `${visible.length} of ${cars.length} cars available for these dates.`;
+        : `${visible.length} of ${trackedCount} ${trackedCount === 1 ? "car" : "cars"} available for these dates.`;
 
   const showEmpty = filtering && visible.length === 0;
 
