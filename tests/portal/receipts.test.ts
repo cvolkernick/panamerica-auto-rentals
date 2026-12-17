@@ -546,7 +546,7 @@ describe("who can open a file (visibility matrix)", () => {
     assert.equal((await open(f.env, f1)).status, 404);
   });
 
-  test("a team connector token cannot read files, and connector expense output carries no receipt", async () => {
+  test("a team connector token cannot read files through the session route; connector output carries receipt metadata only (FE-134)", async () => {
     const { f, f1 } = await matrix();
     const token = f.env.PORTAL_TEAM_TOKEN as string;
     const anon: PortalEnv = { DB: f.env.DB, RECEIPTS: f.bucket, PORTAL_TEAM_TOKEN: token };
@@ -563,8 +563,13 @@ describe("who can open a file (visibility matrix)", () => {
     );
     assert.equal(teamList.status, 200);
     const text = await teamList.text();
-    assert.ok(!text.includes("receipt"), "connector output must not carry receipt metadata");
-    assert.ok(!text.includes("tire-kingdom"));
+    // FE-134: the team API lists receipt metadata (so Helm can see what is attached) but never a URL or storage key.
+    assert.ok(!text.includes("receipts/"), "connector output must not carry the storage key");
+    assert.ok(!text.includes("/api/portal/files"), "connector output must not carry a session file URL");
+    const listed = (JSON.parse(text) as { expenses: { receipt: Record<string, unknown> | null }[] }).expenses;
+    const withReceipt = listed.filter((row) => row.receipt);
+    assert.ok(withReceipt.length > 0);
+    for (const row of withReceipt) assert.deepEqual(Object.keys(row.receipt!).sort(), ["id", "name", "sizeBytes", "type"]);
   });
 
   // FE-48: the same matrix after every file was archived to Drive. Same URL, same answers, same

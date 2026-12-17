@@ -16,6 +16,12 @@ import { call, devEnv, PANAMERICA } from "./support";
 
 const MIGRATION = "0036_maintenance.sql";
 
+/**
+ * Migrations added after 0038 that are pinned by their own tests (for example expense-receipts.test.ts pins 0040).
+ * Listed here, not in the inventory line below, so parallel PRs that each add one migration do not edit the same line.
+ */
+const PINNED_ELSEWHERE = new Set(["0040_expense_receipts.sql"]);
+
 /** sha256 of every migration that already existed when 0036 was added. 0020 and 0024 stay unused. */
 const PRIOR_MIGRATION_SHA256: Record<string, string> = {
   "0001_init.sql": "1a204dc81926a2eaf4028321a8fc80833777925f8c994959d57b132ca6ccd401",
@@ -454,7 +460,7 @@ describe("maintenance migration 0036", () => {
 
   test("no existing migration file changed", () => {
     const files = readdirSync(migrationsDir())
-      .filter((name) => name.endsWith(".sql"))
+      .filter((name) => name.endsWith(".sql") && !PINNED_ELSEWHERE.has(name))
       .sort();
     assert.deepEqual(
       files,

@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-15",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance",
+  updated: "2026-12-16",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -49,7 +49,7 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_add_expense",
     access: "write",
-    summary: "Add one expense from structured fields (date, category, amount, short note).",
+    summary: "Add one expense from structured fields (date, category, amount, short note), optionally with a receipt file (PDF, JPG, PNG or HEIC, up to 10 MB).",
   },
   {
     name: "panam_update_expense",
@@ -61,6 +61,21 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     access: "write",
     summary: "Delete an expense the connector itself created. Admin-entered rows are refused.",
   },
+  {
+    name: "panam_attach_expense_receipt",
+    access: "write",
+    summary: "Attach a receipt file to an existing car expense (backfill). Full token attaches or replaces; the expense token attaches only when there is none.",
+  },
+  { name: "panam_remove_expense_receipt", access: "write", summary: "Full token: remove a car expense's receipt. The expense stays." },
+  { name: "panam_download_expense_receipt", access: "read", summary: "Save a car expense's receipt to a new local file (full, read or expense token)." },
+  {
+    name: "panam_add_business_expense",
+    access: "write",
+    summary: "Full token: add one Panamerica business operating expense (name, category, amount, date, note), optionally with a receipt file.",
+  },
+  { name: "panam_attach_business_expense_receipt", access: "write", summary: "Full token: attach or replace a business expense's receipt file." },
+  { name: "panam_remove_business_expense_receipt", access: "write", summary: "Full token: remove a business expense's receipt. The expense stays." },
+  { name: "panam_download_business_expense_receipt", access: "read", summary: "Save a business expense's receipt to a new local file (full or read token)." },
   {
     name: "panam_propose_expense_batch",
     access: "write",
@@ -201,7 +216,9 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
 
 /** Things the connector refuses or does not have. Keep each one true of the current code. */
 export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
-  "Receipt photo parsing. The calling agent reads the receipt and sends structured fields.",
+  "Receipt photo parsing. The calling agent reads the receipt and sends structured fields. An attached receipt file is stored for reference only: never read, scanned or OCR'd.",
+  "Public or shareable receipt links. Receipt files download only through the token-gated receipt tools (or the signed-in portal).",
+  "Receipt files other than PDF, JPG, PNG or HEIC, or over 10 MB.",
   "Commission expenses. The management fee is figured by the statement from trip income.",
   "Editing, recategorizing, or deleting commission rows (admin only).",
   "Owner names, emails, or any other owner PII. Cars carry the owner id only.",
@@ -215,7 +232,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Creating or deleting cars, or moving a car to another owner.",
   "Owners, invites or logins.",
   "Guest names, emails, phone numbers or addresses from trip import CSVs. Import responses carry trip, car and money fields only.",
-  "Business financials line items: the free-text expense and revenue entries the admin keeps (names, notes). The connector reads monthly rollups only, and never writes business financials.",
+  "Business financials line items: the free-text expense and revenue entries the admin keeps (names, notes). The connector reads monthly rollups only. It can add a business expense (full token) but never lists, edits or deletes business expense or revenue lines.",
   "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
   "Maintenance for the expense, payout, or ops payout token. Reopening a maintenance item, deleting one, or linking a reimbursement.",
 ];
@@ -234,6 +251,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "Trip imports need the full team token. A preview writes no trips; commit is refused while any row is unmatched or ambiguous, skips closed periods and retired cars, and updates a trip already imported instead of adding it.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
+  "Receipts: the full team token attaches, replaces and removes receipt files on car and business expenses; the expense token can attach a receipt to a car expense that has none (never replace or remove) and download car expense receipts; the read token downloads only; payout tokens are refused. A replaced or removed file is deleted for good. Car expense receipt changes are write-log rows (expense.update); business expenses have no car, so their writes are logged as a structured server log line instead.",
   "Maintenance writes are audit events on the item, not team write-log rows. The expense, payout, and ops payout tokens are refused before any read. A read token can list and get items only. Linking does not create or change an expense.",
 ];
 

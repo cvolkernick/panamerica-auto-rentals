@@ -2,20 +2,25 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
-import { portalRequest } from "@/components/portal/api";
+import { portalRequest, portalUpload } from "@/components/portal/api";
 import { AdminNav } from "@/components/portal/admin-nav";
+import { FileLink } from "@/components/portal/file-link";
 import { dollarsToCents } from "@/components/portal/my-costs";
 import { PortalField, PortalForbidden, PortalLogin, PortalNotice, PortalShell, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
 import type { BusinessEntryJson, BusinessFinancialsJson, BusinessKind } from "@/lib/portal/business-financials";
 import { formatMonthLabel, formatUsdFromCents } from "@/lib/portal/ledger";
 import { moneyToneClass } from "@/lib/portal/money-tone";
+import { RECEIPT_ACCEPT, RECEIPT_MAX_BYTES, receiptSizeLabel, type ReceiptRef } from "@/lib/portal/receipt-ui";
 import type { SessionJson } from "@/lib/portal/types";
 
 /**
  * Admin business financials (migration 0033). The business's own books: operating expenses it pays and keeps
  * (not reimbursed, not passed to an owner, not paid by a manager) and revenue it keeps (management fees rolled up
  * from the portal statements plus manual entries). Admin only; the API answers 403 to owners and managers.
+ *
+ * Receipts (migration 0040): a business expense can carry one PDF or image receipt (PDF, JPG, PNG or HEIC, up to
+ * 10 MB), attached when adding or editing it and opened through the admin-only file route in its own tab.
  */
 
 type State =
@@ -106,7 +111,7 @@ export function BusinessFinancialsAdmin() {
         <>
           <Summary data={state.data} />
           <EntrySection kind="revenues" entries={state.data.revenues} onSaved={refresh} />
-          <EntrySection kind="expenses" entries={state.data.expenses} onSaved={refresh} />
+          <EntrySection kind="expenses" entries={state.data.expenses} onSaved={refresh} receiptsEnabled={state.data.receiptsEnabled === true} />
           <PortalTripMonths data={state.data} />
         </>
       ) : null}
@@ -229,7 +234,17 @@ function draftFrom(entry: BusinessEntryJson): Draft {
   };
 }
 
-function EntrySection({ kind, entries, onSaved }: { kind: BusinessKind; entries: BusinessEntryJson[]; onSaved: () => void }) {
+function EntrySection({
+  kind,
+  entries,
+  onSaved,
+  receiptsEnabled = false,
+}: {
+  kind: BusinessKind;
+  entries: BusinessEntryJson[];
+  onSaved: () => void;
+  receiptsEnabled?: boolean;
+}) {
   const labels = KIND_LABEL[kind];
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<number | null>(null);
@@ -251,6 +266,8 @@ function EntrySection({ kind, entries, onSaved }: { kind: BusinessKind; entries:
       kind={kind}
       id={entry.id}
       initial={draftFrom(entry)}
+      receipt={entry.receipt ?? null}
+      receiptsEnabled={receiptsEnabled}
       submitLabel="Save"
       onCancel={() => setEditing(null)}
       onSaved={() => {
@@ -274,6 +291,7 @@ function EntrySection({ kind, entries, onSaved }: { kind: BusinessKind; entries:
         <EntryForm
           kind={kind}
           initial={emptyDraft()}
+          receiptsEnabled={receiptsEnabled}
           submitLabel={"Add " + labels.singular}
           onCancel={() => setAdding(false)}
           onSaved={() => { setAdding(false); onSaved(); }}
@@ -308,6 +326,11 @@ function EntrySection({ kind, entries, onSaved }: { kind: BusinessKind; entries:
                       <td className="py-2 pr-2">
                         {entry.name}
                         {entry.note ? <span className="block max-w-[260px] text-xs text-white/60">{entry.note}</span> : null}
+                        {entry.receipt ? (
+                          <span className="mt-1 block text-xs" data-testid="bf-receipt-link">
+                            <FileLink file={entry.receipt} label="Receipt" detail={false} />
+                          </span>
+                        ) : null}
                       </td>
                       <td className="py-2 pr-2 text-white/80">{entry.category}</td>
                       <td className="py-2 pr-2 text-right tabular-nums">{formatUsdFromCents(entry.amountCents)}</td>
@@ -343,6 +366,11 @@ function EntrySection({ kind, entries, onSaved }: { kind: BusinessKind; entries:
                     <p className="shrink-0 text-right font-semibold text-white tabular-nums">{formatUsdFromCents(entry.amountCents)}</p>
                   </div>
                   {entry.note ? <p className="mt-1 text-xs break-words text-white/60">{entry.note}</p> : null}
+                  {entry.receipt ? (
+                    <p className="mt-1 text-xs">
+                      <FileLink file={entry.receipt} label="Receipt" detail={false} />
+                    </p>
+                  ) : null}
                   <p className="mt-2 flex flex-wrap gap-x-2 text-xs text-white/70">
                     <span>{shortDate(entry.entryDate)}</span>
                     <span aria-hidden="true">·</span>
@@ -374,6 +402,8 @@ function EntryForm({
   kind,
   id,
   initial,
+  receipt = null,
+  receiptsEnabled = false,
   submitLabel,
   onCancel,
   onSaved,
@@ -381,6 +411,8 @@ function EntryForm({
   kind: BusinessKind;
   id?: number;
   initial: Draft;
+  receipt?: ReceiptRef | null;
+  receiptsEnabled?: boolean;
   submitLabel: string;
   onCancel: () => void;
   onSaved: () => void;
@@ -388,7 +420,25 @@ function EntryForm({
   const [draft, setDraft] = useState<Draft>(initial);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [file, setFile] = useState<File | null>(null);
   const prefix = "bf-" + kind + "-" + (id ?? "new");
+  const takesReceipt = kind === "expenses";
+  const fileError = (result: { status: number; error: unknown }) => {
+    const code = (result.error as { error?: string } | null)?.error;
+    if (code === "receipts_unavailable") return "Receipt upload is not switched on yet. Remove the file to save without it.";
+    if (result.status === 413) return "That file is over 10 MB.";
+    const fields = (result.error as { fields?: Record<string, string> } | null)?.fields;
+    return fields ? Object.values(fields)[0] : "Could not save the receipt. Try again.";
+  };
+
+  const removeReceipt = async () => {
+    if (!id || !window.confirm("Remove this receipt from the expense? The expense stays.")) return;
+    setBusy(true);
+    const result = await portalRequest("/api/portal/admin/business-financials/expenses/" + id + "/file", { method: "DELETE" });
+    setBusy(false);
+    if (!result.ok) return setError("Could not remove the receipt.");
+    onSaved();
+  };
   const categories = kind === "expenses" ? EXPENSE_CATEGORIES : REVENUE_CATEGORIES;
 
   const submit = async (event: FormEvent) => {
@@ -398,16 +448,37 @@ function EntryForm({
     if (!draft.category.trim()) return setError("Enter a category.");
     if (amountCents === null) return setError("Enter an amount greater than zero, like 49.99.");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(draft.entryDate)) return setError("Pick a date.");
+    if (file && file.size > RECEIPT_MAX_BYTES) return setError("That file is over 10 MB.");
     setBusy(true);
     setError(null);
     const body = { name: draft.name, category: draft.category, amountCents, entryDate: draft.entryDate, note: draft.note.trim() || null };
     const path = "/api/portal/admin/business-financials/" + kind + (id ? "/" + id : "");
+    if (takesReceipt && file && !id) {
+      // New expense with a receipt: one multipart request, so nothing is saved if the file is refused.
+      const upload = new FormData();
+      upload.set("data", JSON.stringify(body));
+      upload.set("file", file);
+      const created = await portalUpload(path, upload);
+      setBusy(false);
+      if (!created.ok) return setError(fileError(created));
+      return onSaved();
+    }
     const result = await portalRequest(path, { method: id ? "PATCH" : "POST", body });
-    setBusy(false);
     if (!result.ok) {
+      setBusy(false);
       const fields = (result.error as { fields?: Record<string, string> } | null)?.fields;
       return setError(fields ? Object.values(fields)[0] : "Could not save. Try again.");
     }
+    if (takesReceipt && file && id) {
+      const upload = new FormData();
+      upload.set("file", file);
+      const attached = await portalUpload(path + "/file", upload, "PUT");
+      if (!attached.ok) {
+        setBusy(false);
+        return setError("Saved the expense, but not the receipt: " + fileError(attached));
+      }
+    }
+    setBusy(false);
     onSaved();
   };
 
@@ -446,6 +517,38 @@ function EntryForm({
           <input id={prefix + "-note"} className={controlClass} value={draft.note} maxLength={500} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
         </PortalField>
       </div>
+      {takesReceipt ? (
+        <div className="min-w-0 sm:col-span-6" data-testid={prefix + "-receipt"}>
+          <PortalField id={prefix + "-file"} label="Receipt (optional)">
+            {receiptsEnabled ? (
+              <div className="space-y-2 text-sm text-white/75">
+                {id && receipt ? (
+                  <p className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                    <span>Current file:</span>
+                    <FileLink file={receipt} detail={false} />
+                    <button type="button" className={ghostButton} disabled={busy} onClick={removeReceipt}>
+                      Remove receipt
+                    </button>
+                  </p>
+                ) : null}
+                <input
+                  id={prefix + "-file"}
+                  type="file"
+                  accept={RECEIPT_ACCEPT}
+                  className="block w-full min-w-0 text-sm text-white/75 file:mr-3 file:rounded-md file:border-0 file:bg-white/10 file:px-3 file:py-2 file:font-heading file:text-xs file:tracking-[0.14em] file:text-gold file:uppercase"
+                  onChange={(e) => setFile(e.target.files?.[0] ?? null)}
+                />
+                <p className="text-xs text-white/55">
+                  {file ? file.name + " · " + receiptSizeLabel(file.size) + (receipt ? " (replaces the current file)" : "") + ". " : ""}
+                  One file. PDF, JPG, PNG or HEIC, up to 10 MB. Admins only; opens in its own tab.
+                </p>
+              </div>
+            ) : (
+              <p className="text-sm text-white/60">Receipt upload is not switched on yet. Expenses save without a file until it is.</p>
+            )}
+          </PortalField>
+        </div>
+      ) : null}
       <div className="flex items-end gap-3 sm:col-span-2">
         <Button type="submit" disabled={busy} className={primaryButton}>
           {busy ? "Saving" : submitLabel}

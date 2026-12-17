@@ -3,7 +3,8 @@
  * or replaces its file, and by the nightly job's orphan sweep (lib/portal/receipts-archive.ts).
  *
  * Rules:
- *  - A file is removed only when nothing points at it any more (no expense, no request entry).
+ *  - A file is removed only when nothing points at it any more (no expense, no request entry, no business
+ *    expense after migration 0040).
  *    A file shared by an approved ledger expense and its request entry stays while either remains.
  *  - The stored object goes first, on whichever backend holds it (R2, Drive, or both for an archived
  *    row whose R2 delete had failed), then the expense_files row. The row delete is a
@@ -18,7 +19,15 @@
 import type { PortalD1 } from "./d1";
 import { DriveError } from "./drive";
 import type { PortalEnv } from "./env";
-import { createDriveClient, getReceiptFile, receiptBucket, receiptHasParent, type ReceiptFileRow } from "./receipts";
+import {
+  createDriveClient,
+  getReceiptFile,
+  receiptBucket,
+  receiptHasParent,
+  receiptParentTables,
+  receiptReferencedSql,
+  type ReceiptFileRow,
+} from "./receipts";
 
 export interface KeyDeleter {
   delete(key: string): Promise<void>;
@@ -107,7 +116,8 @@ async function deleteStored(row: ReceiptFileRow, stores: CleanupStores, context:
 }
 
 async function deleteRow(db: PortalD1, row: ReceiptFileRow): Promise<number> {
-  const unreferenced = `NOT EXISTS (SELECT 1 FROM expenses WHERE file_id = ?1) AND NOT EXISTS (SELECT 1 FROM expense_request_entries WHERE file_id = ?1)`;
+  // Every parent table (business_expenses too once migration 0040 is applied): see receiptParentTables.
+  const unreferenced = "NOT " + receiptReferencedSql(await receiptParentTables(db), "?1");
   try {
     const res = await db
       .prepare(`DELETE FROM expense_files WHERE id = ?1 AND storage_backend = ?2 AND ${unreferenced}`)

@@ -126,7 +126,9 @@ describe("admin business financials: CRUD", () => {
       { name: entry.name, category: entry.category, amountCents: entry.amountCents, entryDate: entry.entryDate, note: entry.note },
       VACUUM
     );
-    assert.equal(Object.keys(entry).sort().join(","), "amountCents,category,createdAt,entryDate,id,name,note,updatedAt");
+    // receipt (migration 0040) is null until a file is attached; expense-receipts.test.ts covers attaching one.
+    assert.equal(Object.keys(entry).sort().join(","), "amountCents,category,createdAt,entryDate,id,name,note,receipt,updatedAt");
+    assert.equal(entry.receipt, null);
 
     const patched = await call(env, "PATCH", PATH + "/expenses/" + entry.id, { amountCents: 11999, note: null });
     assert.equal(patched.status, 200);
@@ -512,7 +514,8 @@ describe("admin business financials: manager pay as a business expense", () => {
 describe("admin business financials: before migration 0033", () => {
   test("every route answers 409 migration_pending", async () => {
     const env: PortalEnv = {
-      DB: createMemoryD1({ skip: ["0033_admin_business_financials.sql"] }),
+      // 0040 adds a column to business_expenses, so it cannot apply without 0033 either.
+      DB: createMemoryD1({ skip: ["0033_admin_business_financials.sql", "0040_expense_receipts.sql"] }),
       PORTAL_DEV_AUTH: "1",
       PORTAL_DEV_EMAIL: PANAMERICA,
     };

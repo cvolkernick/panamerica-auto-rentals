@@ -915,3 +915,183 @@ def test_add_maintenance_validates_new_fields_like_update(kwargs, match):
         pm.update_maintenance(7, 3, fields, transport=_transport(seen=seen))
     assert seen == []
 
+
+
+# ---- receipts (FE-134) ----
+
+PDF_BYTES = b"%PDF-1.4\n%test receipt\n"
+PNG_BYTES = b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+
+
+def _receipt(tmp_path, name="uber-recovery.pdf", content=PDF_BYTES):
+    path = tmp_path / name
+    path.write_bytes(content)
+    return str(path)
+
+
+def _multipart_parts(req):
+    body = req.content
+    assert req.headers["content-type"].startswith("multipart/form-data; boundary=")
+    return body
+
+
+def test_add_expense_with_receipt_sends_one_multipart_request(tmp_path):
+    seen = []
+    pm.add_expense(4, "2026-12-16", "other", 3273, "Uber recovery", receipt_path=_receipt(tmp_path),
+                   transport=_transport(201, {"expense": {"id": 18}}, seen))
+    assert len(seen) == 1
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/cars/4/expenses"
+    body = _multipart_parts(req)
+    assert b'name="data"' in body
+    assert json.dumps({"entryDate": "2026-12-16", "category": "other", "amountCents": 3273,
+                       "note": "Uber recovery"}).encode() in body
+    assert b'name="file"; filename="uber-recovery.pdf"' in body
+    assert b"Content-Type: application/pdf" in body
+    assert PDF_BYTES in body
+
+
+def test_add_expense_without_receipt_stays_json():
+    seen = []
+    pm.add_expense(4, "2026-12-16", "other", 3273, None, transport=_transport(201, {"expense": {}}, seen))
+    assert seen[0].headers["content-type"] == "application/json"
+
+
+def test_attach_expense_receipt_backfills_an_existing_expense(tmp_path):
+    seen = []
+    out = pm.attach_expense_receipt(4, 18, _receipt(tmp_path, "receipt.png", PNG_BYTES),
+                                    transport=_transport(200, {"expense": {"id": 18, "receipt": {"id": 7}}}, seen))
+    assert out["expense"]["receipt"] == {"id": 7}
+    req = seen[0]
+    assert req.method == "PUT"
+    assert req.url.path == "/api/portal/team/cars/4/expenses/18/receipt"
+    body = _multipart_parts(req)
+    assert b'filename="receipt.png"' in body
+    assert b"Content-Type: image/png" in body
+
+
+def test_remove_expense_receipt_is_a_delete():
+    seen = []
+    pm.remove_expense_receipt(4, 18, transport=_transport(200, {"expense": {}}, seen))
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == "/api/portal/team/cars/4/expenses/18/receipt"
+
+
+@pytest.mark.parametrize("name,content", [
+    ("notes.txt", b"hello, not a receipt"),
+    ("fake.pdf", b"GIF89a not really a pdf"),
+    ("empty.pdf", b""),
+])
+def test_receipt_files_are_checked_before_sending(tmp_path, name, content):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.attach_expense_receipt(4, 18, _receipt(tmp_path, name, content), transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_receipt_over_the_cap_is_refused_before_sending(tmp_path, monkeypatch):
+    monkeypatch.setattr(pm, "RECEIPT_MAX_BYTES", 10)
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="over 10 MB"):
+        pm.add_expense(4, "2026-12-16", "other", 100, None, receipt_path=_receipt(tmp_path),
+                       transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_missing_receipt_file_is_refused(tmp_path):
+    with pytest.raises(pm.CarConnectorError, match="not found"):
+        pm.attach_expense_receipt(4, 18, str(tmp_path / "nope.pdf"), transport=_transport())
+
+
+def test_receipt_cap_matches_the_portal():
+    ts = (Path(__file__).resolve().parents[3] / "lib/portal/receipts.ts").read_text()
+    assert "export const MAX_RECEIPT_BYTES = 10 * 1024 * 1024;" in ts
+    assert pm.RECEIPT_MAX_BYTES == 10 * 1024 * 1024
+
+
+def _bytes_transport(content, content_type="application/pdf", seen=None):
+    def handler(req):
+        if seen is not None:
+            seen.append(req)
+        return httpx.Response(200, content=content, headers={"content-type": content_type})
+    return httpx.MockTransport(handler)
+
+
+def test_download_expense_receipt_saves_a_new_file(tmp_path):
+    seen = []
+    target = tmp_path / "out.pdf"
+    out = pm.download_expense_receipt(4, 18, str(target), transport=_bytes_transport(PDF_BYTES, seen=seen))
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/cars/4/expenses/18/receipt"
+    assert target.read_bytes() == PDF_BYTES
+    assert out == {"path": str(target), "contentType": "application/pdf", "sizeBytes": len(PDF_BYTES)}
+
+
+def test_download_never_overwrites(tmp_path):
+    target = tmp_path / "exists.pdf"
+    target.write_bytes(b"keep me")
+    with pytest.raises(pm.CarConnectorError, match="already exists"):
+        pm.download_expense_receipt(4, 18, str(target), transport=_bytes_transport(PDF_BYTES))
+    assert target.read_bytes() == b"keep me"
+
+
+def test_add_business_expense_json_and_multipart(tmp_path):
+    seen = []
+    pm.add_business_expense("Shop vacuum", "Equipment & Cleaning", 8999, "2026-12-16", None,
+                            transport=_transport(201, {"entry": {}}, seen))
+    assert seen[0].url.path == "/api/portal/team/business-expenses"
+    assert json.loads(seen[0].content) == {
+        "name": "Shop vacuum", "category": "Equipment & Cleaning", "amountCents": 8999, "entryDate": "2026-12-16"}
+    pm.add_business_expense("Shop vacuum", "Equipment & Cleaning", 8999, "2026-12-16", "Costco",
+                            receipt_path=_receipt(tmp_path), transport=_transport(201, {"entry": {}}, seen))
+    body = _multipart_parts(seen[1])
+    assert b'name="data"' in body and b'name="file"' in body
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"name": "", "category": "Supplies", "amount_cents": 100, "entry_date": "2026-12-16"},
+    {"name": "x" * 121, "category": "Supplies", "amount_cents": 100, "entry_date": "2026-12-16"},
+    {"name": "Vacuum", "category": "", "amount_cents": 100, "entry_date": "2026-12-16"},
+    {"name": "Vacuum", "category": "Supplies", "amount_cents": 0, "entry_date": "2026-12-16"},
+    {"name": "Vacuum", "category": "Supplies", "amount_cents": 100, "entry_date": "12/16/2026"},
+])
+def test_add_business_expense_rejects_bad_input_before_sending(kwargs):
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.add_business_expense(transport=_transport(seen=seen), **kwargs)
+    assert seen == []
+
+
+def test_business_receipt_routes(tmp_path):
+    seen = []
+    pm.attach_business_expense_receipt(3, _receipt(tmp_path), transport=_transport(200, {"entry": {}}, seen))
+    pm.remove_business_expense_receipt(3, transport=_transport(200, {"entry": {}}, seen))
+    assert [(r.method, r.url.path) for r in seen] == [
+        ("PUT", "/api/portal/team/business-expenses/3/receipt"),
+        ("DELETE", "/api/portal/team/business-expenses/3/receipt"),
+    ]
+    target = tmp_path / "biz.pdf"
+    pm.download_business_expense_receipt(3, str(target), transport=_bytes_transport(PDF_BYTES))
+    assert target.read_bytes() == PDF_BYTES
+
+
+@pytest.mark.parametrize("status,body,match", [
+    (409, {"error": "conflict", "reason": "receipt_exists"}, "already has a receipt"),
+    (403, {"error": "forbidden", "reason": "receipt_scope"}, "full team token"),
+    (503, {"error": "receipts_unavailable", "reason": "migration_pending"}, "migration"),
+    (503, {"error": "receipts_unavailable", "reason": "not_configured"}, "not switched on"),
+    (413, {"error": "file_too_large"}, "over 10 MB"),
+    (404, {"error": "not_found", "reason": "no_receipt"}, "no receipt"),
+])
+def test_receipt_refusals_are_explained(tmp_path, status, body, match):
+    with pytest.raises(pm.CarConnectorError, match=match):
+        pm.attach_expense_receipt(4, 18, _receipt(tmp_path), transport=_transport(status, body))
+
+
+def test_business_expense_scope_refusal_is_explained(tmp_path):
+    with pytest.raises(pm.CarConnectorError, match="business expenses need the full team token"):
+        pm.attach_business_expense_receipt(3, _receipt(tmp_path),
+                                           transport=_transport(403, {"error": "forbidden",
+                                                                      "reason": "business_financials_scope"}))
+

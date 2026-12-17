@@ -8,7 +8,9 @@ Scope: list/read cars, edit car details, list/add/edit expenses, list income and
 add/edit manual income, read statements and the write log, and remove an entry
 the connector itself created (for corrections). No car create or delete, no owner
 moves, no payouts, no period close, no guest data. Receipt photos are read by the
-caller before calling; this server only takes structured fields. Trip imports (full team
+caller before calling; this server only takes structured fields. A receipt FILE (PDF, JPG, PNG or HEIC, up to
+10 MB, from a local path) can be attached to a car expense or a business expense for reference: the portal stores
+it privately and never reads it; download it again with the receipt tools (never a public URL). Trip imports (full team
 token only): stage a Wheelbase (2 CSVs) or Turo (1 CSV) preview from local files, resolve
 rows, commit or discard; the portal strips guest data from every import response.
 
@@ -28,6 +30,7 @@ Env:
 from __future__ import annotations
 
 import datetime as _dt
+import json
 import os
 import re
 from pathlib import Path
@@ -43,6 +46,10 @@ EXPENSE_CATEGORIES = (
     "registration", "parking", "supplies", "other",
 )
 MAX_ENTRY_CENTS = 5_000_000  # keep equal to lib/portal/team-store.ts and connector-capabilities.ts
+RECEIPT_MAX_BYTES = 10 * 1024 * 1024  # keep equal to MAX_RECEIPT_BYTES in lib/portal/receipts.ts
+BUSINESS_NAME_MAX = 120  # keep equal to lib/portal/business-financials.ts
+BUSINESS_CATEGORY_MAX = 60
+BUSINESS_NOTE_MAX = 500
 MAINTENANCE_CATEGORIES = (
     "tires", "brakes", "battery", "oil_fluids", "ac_climate", "engine_drivetrain", "ev_hv",
     "electrical", "body_glass", "safety_recall", "inspection_registration", "cleaning_detail", "other",
@@ -168,8 +175,11 @@ _IMPORT_CONFLICTS = {
 
 
 def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
-            transport: httpx.BaseTransport | None = None, payout: bool = False) -> Any:
-    """Call the team API and return the decoded JSON. payout=True picks the payout token (see _token)."""
+            transport: httpx.BaseTransport | None = None, payout: bool = False,
+            files: dict | None = None, data: dict | None = None, raw: bool = False) -> Any:
+    """Call the team API and return the decoded JSON. payout=True picks the payout token (see _token).
+    files/data send multipart/form-data instead of JSON (receipt uploads). raw=True returns the httpx.Response
+    (receipt downloads) after the same error checks."""
     url = f"{_base_url()}/api/portal/team{path}"
     token = _token(payout)
     headers = {
@@ -182,7 +192,10 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         kwargs["transport"] = transport
     try:
         with httpx.Client(**kwargs) as client:
-            resp = client.request(method, url, params=params or None, json=body, headers=headers)
+            if files is not None:
+                resp = client.request(method, url, params=params or None, files=files, data=data, headers=headers)
+            else:
+                resp = client.request(method, url, params=params or None, json=body, headers=headers)
     except httpx.TimeoutException:
         raise CarConnectorError(f"Portal API timed out: {url}") from None
     except (httpx.TransportError, OSError) as exc:
@@ -270,11 +283,37 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(
             f"Portal refused {method} {path}: {_IMPORT_CONFLICTS[_error_reason(resp)]} Nothing was saved."
         )
+    if resp.status_code == 503 and _error_code(resp) == "receipts_unavailable":
+        reason = _error_reason(resp)
+        why = ("the portal database migration for receipts is not applied yet" if reason == "migration_pending"
+               else "receipt storage is not switched on on this deploy")
+        raise CarConnectorError(f"Portal refused {method} {path}: {why}. Nothing was saved. Ask engineering.")
+    if resp.status_code == 409 and _error_reason(resp) == "receipt_exists":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: this expense already has a receipt, and only the full team token can "
+            "replace it. Nothing was changed."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "receipt_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: replacing or removing a receipt needs the full team token. "
+            "Nothing was changed."
+        )
+    if resp.status_code == 403 and path.startswith("/business-expenses") and _error_reason(resp) == "business_financials_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: business expenses need the full team token (receipt downloads: full "
+            "or read token). Nothing was read or saved."
+        )
+    if resp.status_code == 413:
+        raise CarConnectorError(f"Portal refused {method} {path}: the file is over 10 MB. Nothing was saved.")
+    if resp.status_code == 404 and _error_reason(resp) == "no_receipt":
+        raise CarConnectorError(f"Portal {method} {path}: no receipt is attached to that expense.")
     if resp.status_code == 404 and path in ("/cars", "/whoami"):
         raise CarConnectorError("Portal returned 404: the team connector is not enabled on this deploy")
     if resp.status_code >= 400:
         detail = resp.text[:400].replace(token, "***")
         raise CarConnectorError(f"Portal {method} {path} returned HTTP {resp.status_code}: {detail}")
+    if raw:
+        return resp
     try:
         return resp.json()
     except ValueError:
@@ -333,10 +372,129 @@ def _expense_body(entry_date, category, amount_cents, note, *, partial: bool) ->
     return _clean({"entryDate": entry_date, "category": category, "amountCents": amount_cents, "note": note})
 
 
+_HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"heif"}
+
+
+def _sniff_receipt(head: bytes) -> str | None:
+    """Same first-bytes check as sniffReceiptType in lib/portal/receipts.ts (the portal checks again)."""
+    if head.startswith(b"%PDF-"):
+        return "application/pdf"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12].lower() in _HEIC_BRANDS:
+        return "image/heic"
+    return None
+
+
+def _read_receipt(path: str) -> tuple[str, bytes, str]:
+    """A local receipt file as (name, bytes, type). Checked before anything is sent."""
+    if not isinstance(path, str) or not path.strip():
+        raise CarConnectorError("receipt_path must be a local file path")
+    p = Path(os.path.expanduser(path))
+    if not p.is_file():
+        raise CarConnectorError(f"receipt file not found: {p.name}")
+    size = p.stat().st_size
+    if size == 0:
+        raise CarConnectorError(f"{p.name} is empty")
+    if size > RECEIPT_MAX_BYTES:
+        raise CarConnectorError(f"{p.name} is over 10 MB; the portal takes receipts up to 10 MB")
+    raw = p.read_bytes()
+    kind = _sniff_receipt(raw[:16])
+    if kind is None:
+        raise CarConnectorError(f"{p.name} is not a PDF, JPG, PNG or HEIC file")
+    return p.name, raw, kind
+
+
+def _receipt_files(path: str) -> dict:
+    name, raw, kind = _read_receipt(path)
+    return {"file": (name, raw, kind)}
+
+
 def add_expense(car_id: int, entry_date: str, category: str, amount_cents: int,
-                note: str | None = None, transport=None):
+                note: str | None = None, receipt_path: str | None = None, transport=None):
     body = _expense_body(entry_date, category, amount_cents, note, partial=False)
-    return request("POST", f"/cars/{_id('car_id', car_id)}/expenses", body=body, transport=transport)
+    url = f"/cars/{_id('car_id', car_id)}/expenses"
+    if receipt_path:
+        # One multipart request: if the portal refuses the file, the expense is not saved either.
+        return request("POST", url, files=_receipt_files(receipt_path), data={"data": json.dumps(body)},
+                       transport=transport)
+    return request("POST", url, body=body, transport=transport)
+
+
+def attach_expense_receipt(car_id: int, expense_id: int, receipt_path: str, transport=None):
+    """Attach (or, full token only, replace) the receipt on an existing car expense."""
+    files = _receipt_files(receipt_path)
+    return request("PUT", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
+                   files=files, data={}, transport=transport)
+
+
+def remove_expense_receipt(car_id: int, expense_id: int, transport=None):
+    return request("DELETE", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
+                   transport=transport)
+
+
+def _save_download(resp: httpx.Response, save_to: str) -> dict:
+    if not isinstance(save_to, str) or not save_to.strip():
+        raise CarConnectorError("save_to must be a local file path")
+    target = Path(os.path.expanduser(save_to))
+    if target.exists():
+        raise CarConnectorError(f"{target} already exists; pick a new file name")
+    if not target.parent.is_dir():
+        raise CarConnectorError(f"folder not found: {target.parent}")
+    target.write_bytes(resp.content)
+    return {"path": str(target), "contentType": resp.headers.get("content-type", ""), "sizeBytes": len(resp.content)}
+
+
+def download_expense_receipt(car_id: int, expense_id: int, save_to: str, transport=None):
+    resp = request("GET", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
+                   raw=True, transport=transport)
+    return _save_download(resp, save_to)
+
+
+def _business_body(name, category, amount_cents, entry_date, note) -> dict:
+    for label, value, cap in (("name", name, BUSINESS_NAME_MAX), ("category", category, BUSINESS_CATEGORY_MAX)):
+        if not isinstance(value, str) or not value.strip():
+            raise CarConnectorError(f"{label} is required")
+        if len(value.strip()) > cap:
+            raise CarConnectorError(f"{label} must be {cap} characters or fewer")
+    if amount_cents is None:
+        raise CarConnectorError("amount_cents is required")
+    _check_cents("amount_cents", amount_cents)
+    if entry_date is None:
+        raise CarConnectorError("entry_date is required")
+    _check_date("entry_date", entry_date)
+    if note is not None and len(note) > BUSINESS_NOTE_MAX:
+        raise CarConnectorError(f"note must be {BUSINESS_NOTE_MAX} characters or fewer")
+    return _clean({"name": name.strip(), "category": category.strip(), "amountCents": amount_cents,
+                   "entryDate": entry_date, "note": note})
+
+
+def add_business_expense(name: str, category: str, amount_cents: int, entry_date: str, note: str | None = None,
+                         receipt_path: str | None = None, transport=None):
+    body = _business_body(name, category, amount_cents, entry_date, note)
+    if receipt_path:
+        return request("POST", "/business-expenses", files=_receipt_files(receipt_path),
+                       data={"data": json.dumps(body)}, transport=transport)
+    return request("POST", "/business-expenses", body=body, transport=transport)
+
+
+def attach_business_expense_receipt(business_expense_id: int, receipt_path: str, transport=None):
+    files = _receipt_files(receipt_path)
+    return request("PUT", f"/business-expenses/{_id('business_expense_id', business_expense_id)}/receipt",
+                   files=files, data={}, transport=transport)
+
+
+def remove_business_expense_receipt(business_expense_id: int, transport=None):
+    return request("DELETE", f"/business-expenses/{_id('business_expense_id', business_expense_id)}/receipt",
+                   transport=transport)
+
+
+def download_business_expense_receipt(business_expense_id: int, save_to: str, transport=None):
+    resp = request("GET", f"/business-expenses/{_id('business_expense_id', business_expense_id)}/receipt",
+                   raw=True, transport=transport)
+    return _save_download(resp, save_to)
 
 
 def update_expense(car_id: int, expense_id: int, entry_date=None, category=None,
@@ -919,6 +1077,9 @@ def log_renter_charge_attempt(charge_id: int, card_brand: str, card_last4: str, 
 TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
+    "panam_attach_expense_receipt", "panam_remove_expense_receipt", "panam_download_expense_receipt",
+    "panam_add_business_expense", "panam_attach_business_expense_receipt",
+    "panam_remove_business_expense_receipt", "panam_download_business_expense_receipt",
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
@@ -965,7 +1126,7 @@ def build_server():
 
     @mcp.tool()
     def panam_add_expense(car_id: int, entry_date: str, category: str, amount_cents: int,
-                          note: str | None = None) -> dict:
+                          note: str | None = None, receipt_path: str | None = None) -> dict:
         """Add one expense to one car. Read the receipt yourself first and pass structured fields.
 
         entry_date YYYY-MM-DD (the receipt date). amount_cents is a positive integer
@@ -974,8 +1135,53 @@ def build_server():
         no emails, phone numbers, or guest names. If the car, date, amount or category is
         unclear, ask before calling. Expenses come out of the car's proceeds; any shortfall
         carries forward. The management fee is computed by the statement, never entered here.
+        receipt_path (optional): a local PDF, JPG, PNG or HEIC file (<=10 MB) to attach as the receipt. It is saved
+        in one request with the expense, so a refused file saves nothing. Full team token only.
         """
-        return add_expense(car_id, entry_date, category, amount_cents, note)
+        return add_expense(car_id, entry_date, category, amount_cents, note, receipt_path)
+
+    @mcp.tool()
+    def panam_attach_expense_receipt(car_id: int, expense_id: int, receipt_path: str) -> dict:
+        """Attach a receipt file (local PDF, JPG, PNG or HEIC, <=10 MB) to an existing car expense, e.g. to backfill
+        one logged without it. Full token: attaches or replaces. Expense token: attaches only when the expense has no
+        receipt yet. The file is stored privately for reference; it is never read or scanned."""
+        return attach_expense_receipt(car_id, expense_id, receipt_path)
+
+    @mcp.tool()
+    def panam_remove_expense_receipt(car_id: int, expense_id: int) -> dict:
+        """Full team token only: remove the receipt from a car expense. The expense stays."""
+        return remove_expense_receipt(car_id, expense_id)
+
+    @mcp.tool()
+    def panam_download_expense_receipt(car_id: int, expense_id: int, save_to: str) -> dict:
+        """Save a car expense's receipt to a new local file path (full, read or expense token)."""
+        return download_expense_receipt(car_id, expense_id, save_to)
+
+    @mcp.tool()
+    def panam_add_business_expense(name: str, category: str, amount_cents: int, entry_date: str,
+                                   note: str | None = None, receipt_path: str | None = None) -> dict:
+        """Full team token only: add one Panamerica business operating expense (the business's own cost, not a
+        car's, not reimbursed, not billed to an owner), optionally with a receipt file. name (<=120 chars) is the
+        vendor and item; category (<=60) e.g. Equipment & Cleaning, Supplies, Software, Marketing, Insurance,
+        Fees & Licenses, Other. amount_cents positive integer; entry_date YYYY-MM-DD; note (<=500) optional,
+        no emails or phone numbers."""
+        return add_business_expense(name, category, amount_cents, entry_date, note, receipt_path)
+
+    @mcp.tool()
+    def panam_attach_business_expense_receipt(business_expense_id: int, receipt_path: str) -> dict:
+        """Full team token only: attach or replace the receipt (local PDF, JPG, PNG or HEIC, <=10 MB) on a
+        business expense."""
+        return attach_business_expense_receipt(business_expense_id, receipt_path)
+
+    @mcp.tool()
+    def panam_remove_business_expense_receipt(business_expense_id: int) -> dict:
+        """Full team token only: remove the receipt from a business expense. The expense stays."""
+        return remove_business_expense_receipt(business_expense_id)
+
+    @mcp.tool()
+    def panam_download_business_expense_receipt(business_expense_id: int, save_to: str) -> dict:
+        """Save a business expense's receipt to a new local file path (full or read token)."""
+        return download_business_expense_receipt(business_expense_id, save_to)
 
     @mcp.tool()
     def panam_update_expense(car_id: int, expense_id: int, entry_date: str | None = None,

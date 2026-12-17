@@ -11,7 +11,7 @@ import { inWindow, ownerCarWindows } from "./owner-car-windows";
 import type { PortalD1 } from "./d1";
 import { DriveClient, DriveError, driveConfigFromEnv } from "./drive";
 import type { PortalEnv } from "./env";
-import { json, validationError } from "./http";
+import { json, readJson, validationError } from "./http";
 
 /**
  * The storage adapter every receipt read and write goes through. It is the small slice of
@@ -242,6 +242,37 @@ export async function receiptSchemaReady(db: PortalD1): Promise<boolean> {
   }
 }
 
+/**
+ * True once migration 0040 is applied: business_expenses.file_id exists, so an admin (or the full team token)
+ * can attach a receipt to a business operating expense. False before 0040, and before 0033 (no table at all).
+ */
+export async function businessReceiptsReady(db: PortalD1): Promise<boolean> {
+  try {
+    await db.prepare(`SELECT file_id FROM business_expenses LIMIT 1`).first();
+    return true;
+  } catch (error) {
+    if (isMissingSchema(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * Every table whose file_id column can point at an expense_files row (a file's "parent"). The ledger expense
+ * and the request entry always (0018); the business expense once 0040 is applied. Every "does anything still
+ * point at this file" check (who may open it, cleanup, the nightly orphan sweep and archive) uses this one
+ * list, so a new parent cannot be forgotten in one place and orphan-swept in another.
+ */
+export async function receiptParentTables(db: PortalD1): Promise<string[]> {
+  const tables = ["expenses", "expense_request_entries"];
+  if (await businessReceiptsReady(db)) tables.push("business_expenses");
+  return tables;
+}
+
+/** SQL: true when any parent table points at the file id given by idExpr (a column or a bound parameter). */
+export function receiptReferencedSql(tables: string[], idExpr: string): string {
+  return "(" + tables.map((table) => "EXISTS (SELECT 1 FROM " + table + " WHERE " + table + ".file_id = " + idExpr + ")").join(" OR ") + ")";
+}
+
 export function receiptJson(row: { file_id: number | null; file_name: string | null; file_type: string | null; file_size: number | null }): ReceiptJson | null {
   if (row.file_id === null || row.file_id === undefined || !row.file_name || !row.file_type) return null;
   return {
@@ -327,8 +358,8 @@ export async function getReceiptFile(db: PortalD1, fileId: number): Promise<Rece
 }
 
 /**
- * True while something still points at the file: a ledger expense (expenses.file_id) or a request
- * entry of a request that still exists. A file with no parent is an orphan: nobody can open it, not
+ * True while something still points at the file: a ledger expense (expenses.file_id), a request
+ * entry of a request that still exists, or (after migration 0040) a business expense (admin-only). A file with no parent is an orphan: nobody can open it, not
  * even an admin, and the cleanup in receipt-cleanup.ts removes its row and stored object.
  */
 export async function receiptHasParent(db: PortalD1, fileId: number): Promise<boolean> {
@@ -341,12 +372,17 @@ export async function receiptHasParent(db: PortalD1, fileId: number): Promise<bo
     )
     .bind(fileId)
     .first<{ ok: number }>();
-  return Boolean(entry);
+  if (entry) return true;
+  // A business operating expense (migration 0040). Admin-only: canOpenReceipt never lets anyone else reach it.
+  if (!(await businessReceiptsReady(db))) return false;
+  const business = await db.prepare(`SELECT 1 AS ok FROM business_expenses WHERE file_id = ? LIMIT 1`).bind(fileId).first<{ ok: number }>();
+  return Boolean(business);
 }
 
 /**
  * Who may open a file. The file must still have a parent (see receiptHasParent), for everyone.
- * Admin: any file that has one. Everyone else: only through one of two links.
+ * Admin: any file that has one (business expense files included). Everyone else: only through one of two
+ * links, so a business expense file is never reachable by an owner or manager.
  *  - a ledger expense inside one of their owner car windows (ownerCarWindows: the cars they own, from
  *    their start, and past windows read-only) via expenses.file_id, which is set only for owner-billed
  *    approvals and admin-form uploads, so internal-expense files are never reachable here;
@@ -418,6 +454,19 @@ export async function receiptDownload(
     throw error;
   }
   if (!row || !allowed) return notFound();
+  return serveReceiptFile(env, row, deps);
+}
+
+/**
+ * Streams one stored file with the safe receipt headers. Callers must have checked who may open it first.
+ * Used by GET /api/portal/files/:id and by the team connector's receipt download routes.
+ */
+export async function serveReceiptFile(
+  env: PortalEnv,
+  row: ReceiptFileRow,
+  deps: { drive?: DriveClient | null } = {}
+): Promise<Response> {
+  const notFound = () => json({ error: "not_found" }, 404);
   if (row.storage_backend === "drive") {
     if (!row.drive_file_id) return notFound();
     const drive = deps.drive !== undefined ? deps.drive : createDriveClient(env);
@@ -439,4 +488,83 @@ export async function receiptDownload(
   if (!object) return notFound();
   const bytes = await object.arrayBuffer();
   return new Response(bytes, { status: 200, headers: receiptHeaders(row, bytes.byteLength) });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shared request readers for every route that takes a receipt: the admin car expense form, the admin business
+// expense form, and the team connector. One size cap, one type sniff, one multipart shape everywhere.
+// ---------------------------------------------------------------------------------------------
+
+export type ReceiptBodyUpload = { body: unknown; file: ReceiptUpload | null };
+
+/**
+ * JSON works as before. multipart/form-data carries the same JSON in a "data" field plus an optional "file"
+ * part (PDF, JPG, PNG or HEIC, up to 10 MB). A Response means reject.
+ */
+export async function readBodyWithReceipt(
+  request: Request
+): Promise<{ ok: true; value: ReceiptBodyUpload } | { ok: false; response: Response }> {
+  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
+  if (!contentType.includes("multipart/form-data")) {
+    const body = await readJson(request);
+    return body.ok ? { ok: true, value: { body: body.value, file: null } } : { ok: false, response: body.response };
+  }
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) {
+    return { ok: false, response: json({ error: "file_too_large" }, 413) };
+  }
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return { ok: false, response: validationError({ file: "Could not read that upload." }) };
+  }
+  const data = form.get("data");
+  if (typeof data !== "string" || !data.trim() || data.length > 100_000) {
+    return { ok: false, response: json({ error: "invalid_json" }, 400) };
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(data) as unknown;
+  } catch {
+    return { ok: false, response: json({ error: "invalid_json" }, 400) };
+  }
+  const file = await readReceiptPart(form.get("file"));
+  if (file instanceof Response) return { ok: false, response: file };
+  return { ok: true, value: { body, file } };
+}
+
+/** A multipart request with exactly one "file" part (attach or replace). A Response means reject. */
+export async function readReceiptFileOnly(request: Request): Promise<ReceiptUpload | Response> {
+  const declared = Number(request.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) return json({ error: "file_too_large" }, 413);
+  if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("multipart/form-data")) {
+    return validationError({ file: "Send the file as multipart form data." });
+  }
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch {
+    return validationError({ file: "Could not read that upload." });
+  }
+  const file = await readReceiptPart(form.get("file"));
+  if (file === null) return validationError({ file: "Choose a file to upload." });
+  return file;
+}
+
+/** Stores the file (storage first, then its row). A Response means the upload cannot be stored (503). */
+export async function storeReceiptUpload(
+  db: PortalD1,
+  env: PortalEnv | undefined,
+  file: ReceiptUpload,
+  actorId: number
+): Promise<{ stored: StoredReceipt; bucket: ReceiptBucket } | Response> {
+  const bucket = env ? receiptBucket(env) : null;
+  if (!bucket) return receiptsUnavailable("not_configured");
+  try {
+    return { stored: await storeReceipt(db, bucket, file, actorId), bucket };
+  } catch (error) {
+    if (isMissingSchema(error)) return receiptsUnavailable("migration_pending");
+    throw error;
+  }
 }
