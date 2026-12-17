@@ -22,8 +22,47 @@ bound, the request is still saved and the page says uploads are not switched on.
 | `DELETE /api/portal/admin/cars/:id/expenses/:eid/file` | admin | Removes the receipt: unlinks it, then deletes the file row and the stored object (R2 or Drive), unless a request entry still points at it. |
 | `GET /api/portal/files/:id` | signed in | 404 for anyone not allowed. `inline` for PDF/JPG/PNG, `attachment` for HEIC. `Cache-Control: private, no-store`, `nosniff`. |
 
+| `POST /api/portal/admin/business-financials/expenses` | admin | JSON as before, or multipart with `data` and an optional `file` (migration 0040). |
+| `PUT /api/portal/admin/business-financials/expenses/:id/file` | admin | multipart `file`. Adds or replaces a business expense receipt. |
+| `DELETE /api/portal/admin/business-financials/expenses/:id/file` | admin | Removes it for good. The expense stays. Deleting the expense removes it too. |
+
 All writes need the CSRF token like every other portal write. The team connector tokens cannot reach
-any of these routes, and connector expense output carries no receipt data.
+any of these session routes; they have their own token-gated receipt routes (below).
+
+## Business expense receipts (FE-134, migration 0040)
+
+`business_expenses.file_id` points at the same `expense_files` table, so business receipts share the bucket,
+the type sniff, the 10 MB cap, cleanup and the 90-day archive. Only admins can open them: `GET /api/portal/files/:id`
+answers 404 to every owner and manager for a business expense file. Every "does anything still point at this file"
+check (file route, cleanup, nightly orphan sweep and archive) reads one list, `receiptParentTables()`, which adds
+`business_expenses` once 0040 is applied. **Deploy the receipts-archive Worker from this commit before applying 0040**
+(or at least before the first business receipt is uploaded), or its orphan sweep would delete business receipts after
+24 hours. Before 0040: the page and every route without a file work as before (`receiptsEnabled: false`); a request
+that carries a business receipt answers `503 receipts_unavailable` / `migration_pending` and saves nothing.
+
+Rollback: `DROP INDEX IF EXISTS idx_business_expenses_file; ALTER TABLE business_expenses DROP COLUMN file_id;`
+(files attached only to business expenses then become orphans and are swept after 24 hours; restore the Time Travel
+bookmark instead to keep them).
+
+## Team connector receipts (FE-134)
+
+| Route | Full | Read | Expense | Payout / ops payout |
+| --- | --- | --- | --- | --- |
+| `POST /api/portal/team/cars/:id/expenses` (multipart `data` + `file`) | yes | 403 | 403 approval_required | 403 |
+| `GET /api/portal/team/cars/:id/expenses/:eid/receipt` | yes | yes | yes | 403 |
+| `PUT /api/portal/team/cars/:id/expenses/:eid/receipt` | attach or replace | 403 | attach only when none (409 `receipt_exists`) | 403 |
+| `DELETE /api/portal/team/cars/:id/expenses/:eid/receipt` | yes | 403 | 403 | 403 |
+| `POST /api/portal/team/business-expenses` (JSON, or multipart `data` + `file`) | yes | 403 | 403 | 403 |
+| `GET /api/portal/team/business-expenses/:id/receipt` | yes | yes | 403 | 403 |
+| `PUT` / `DELETE /api/portal/team/business-expenses/:id/receipt` | yes | 403 | 403 | 403 |
+
+Team expense JSON now carries `receipt: { id, name, type, sizeBytes } | null` (never a URL or storage key). Car expense
+receipt changes are `team_write_log` rows (`expense.update`, before/after = receipt metadata; a create with a file
+puts the receipt in `after_json`). Business expenses have no car, so their team writes are one structured log line
+(`{"teamWrite": "business_expense.create" | ...}`). MCP tools: `panam_add_expense(receipt_path=...)`,
+`panam_attach_expense_receipt`, `panam_remove_expense_receipt`, `panam_download_expense_receipt`,
+`panam_add_business_expense`, `panam_attach_business_expense_receipt`, `panam_remove_business_expense_receipt`,
+`panam_download_business_expense_receipt`.
 
 ## Who can open a file
 

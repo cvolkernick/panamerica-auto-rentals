@@ -5,6 +5,8 @@
  *   POST   /api/portal/admin/business-financials/expenses
  *   PATCH  /api/portal/admin/business-financials/expenses/:id
  *   DELETE /api/portal/admin/business-financials/expenses/:id
+ *   PUT    /api/portal/admin/business-financials/expenses/:id/file   (multipart "file": attach or replace a receipt)
+ *   DELETE /api/portal/admin/business-financials/expenses/:id/file   (remove the receipt; the expense stays)
  *   POST   /api/portal/admin/business-financials/revenues
  *   PATCH  /api/portal/admin/business-financials/revenues/:id
  *   DELETE /api/portal/admin/business-financials/revenues/:id
@@ -28,12 +30,33 @@
  * trip, with that manager's month locks), summed across managers per month. Net profit = gross business revenue -
  * business expenses. Car expenses, owner costs, manager reimbursements and owner payouts are never counted here.
  *
+ * Receipts (migration 0040): POST .../expenses also takes multipart/form-data ("data" = the same JSON, optional "file"),
+ * like the car expense form. The file lives in expense_files and the private RECEIPTS bucket like every other receipt and
+ * opens only through GET /api/portal/files/:id, which serves a business expense file to admins only. Before 0040 the
+ * page and every route without a file work as before; a request that carries a file answers 503 receipts_unavailable
+ * migration_pending and saves nothing.
+ *
  * The routes run behind the admin gate in routeAdmin (handler.ts), so the caller is already a signed-in admin.
  * Owners and managers stop at not_admin; team and payout tokens never reach /api/portal/admin. Responses are
  * built field by field (an allowlist), never a spread of a database row.
  */
 import type { PortalD1 } from "./d1";
+import type { PortalEnv } from "./env";
 import { json, readJson, validationError } from "./http";
+import { releaseReceiptForEnv } from "./receipt-cleanup";
+import {
+  businessReceiptsReady,
+  discardReceipt,
+  readBodyWithReceipt,
+  readReceiptFileOnly,
+  receiptBucket,
+  receiptJson,
+  receiptSchemaReady,
+  receiptsUnavailable,
+  storeReceiptUpload,
+  type ReceiptJson,
+  type ReceiptUpload,
+} from "./receipts";
 import { todayEastern } from "./ledger";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { listAllAssignments, listAllRates, listManagers, managerAccrual } from "./managers";
@@ -68,6 +91,8 @@ export type BusinessEntryJson = BusinessEntryWrite & {
   id: number;
   createdAt: string;
   updatedAt: string;
+  /** Business expenses only (migration 0040): the attached receipt, or null. Revenues never carry this key. */
+  receipt?: ReceiptJson | null;
 };
 
 export type BusinessPeriod =
@@ -111,6 +136,8 @@ export type BusinessFinancialsJson = {
   };
   expenses: BusinessEntryJson[];
   revenues: BusinessEntryJson[];
+  /** Admin page only: true when a receipt can be attached (RECEIPTS bound, 0018 and 0040 applied). */
+  receiptsEnabled?: boolean;
 };
 
 type FieldErrors = Record<string, string>;
@@ -314,17 +341,36 @@ type Row = {
   note: string | null;
   created_at: string;
   updated_at: string;
+  /** Business expenses after migration 0040 only (LEFT JOIN expense_files). Undefined otherwise. */
+  file_id?: number | null;
+  file_name?: string | null;
+  file_type?: string | null;
+  file_size?: number | null;
 };
 
 const COLUMNS = "id, name, category, amount_cents, entry_date, note, created_at, updated_at";
+const RECEIPT_COLUMNS =
+  "x.id, x.name, x.category, x.amount_cents, x.entry_date, x.note, x.created_at, x.updated_at, " +
+  "x.file_id, f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size";
+
+/**
+ * The SELECT for one kind. Business expenses join their receipt once migration 0040 is applied; before that (and
+ * for revenues, always) the plain columns, so the page reads exactly as before.
+ */
+async function selectFrom(db: PortalD1, kind: BusinessKind): Promise<{ sql: string; alias: string }> {
+  if (kind === "expenses" && (await businessReceiptsReady(db))) {
+    return { sql: "SELECT " + RECEIPT_COLUMNS + " FROM business_expenses x LEFT JOIN expense_files f ON f.id = x.file_id", alias: "x." };
+  }
+  return { sql: "SELECT " + COLUMNS + " FROM " + TABLE[kind], alias: "" };
+}
 
 export function isMissingBusinessTable(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
   return /no such table:?\s*(main\.)?business_(expenses|revenues)/i.test(message);
 }
 
-export function businessEntryJson(row: Row): BusinessEntryJson {
-  return {
+export function businessEntryJson(row: Row, kind: BusinessKind = "revenues"): BusinessEntryJson {
+  const entry: BusinessEntryJson = {
     id: Number(row.id),
     name: row.name,
     category: row.category,
@@ -334,26 +380,46 @@ export function businessEntryJson(row: Row): BusinessEntryJson {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+  if (kind === "expenses") {
+    entry.receipt = receiptJson({
+      file_id: row.file_id ?? null,
+      file_name: row.file_name ?? null,
+      file_type: row.file_type ?? null,
+      file_size: row.file_size ?? null,
+    });
+  }
+  return entry;
 }
 
 async function listEntries(db: PortalD1, kind: BusinessKind, period: BusinessPeriod): Promise<Row[]> {
-  const table = TABLE[kind];
+  const { sql, alias } = await selectFrom(db, kind);
+  const order = " ORDER BY " + alias + "entry_date DESC, " + alias + "id DESC";
   if (period.kind === "all") {
-    const result = await db.prepare("SELECT " + COLUMNS + " FROM " + table + " ORDER BY entry_date DESC, id DESC").bind().all<Row>();
+    const result = await db.prepare(sql + order).bind().all<Row>();
     return result.results;
   }
   const result = await db
-    .prepare("SELECT " + COLUMNS + " FROM " + table + " WHERE entry_date >= ? AND entry_date < ? ORDER BY entry_date DESC, id DESC")
+    .prepare(sql + " WHERE " + alias + "entry_date >= ? AND " + alias + "entry_date < ?" + order)
     .bind(period.start, period.end)
     .all<Row>();
   return result.results;
 }
 
 async function getEntry(db: PortalD1, kind: BusinessKind, id: number): Promise<Row | null> {
-  return db.prepare("SELECT " + COLUMNS + " FROM " + TABLE[kind] + " WHERE id = ?").bind(id).first<Row>();
+  const { sql, alias } = await selectFrom(db, kind);
+  return db.prepare(sql + " WHERE " + alias + "id = ?").bind(id).first<Row>();
 }
 
-async function insertEntry(db: PortalD1, kind: BusinessKind, entry: BusinessEntryWrite, actorId: number): Promise<number> {
+async function insertEntry(db: PortalD1, kind: BusinessKind, entry: BusinessEntryWrite, actorId: number, fileId?: number): Promise<number> {
+  if (fileId !== undefined) {
+    const withFile = await db
+      .prepare(
+        "INSERT INTO business_expenses (name, category, amount_cents, entry_date, note, created_by, updated_by, file_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+      )
+      .bind(entry.name, entry.category, entry.amountCents, entry.entryDate, entry.note, actorId, actorId, fileId)
+      .run();
+    return Number(withFile.meta.last_row_id);
+  }
   const result = await db
     .prepare(
       "INSERT INTO " + TABLE[kind] + " (name, category, amount_cents, entry_date, note, created_by, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?)"
@@ -497,8 +563,8 @@ export async function businessFinancials(db: PortalD1, period: BusinessPeriod, t
         reimbursementCents: row.reimbursementCents,
       })),
     },
-    expenses: expenseRows.map(businessEntryJson),
-    revenues: revenueRows.map(businessEntryJson),
+    expenses: expenseRows.map((row) => businessEntryJson(row, "expenses")),
+    revenues: revenueRows.map((row) => businessEntryJson(row, "revenues")),
   };
 }
 
@@ -522,7 +588,129 @@ function constraintError(error: unknown): Response | null {
   return null;
 }
 
-export type BusinessFinancialsDeps = { today?: string };
+// ---------- business expense receipts (migration 0040) ----------
+// Shared by the admin routes below and the team connector (team.ts), so both write and clean up the same way:
+// storage first, then the expense_files row, then the link; any later failure removes what was written.
+
+/** True when an admin can attach a receipt right now: storage bound, 0018 and 0040 applied. */
+export async function businessReceiptsEnabled(db: PortalD1, env: PortalEnv | undefined): Promise<boolean> {
+  if (!env || !receiptBucket(env)) return false;
+  return (await receiptSchemaReady(db)) && (await businessReceiptsReady(db));
+}
+
+async function setBusinessExpenseFile(db: PortalD1, id: number, fileId: number | null, actorId: number): Promise<void> {
+  await db
+    .prepare(
+      "UPDATE business_expenses SET file_id = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?"
+    )
+    .bind(fileId, actorId, id)
+    .run();
+}
+
+async function getEntryOrNull(db: PortalD1, id: number): Promise<Row | null> {
+  return db.prepare("SELECT " + COLUMNS + " FROM business_expenses WHERE id = ?").bind(id).first<Row>();
+}
+
+export async function getBusinessExpenseJson(db: PortalD1, id: number): Promise<BusinessEntryJson | null> {
+  const row = await getEntry(db, "expenses", id);
+  return row ? businessEntryJson(row, "expenses") : null;
+}
+
+/** The stored receipt file id of a business expense, or null (none, or before 0040). */
+export async function businessExpenseFileId(db: PortalD1, id: number): Promise<number | null> {
+  if (!(await businessReceiptsReady(db))) return null;
+  const row = await db.prepare("SELECT file_id FROM business_expenses WHERE id = ?").bind(id).first<{ file_id: number | null }>();
+  return row?.file_id ? Number(row.file_id) : null;
+}
+
+/** Inserts one business expense, with a receipt when one is given. 201 { entry } or an error Response. */
+export async function createBusinessExpense(
+  db: PortalD1,
+  env: PortalEnv | undefined,
+  entry: BusinessEntryWrite,
+  file: ReceiptUpload | null,
+  actorId: number
+): Promise<Response> {
+  if (!file) {
+    const id = await insertEntry(db, "expenses", entry, actorId);
+    const row = await getEntry(db, "expenses", id);
+    if (!row) return json({ error: "server_error" }, 500);
+    return json({ entry: businessEntryJson(row, "expenses") }, 201);
+  }
+  if (!(await businessReceiptsReady(db))) return receiptsUnavailable("migration_pending");
+  const placed = await storeReceiptUpload(db, env, file, actorId);
+  if (placed instanceof Response) return placed;
+  let id: number;
+  try {
+    id = await insertEntry(db, "expenses", entry, actorId, placed.stored.fileId);
+  } catch (error) {
+    // The expense did not save, so the file must not linger: remove its row and object.
+    await discardReceipt(db, placed.bucket, placed.stored);
+    throw error;
+  }
+  const row = await getEntry(db, "expenses", id);
+  if (!row) return json({ error: "server_error" }, 500);
+  return json({ entry: businessEntryJson(row, "expenses") }, 201);
+}
+
+/**
+ * Attaches or replaces the receipt on an existing business expense. The replaced file is removed for good (row and
+ * stored object). 200 { entry }, 404, or an error Response.
+ */
+export async function attachBusinessExpenseFile(
+  db: PortalD1,
+  env: PortalEnv | undefined,
+  id: number,
+  file: ReceiptUpload,
+  actorId: number,
+  context: string
+): Promise<Response> {
+  if (!(await businessReceiptsReady(db))) {
+    return (await getEntryOrNull(db, id)) ? receiptsUnavailable("migration_pending") : notFound();
+  }
+  const existing = await getEntry(db, "expenses", id);
+  if (!existing) return notFound();
+  const placed = await storeReceiptUpload(db, env, file, actorId);
+  if (placed instanceof Response) return placed;
+  try {
+    await setBusinessExpenseFile(db, id, placed.stored.fileId, actorId);
+  } catch (error) {
+    await discardReceipt(db, placed.bucket, placed.stored);
+    throw error;
+  }
+  if (existing.file_id && Number(existing.file_id) !== placed.stored.fileId) {
+    await releaseReceiptForEnv(db, env, Number(existing.file_id), context + ".replace");
+  }
+  const row = await getEntry(db, "expenses", id);
+  if (!row) return notFound();
+  return json({ entry: businessEntryJson(row, "expenses") });
+}
+
+/** Unlinks and removes the receipt on a business expense. The expense stays. 200 { entry } or 404. */
+export async function removeBusinessExpenseFile(
+  db: PortalD1,
+  env: PortalEnv | undefined,
+  id: number,
+  actorId: number,
+  context: string
+): Promise<Response> {
+  if (!(await businessReceiptsReady(db))) {
+    // Before 0040 there is nothing to remove: answer with the expense as it is.
+    const plain = await getEntryOrNull(db, id);
+    return plain ? json({ entry: businessEntryJson(plain, "expenses") }) : notFound();
+  }
+  const existing = await getEntry(db, "expenses", id);
+  if (!existing) return notFound();
+  if (existing.file_id) {
+    await setBusinessExpenseFile(db, id, null, actorId);
+    await releaseReceiptForEnv(db, env, Number(existing.file_id), context + ".remove");
+  }
+  const row = await getEntry(db, "expenses", id);
+  if (!row) return notFound();
+  return json({ entry: businessEntryJson(row, "expenses") });
+}
+
+export type BusinessFinancialsDeps = { today?: string; env?: PortalEnv };
 
 /** Returns null when the path is not this route. The caller must already have checked is_admin. */
 export async function routeAdminBusinessFinancials(
@@ -557,13 +745,22 @@ async function routeInner(
     const today = deps.today ?? todayEastern();
     const parsed = parseBusinessPeriod(new URL(request.url).searchParams, today);
     if (!parsed.ok) return validationError(parsed.fields);
-    return json(await businessFinancials(db, parsed.value, today));
+    const page = await businessFinancials(db, parsed.value, today);
+    return json({ ...page, receiptsEnabled: await businessReceiptsEnabled(db, deps.env) });
   }
 
   const listMatch = rest.match(/^\/(expenses|revenues)$/);
   if (listMatch) {
     const kind = listMatch[1] as BusinessKind;
     if (method !== "POST") return methodNotAllowed("POST");
+    if (kind === "expenses") {
+      // JSON as before, or multipart with "data" (the same JSON) and an optional receipt "file".
+      const upload = await readBodyWithReceipt(request);
+      if (!upload.ok) return upload.response;
+      const parsed = parseBusinessEntryCreate(upload.value.body);
+      if (!parsed.ok) return validationError(parsed.fields);
+      return createBusinessExpense(db, deps.env, parsed.value, upload.value.file, actorId);
+    }
     const body = await readJson(request);
     if (!body.ok) return body.response;
     const parsed = parseBusinessEntryCreate(body.value);
@@ -571,7 +768,21 @@ async function routeInner(
     const id = await insertEntry(db, kind, parsed.value, actorId);
     const row = await getEntry(db, kind, id);
     if (!row) return json({ error: "server_error" }, 500);
-    return json({ entry: businessEntryJson(row) }, 201);
+    return json({ entry: businessEntryJson(row, kind) }, 201);
+  }
+
+  const fileMatch = rest.match(/^\/expenses\/([1-9]\d*)\/file$/);
+  if (fileMatch) {
+    const id = Number(fileMatch[1]);
+    if (!Number.isSafeInteger(id)) return notFound();
+    if (method === "PUT") {
+      if (!(await getEntryOrNull(db, id))) return notFound();
+      const upload = await readReceiptFileOnly(request);
+      if (upload instanceof Response) return upload;
+      return attachBusinessExpenseFile(db, deps.env, id, upload, actorId, "business_expense.file");
+    }
+    if (method === "DELETE") return removeBusinessExpenseFile(db, deps.env, id, actorId, "business_expense.file");
+    return methodNotAllowed("PUT, DELETE");
   }
 
   const entryMatch = rest.match(/^\/(expenses|revenues)\/([^/]+)$/);
@@ -588,7 +799,7 @@ async function routeInner(
     if (!body.ok) return body.response;
     const parsed = parseBusinessEntryPatch(body.value);
     if (!parsed.ok) return validationError(parsed.fields);
-    const current = businessEntryJson(existing);
+    const current = businessEntryJson(existing, kind);
     const next: BusinessEntryWrite = {
       name: parsed.value.name ?? current.name,
       category: parsed.value.category ?? current.category,
@@ -599,12 +810,15 @@ async function routeInner(
     await updateEntry(db, kind, id, next, actorId);
     const row = await getEntry(db, kind, id);
     if (!row) return notFound();
-    return json({ entry: businessEntryJson(row) });
+    return json({ entry: businessEntryJson(row, kind) });
   }
 
   if (method === "DELETE") {
+    const fileId = kind === "expenses" ? await businessExpenseFileId(db, id) : null;
     const removed = await deleteEntry(db, kind, id);
     if (!removed) return notFound();
+    // Remove the receipt too: its row and the stored object (R2 or Drive). Never fails the delete.
+    if (fileId) await releaseReceiptForEnv(db, deps.env, fileId, "business_expense.delete");
     return json({ ok: true });
   }
 

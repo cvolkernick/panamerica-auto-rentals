@@ -31,6 +31,7 @@
 import type { PortalD1 } from "./d1";
 import type { DriveFileMeta } from "./drive";
 import { ORPHAN_GRACE_MS, releaseReceipt } from "./receipt-cleanup";
+import { receiptParentTables, receiptReferencedSql } from "./receipts";
 
 export const ARCHIVE_AFTER_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -194,6 +195,10 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
     emit({ event: "file_failed", fileId, step: stepName, reason, leftOn: "r2" });
   };
 
+  // Every table that can hold a file (business_expenses too once migration 0040 is applied), so a business expense
+  // receipt is never mistaken for an orphan and is archived like the others. See receiptParentTables.
+  const referenced = receiptReferencedSql(await receiptParentTables(db), "expense_files.id");
+
   try {
     // Orphan sweep: files nothing points at any more (see the header). Before everything else, so a
     // parentless row is never copied to Drive.
@@ -201,8 +206,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
       .prepare(
         `SELECT id FROM expense_files
          WHERE created_at < ?
-           AND NOT EXISTS (SELECT 1 FROM expenses e WHERE e.file_id = expense_files.id)
-           AND NOT EXISTS (SELECT 1 FROM expense_request_entries n WHERE n.file_id = expense_files.id)
+           AND NOT ${referenced}
          ORDER BY id LIMIT ?`
       )
       .bind(new Date(now.getTime() - ORPHAN_GRACE_MS).toISOString(), maxFiles)
@@ -268,8 +272,7 @@ export async function runArchive(options: ArchiveOptions): Promise<ArchiveResult
       .prepare(
         `SELECT id, r2_key, content_type, size_bytes, sha256, created_at FROM expense_files
          WHERE storage_backend = 'r2' AND created_at < ?
-           AND (EXISTS (SELECT 1 FROM expenses e WHERE e.file_id = expense_files.id)
-             OR EXISTS (SELECT 1 FROM expense_request_entries n WHERE n.file_id = expense_files.id))
+           AND ${referenced}
          ORDER BY created_at, id LIMIT ?`
       )
       .bind(cutoff, maxFiles)

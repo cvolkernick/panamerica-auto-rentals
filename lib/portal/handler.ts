@@ -427,7 +427,7 @@ async function routeAdmin(
 
   // Business financials (migration 0033): the business's own expenses and revenue plus the fleet management-fee
   // rollup. Admin session only here; owners and managers stop at not_admin above, team tokens never reach admin.
-  const business = await routeAdminBusinessFinancials(request, db, path, method, actorId);
+  const business = await routeAdminBusinessFinancials(request, db, path, method, actorId, { env });
   if (business) return business;
 
   const managers = await routeAdminManagers(request, db, path, method, actorId);

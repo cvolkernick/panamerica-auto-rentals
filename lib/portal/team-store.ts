@@ -126,14 +126,33 @@ export function insertExpenseStatement(
   db: PortalD1,
   carId: number,
   expense: { entryDate: string; category: string; amountCents: number; note: string | null },
-  actorId: number
+  actorId: number,
+  fileId?: number
 ): D1Prepared {
+  if (fileId !== undefined) {
+    return db
+      .prepare(
+        `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by, file_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`
+      )
+      .bind(carId, expense.entryDate, expense.category, expense.amountCents, expense.note, actorId, fileId);
+  }
   return db
     .prepare(
       `INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by)
        VALUES (?, ?, ?, ?, ?, ?)`
     )
     .bind(carId, expense.entryDate, expense.category, expense.amountCents, expense.note, actorId);
+}
+
+/** Point an expense at a receipt file, or clear it (null). Batched with its write-log row (runLogged). */
+export function setExpenseFileStatement(db: PortalD1, carId: number, expenseId: number, fileId: number | null): D1Prepared {
+  return db
+    .prepare(
+      `UPDATE expenses SET file_id = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+       WHERE id = ? AND car_id = ?`
+    )
+    .bind(fileId, expenseId, carId);
 }
 
 export function updateExpenseStatement(

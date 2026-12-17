@@ -31,14 +31,12 @@ import {
 import {
   discardReceipt,
   isMissingSchema,
-  MAX_RECEIPT_REQUEST_BYTES,
-  readReceiptPart,
+  readBodyWithReceipt,
+  readReceiptFileOnly,
   receiptBucket,
   receiptSchemaReady,
-  receiptsUnavailable,
-  storeReceipt,
+  storeReceiptUpload,
   type ReceiptBucket,
-  type ReceiptUpload,
   type StoredReceipt,
 } from "./receipts";
 import { createImportPreview } from "./import/service";
@@ -411,76 +409,10 @@ async function expenseListResponse(
   return json({ expenses: forOwner ? expenses.map(ownerExpenseView) : expenses, month: month.value });
 }
 
-type ExpenseUpload = { body: unknown; file: ReceiptUpload | null };
-
-/**
- * Admin expense create. JSON works as before. multipart/form-data carries the same JSON in a
- * "data" field plus an optional "file" part (PDF, JPG, PNG or HEIC, up to 10 MB).
- */
-async function readExpenseUpload(request: Request): Promise<{ ok: true; value: ExpenseUpload } | { ok: false; response: Response }> {
-  const contentType = (request.headers.get("content-type") ?? "").toLowerCase();
-  if (!contentType.includes("multipart/form-data")) {
-    const body = await readJson(request);
-    return body.ok ? { ok: true, value: { body: body.value, file: null } } : { ok: false, response: body.response };
-  }
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) {
-    return { ok: false, response: json({ error: "file_too_large" }, 413) };
-  }
-  let form: FormData;
-  try {
-    form = await request.formData();
-  } catch {
-    return { ok: false, response: validationError({ file: "Could not read that upload." }) };
-  }
-  const data = form.get("data");
-  if (typeof data !== "string" || !data.trim() || data.length > 100_000) {
-    return { ok: false, response: json({ error: "invalid_json" }, 400) };
-  }
-  let body: unknown;
-  try {
-    body = JSON.parse(data) as unknown;
-  } catch {
-    return { ok: false, response: json({ error: "invalid_json" }, 400) };
-  }
-  const file = await readReceiptPart(form.get("file"));
-  if (file instanceof Response) return { ok: false, response: file };
-  return { ok: true, value: { body, file } };
-}
-
-/** Stores the file (R2 first, then its row). A Response means the upload cannot be stored. */
-async function storeUpload(
-  db: PortalD1,
-  env: PortalEnv | undefined,
-  file: ReceiptUpload,
-  actorId: number
-): Promise<{ stored: StoredReceipt; bucket: ReceiptBucket } | Response> {
-  const bucket = env ? receiptBucket(env) : null;
-  if (!bucket) return receiptsUnavailable("not_configured");
-  try {
-    return { stored: await storeReceipt(db, bucket, file, actorId), bucket };
-  } catch (error) {
-    if (isMissingSchema(error)) return receiptsUnavailable("migration_pending");
-    throw error;
-  }
-}
-
-async function readExpenseFileOnly(request: Request): Promise<ReceiptUpload | Response> {
-  const declared = Number(request.headers.get("content-length") ?? "0");
-  if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) return json({ error: "file_too_large" }, 413);
-  if (!(request.headers.get("content-type") ?? "").toLowerCase().includes("multipart/form-data")) {
-    return validationError({ file: "Send the file as multipart form data." });
-  }
-  let form: FormData;
-  try {
-    form = await request.formData();
-  } catch {
-    return validationError({ file: "Could not read that upload." });
-  }
-  const file = await readReceiptPart(form.get("file"));
-  if (file === null) return validationError({ file: "Choose a file to upload." });
-  return file;
-}
+/** Admin expense create: JSON, or multipart with "data" (the same JSON) and an optional "file". */
+const readExpenseUpload = readBodyWithReceipt;
+const storeUpload = storeReceiptUpload;
+const readExpenseFileOnly = readReceiptFileOnly;
 
 export async function routeAdminMoney(
   request: Request,

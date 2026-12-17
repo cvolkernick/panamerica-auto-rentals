@@ -4,7 +4,9 @@ A thin stdio MCP server over the portal team API (`/api/portal/team/*`), modeled
 the FitDash MCP. Team agents use it to read and write car records. It does not read
 receipt photos: the calling agent reads the receipt itself and passes structured
 fields (date, category, amount in cents, short note). If anything is unclear, ask
-before writing.
+before writing. The receipt FILE itself (a local PDF, JPG, PNG or HEIC, up to 10 MB) can be attached for
+reference with `receipt_path` or the attach tools; the portal stores it privately, never reads it, and
+serves it back only through the token-gated download tools or the signed-in portal.
 
 | Tool | Endpoint | Access |
 |------|----------|--------|
@@ -12,7 +14,14 @@ before writing.
 | `panam_get_car(car_id)` | `GET /cars/:id` | read |
 | `panam_update_car(car_id, year?, make?, model?, color?, license_plate?, vin?)` | `PATCH /cars/:id` | write |
 | `panam_list_expenses(car_id, month?)` | `GET /cars/:id/expenses` | read |
-| `panam_add_expense(car_id, entry_date, category, amount_cents, note?)` | `POST /cars/:id/expenses` | write |
+| `panam_add_expense(car_id, entry_date, category, amount_cents, note?, receipt_path?)` | `POST /cars/:id/expenses` (multipart when receipt_path is set) | write |
+| `panam_attach_expense_receipt(car_id, expense_id, receipt_path)` | `PUT /cars/:id/expenses/:eid/receipt` (expense token: only when none) | write |
+| `panam_remove_expense_receipt(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid/receipt` (full token) | write |
+| `panam_download_expense_receipt(car_id, expense_id, save_to)` | `GET /cars/:id/expenses/:eid/receipt` | read |
+| `panam_add_business_expense(name, category, amount_cents, entry_date, note?, receipt_path?)` | `POST /business-expenses` (full token) | write |
+| `panam_attach_business_expense_receipt(business_expense_id, receipt_path)` | `PUT /business-expenses/:id/receipt` (full token) | write |
+| `panam_remove_business_expense_receipt(business_expense_id)` | `DELETE /business-expenses/:id/receipt` (full token) | write |
+| `panam_download_business_expense_receipt(business_expense_id, save_to)` | `GET /business-expenses/:id/receipt` (full or read token) | read |
 | `panam_update_expense(car_id, expense_id, ...)` | `PATCH /cars/:id/expenses/:eid` | write |
 | `panam_delete_expense(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid` (connector-created rows only) | write |
 | `panam_list_income(car_id, month?)` | `GET /cars/:id/income` | read |

@@ -17,6 +17,11 @@
  *   match/skip/discard rows, commit, discard. The same pipeline and guards as the admin Import page. Full token
  *   only: read and expense tokens 403 trip_import_scope, payout tokens 403 payout_token_scope. Guest data is
  *   stripped from every response.
+ * - Receipts (team-receipts.ts, FE-134): attach a PDF or image receipt to a car expense (create as multipart, or
+ *   PUT /cars/:id/expenses/:eid/receipt) or a business expense (POST /business-expenses, PUT .../receipt), and download
+ *   it (GET .../receipt). Full token: everything. Read token: download only. Expense token: download car expense
+ *   receipts, and attach one to a car expense that has none (never replace or remove). Payout tokens: nothing.
+ *   Expense JSON carries receipt metadata ({ id, name, type, sizeBytes } or null), never a URL.
  * - Business financials: GET /business-financials, read-only, full and read tokens only (scope business_financials:read).
  *   Returns the admin page's rollups through the same businessFinancials() code and omits the free-text expenses[] and
  *   revenues[] lists. The expense, payout and ops payout tokens get 403.
@@ -64,6 +69,15 @@ import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } 
 import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
 import { isTeamMaintenancePath, routeTeamMaintenance } from "./maintenance-routes";
 import { businessFinancials, isMissingBusinessTable, parseBusinessPeriod } from "./business-financials";
+import { readBodyWithReceipt, storeReceiptUpload, discardReceipt } from "./receipts";
+import {
+  expenseTokenMayAttachReceipt,
+  isTeamBusinessExpensePath,
+  routeTeamBusinessExpenses,
+  routeTeamExpenseReceipt,
+  TEAM_EXPENSE_RECEIPT_PATH,
+  teamExpenseJson,
+} from "./team-receipts";
 export { noteLooksLikePii };
 import { carStatement } from "./statement-store";
 import {
@@ -175,10 +189,10 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read,maintenance:read,maintenance:write",
-  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read,maintenance:read",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:write",
+  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read,maintenance:read,expense_receipts:read",
   expense:
-    "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt",
+    "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt,expense_receipts:read,expense_receipts:attach",
   payout: "owner_fleet_statement:read,owner_payouts:create",
   // Same two operations as payout, but for any owner in D1 (not only the allow-listed ids).
   ops_payout: "owner_fleet_statement:read_any_owner,owner_payouts:create_any_owner",
@@ -212,6 +226,8 @@ export function expenseTokenRenterChargeAllowed(method: string, rest: string): b
 export function expenseTokenDecision(method: string, rest: string): "allow" | "approval_required" | "scope" {
   if (method.toUpperCase() === "GET") return "allow";
   if (method.toUpperCase() === "POST" && expenseTokenMayPost(rest)) return "allow";
+  // Attach a receipt to a car expense that has none (team-receipts.ts refuses a replace with 409 receipt_exists).
+  if (expenseTokenMayAttachReceipt(method, rest)) return "allow";
   if (method.toUpperCase() === "POST" && /^\/cars\/[1-9]\d*\/expenses$/.test(rest)) return "approval_required";
   return "scope";
 }
@@ -351,7 +367,7 @@ async function authorize(
   }
   // Business financials: full and read tokens only. The expense token may GET everything else, but not this.
   // (The payout and ops payout tokens are already refused above: payout_token_scope.)
-  if (scope === "expense" && rest === BUSINESS_FINANCIALS_REST) {
+  if (scope === "expense" && (rest === BUSINESS_FINANCIALS_REST || isTeamBusinessExpensePath(rest))) {
     return json(
       {
         error: "forbidden",
@@ -636,6 +652,21 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     return json({ as_of: today, ...row });
   }
 
+  if (isTeamBusinessExpensePath(rest)) {
+    // Unreachable for the payout tokens (refused in authorize); this narrows the type.
+    if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
+    return routeTeamBusinessExpenses(request, env, db, rest, method, auth.scope, agent);
+  }
+
+  const receiptMatch = TEAM_EXPENSE_RECEIPT_PATH.exec(rest);
+  if (receiptMatch) {
+    if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
+    const receiptCarId = parsePathId(receiptMatch[1]);
+    const receiptExpenseId = parsePathId(receiptMatch[2]);
+    if (receiptCarId === null || receiptExpenseId === null) return notFound();
+    return routeTeamExpenseReceipt(request, env, db, receiptCarId, receiptExpenseId, method, auth.scope, agent);
+  }
+
   const match = /^\/cars\/([1-9]\d*)(?:\/(expenses|income|statement)(?:\/([1-9]\d*))?)?$/.exec(rest);
   if (!match) return notFound();
   const carId = parsePathId(match[1]);
@@ -670,14 +701,14 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
         const month = monthParam(request);
         if (!month.ok) return month.response;
         const rows = await listExpenses(db, carId, month.value ? monthBounds(month.value) : undefined);
-        return json({ expenses: rows.map(expenseJson), month: month.value });
+        return json({ expenses: rows.map(teamExpenseJson), month: month.value });
       }
-      if (method === "POST") return createExpense(request, db, carId, actorId as number, agent);
+      if (method === "POST") return createExpense(request, env, db, carId, actorId as number, agent);
       return methodNotAllowed("GET, POST");
     }
     const existing = await getExpense(db, carId, entityId);
     if (!existing) return notFound();
-    if (method === "GET") return json({ expense: expenseJson(existing) });
+    if (method === "GET") return json({ expense: teamExpenseJson(existing) });
     if ((method === "PATCH" || method === "DELETE") && existing.category === "commission") return commissionLocked();
     if (method === "PATCH") return patchExpense(request, db, carId, existing, agent);
     if (method === "DELETE") {
@@ -846,41 +877,50 @@ async function patchCar(request: Request, db: PortalD1, car: CarRow, agent: stri
 
 async function createExpense(
   request: Request,
+  env: PortalEnv,
   db: PortalD1,
   carId: number,
   actorId: number,
   agent: string
 ): Promise<Response> {
-  const body = await readJson(request);
+  // JSON as before, or multipart with "data" (the same JSON) and an optional receipt "file" (FE-134).
+  const body = await readBodyWithReceipt(request);
   if (!body.ok) return body.response;
-  const parsed = parseExpenseCreate(body.value);
+  const file = body.value.file;
+  const parsed = parseExpenseCreate(body.value.body);
   if (!parsed.ok) return validationError(parsed.fields);
   const guard = expenseGuard(parsed.value);
   if (guard) return validationError(guard);
   const tooEarly = await ledgerStartGuard(db, carId, { entryDate: parsed.value.entryDate });
   if (tooEarly) return validationError(tooEarly);
+  // The file is stored first (storage, then its row), so a missing bucket or migration answers 503 before any write.
+  const placed = file ? await storeReceiptUpload(db, env, file, actorId) : null;
+  if (placed instanceof Response) return placed;
+  const receipt = placed && file ? { id: placed.stored.fileId, name: file.name, type: file.type, sizeBytes: file.bytes.byteLength } : null;
   let ids: number[];
   try {
     ids = await runLogged(
       db,
-      insertExpenseStatement(db, carId, parsed.value, actorId),
+      insertExpenseStatement(db, carId, parsed.value, actorId, placed?.stored.fileId),
       writeLogStatement(db, {
         agentName: agent,
         action: "expense.create",
         carId,
         entityId: "last_insert",
         before: null,
-        after: { carId, ...parsed.value },
+        after: receipt ? { carId, ...parsed.value, receipt } : { carId, ...parsed.value },
       })
     );
   } catch (error) {
+    // The expense did not save, so the file must not linger: remove its row and object.
+    if (placed) await discardReceipt(db, placed.bucket, placed.stored);
     const denied = constraintResponse(error);
     if (denied) return denied;
     throw error;
   }
   const row = await getExpense(db, carId, ids[0]);
   if (!row) return json({ error: "server_error" }, 500);
-  return json({ expense: expenseJson(row), writeLogId: ids[1] }, 201);
+  return json({ expense: teamExpenseJson(row), writeLogId: ids[1] }, 201);
 }
 
 async function patchExpense(
@@ -921,5 +961,5 @@ async function patchExpense(
   }
   const row = await getExpense(db, carId, Number(existing.id));
   if (!row) return notFound();
-  return json({ expense: expenseJson(row), writeLogId: ids[1] });
+  return json({ expense: teamExpenseJson(row), writeLogId: ids[1] });
 }
