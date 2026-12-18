@@ -145,7 +145,7 @@ export function StatementSheet({
             rule={rule}
           />
           <Line
-            label="Car net, carried to next month"
+            label="Car running net"
             value={signed(s.closingBalanceCents)}
             rule={rule}
             strong
