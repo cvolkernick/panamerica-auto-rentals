@@ -197,7 +197,7 @@ cross-origin request, are 403; the right token on the same origin is 201/200).
 Superseding notes for sections 3 to 5 above:
 
 - **Per-car statements carry no payout lines.** A car's statement and history show income, expenses,
-  the management fee, and the car's own running net (opening, car net carried to the next month).
+  the management fee, and the car's own running net (opening, "Car running net").
   Payouts recorded, payout due, ending balance, and overpaid are gone from the per-car API, the car
   page, and the printable statement. Expenses and everything else per car are unchanged.
 - **Fleet summary** (owner page, default tab "Fleet summary"; "Each car" tab keeps the per-car
