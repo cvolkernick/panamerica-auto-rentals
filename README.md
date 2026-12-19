@@ -102,7 +102,7 @@ Do not add Yelp until a public URL is in `localListings`. Do not add these links
 
 `/management` marketing copy and the fleet management agreement must ship together. If you change the public commission on `/management`, re-check the owner-final documents in `public/plans/` and `data/agreements.json`.
 
-The PDFs in `public/plans/` are the owner-final documents (Final v2026-12-19). They are supplied files, not generated: replace them with the next owner-final version rather than rebuilding them from the marketing copy. Do not reconstruct agreement clauses from the marketing copy. `/management/agreement/` also shows the full text of both documents, read from `content/agreements/` (Markdown converted from the same source documents as the PDFs); update those files together with the PDFs.
+The PDFs in `public/plans/` are the owner-final documents (Final v2026-12-19). They are committed as base64 text in `assets-src/plans/*.pdf.b64` and written to `public/plans/` by `scripts/decode-plan-agreements.mjs` during `prebuild` and `pretest` (the PDFs themselves are git-ignored). They are supplied files, not generated: replace them with the next owner-final version rather than rebuilding them from the marketing copy. Do not reconstruct agreement clauses from the marketing copy. `/management/agreement/` also shows the full text of both documents, read from `content/agreements/` (Markdown converted from the same source documents as the PDFs); update those files together with the PDFs.
 
 | Plan | Viewer | PDF |
 |------|--------|-----|
