@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
 import agreementsData from "@/data/agreements.json";
 import { managementPlan, type OwnerPlan } from "@/lib/site";
 
@@ -51,4 +54,17 @@ export function agreementHref(): string {
 
 export function agreementPdfHref(doc: PlanAgreement): string {
   return `/plans/${doc.pdfFile}`;
+}
+
+/**
+ * Full text of the owner-final Fleet Management Agreement and Exhibit A
+ * (Markdown converted from the same source documents as the PDFs in
+ * public/plans/), shown on /management/agreement.
+ */
+export type AgreementDocumentId =
+  | "management-agreement"
+  | "exhibit-a-vehicle-schedule";
+
+export function agreementMarkdown(id: AgreementDocumentId): string {
+  return readFileSync(join(process.cwd(), "content/agreements", id + ".md"), "utf8");
 }
