@@ -55,3 +55,6 @@ client_secret*.json
 /public/owner-guide/
 # renter insurance guide PDF, decoded from assets-src/renter-insurance-guide.pdf.b64 (prebuild)
 /public/renter-insurance-guide.pdf
+# Plan agreement PDFs, decoded from assets-src/plans/*.b64 (prebuild, pretest)
+/public/plans/management-agreement.pdf
+/public/plans/exhibit-a-vehicle-schedule.pdf

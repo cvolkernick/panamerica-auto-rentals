@@ -1,9 +1,11 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { AgreementDocument } from "@/components/agreement-document";
 import { Button } from "@/components/ui/button";
 import {
   agreementForPlan,
+  agreementMarkdown,
   agreementPdfHref,
   exhibitA,
   exhibitAPdfHref,
@@ -82,6 +84,26 @@ export default function ManagementAgreementPage() {
           <p key={paragraph}>{paragraph}</p>
         ))}
       </article>
+
+      <section
+        aria-label="Full Fleet Management Agreement"
+        className="mt-12 w-full min-w-0 border-t border-white/10 pt-4"
+      >
+        <AgreementDocument
+          id="agreement"
+          markdown={agreementMarkdown("management-agreement")}
+        />
+      </section>
+
+      <section
+        aria-label="Exhibit A (Vehicle Schedule)"
+        className="mt-12 w-full min-w-0 border-t border-white/10 pt-4"
+      >
+        <AgreementDocument
+          id="exhibit-a"
+          markdown={agreementMarkdown("exhibit-a-vehicle-schedule")}
+        />
+      </section>
 
       <p className="mt-10 text-sm leading-relaxed text-white/55">
         {planDisclaimer} Questions:{" "}

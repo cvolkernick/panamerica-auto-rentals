@@ -124,7 +124,7 @@ export const planAccentBar = {
 /** Public teaser — month-to-month from day one, end-of-next-month notice only. Not extra legal claims. */
 export const noLockInTeaser = {
   eyebrow: "No lock-in",
-  body: "Agreements are month-to-month from day one, with no minimum term. Either party can end with written notice; it takes effect at the end of the calendar month after the month notice is given.",
+  body: "Agreements are month-to-month from day one, with no minimum term. Either party can end with written notice; it takes effect at the end of the calendar month after the month notice is given. Ending by notice is contingent on honoring outstanding bookings, or covering applicable cancellation damages if a booking cannot be reconciled or swapped into another vehicle; this does not apply to immediate or breach termination.",
 } as const;
 
 /**
