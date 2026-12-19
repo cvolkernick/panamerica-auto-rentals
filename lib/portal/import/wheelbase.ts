@@ -3,6 +3,21 @@ import { missingHeaders, parseCsv, rowRecord } from "./csv";
 import { classifyDeposit, clockFromSeconds, isIsoDate } from "./dates";
 import { parseMoneyOrZero, parseMoneyToCents } from "./money";
 import { WHEELBASE_EXTRAS_HEADER } from "../reimbursements";
+
+/** Wheelbase bookings-export column for extra mileage (already inside payout). */
+export const WHEELBASE_EXTRA_MILEAGE_HEADER = "Mileage Fee";
+
+/**
+ * Wheelbase "Mileage Fee" in cents (0041). Absent column = null (keeps the stored value). Blank = 0;
+ * negative = 0; unreadable = null.
+ */
+export function wheelbaseExtraMileageCents(record: Record<string, string>): number | null {
+  if (!(WHEELBASE_EXTRA_MILEAGE_HEADER in record)) return null;
+  const text = (record[WHEELBASE_EXTRA_MILEAGE_HEADER] ?? "").trim();
+  if (text === "") return 0;
+  const value = parseMoneyToCents(text);
+  return value === null ? null : Math.max(0, value);
+}
 import type { MappedPayment, MappedTrip, MapperInput, PlatformMapper, ReviewItem } from "./types";
 
 export const WHEELBASE_RESERVATION_HEADERS = [
@@ -606,6 +621,7 @@ function parseWheelbase(
       taxCents: taxOk ? tax : null,
       deliveryCents: null,
       extrasCents: addon === null ? null : Math.max(0, addon),
+      extraMileageCents: wheelbaseExtraMileageCents(record),
       pendingPayoutCents: pendingNet,
       hasPending,
       countsAsIncome: error === null && status ? wheelbaseCountsAsIncome(status, payout) : false,

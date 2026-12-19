@@ -232,3 +232,31 @@ Turo's trip earnings export (47 columns) has a `Delivery` column. It is already 
   `managerShareCents(fee, shareBps) + managerShareCents(delivery_cents, shareBps)` (half up).
   Delivery is not in the fee base, so it is not counted twice. No covering manager: company keeps all delivery.
 - Only trips that count as income move owner or manager money; others still store delivery.
+
+## Extra mileage (migration 0041, cutover 2027-01-01)
+
+Turo's trip earnings export has an `Excess distance` column. Wheelbase's bookings export has a
+`Mileage Fee` column. Both amounts are already inside the trip payout (`payout_cents`, unchanged).
+Unlike delivery, extras and reimbursements, extra mileage **is** owner income. From statement dates
+on or after **2027-01-01** it is left out of the management-fee base only, and credited 100% to the
+owner.
+
+- Stored in `trips.extra_mileage_cents` (and `trip_import_rows.extra_mileage_cents`). NULL = not
+  saved yet; math treats NULL as 0. A blank cell is stored as 0. A negative cell is stored as 0.
+  An unreadable cell is NULL so a re-import keeps the stored value.
+- Owner counted income stays `payout - tax - delivery - reimbursements - extras`. Extra mileage
+  remains inside that income.
+- **Before 2027-01-01:** extra mileage stays in the management-fee base, matching every earlier
+  statement. Historical balances do not change.
+- **On or after 2027-01-01:** `managementFeeCents` is figured on fee-eligible rental income
+  (counted income minus extra mileage). The fee base never goes below 0 if extra mileage is larger
+  than counted income. Closing balance and car running net stay
+  `opening + income - expenses - fee`, which is the same as
+  `opening + rental income + extra mileage - management fee - expenses`.
+- The cutover uses the line's statement date: trip end date (or start date), or a Wheelbase
+  payment's deposit date. A 2026 payment keeps extra mileage in the fee base even if a later
+  payment of the same booking lands in 2027.
+- Wheelbase payment lines still split tax across payments in proportion to payout. Extra mileage
+  is split the same way for the fee base and the statement line, and does not change the tax split.
+- Per-car statements, the fleet summary, and earnings views show extra mileage as its own line
+  when it is non-zero: "Extra mileage (100% to owner, no management fee)".

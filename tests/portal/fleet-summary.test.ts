@@ -16,6 +16,7 @@ function carInput(id: number, income: number, expense: number, fee: number, clos
     car: { id, year: 2024, make: "Test", model: `Car${id}`, licensePlate: `T${id}` },
     statement: {
       incomeCents: income,
+      extraMileageCents: 0,
       expenseCents: expense,
       managementFeeCents: fee,
       closingBalanceCents: closing,
@@ -36,6 +37,7 @@ describe("summarizeFleet (pure)", () => {
     });
     assert.deepEqual(summary.totals, {
       grossCents: 150000,
+      extraMileageCents: 0,
       expenseCents: 100000,
       panamericaShareCents: 30000,
       ownerNetCents: 20000,
@@ -267,6 +269,7 @@ describe("fleet summary API", () => {
       });
       assert.deepEqual(fleet.totals, {
         grossCents: gross,
+        extraMileageCents: 0,
         expenseCents: expense,
         panamericaShareCents: fee,
         ownerNetCents: net,
@@ -339,6 +342,7 @@ describe("fleet summary API", () => {
     const before = await fleetOf(env, "2020-01");
     assert.deepEqual(before.totals, {
       grossCents: 0,
+      extraMileageCents: 0,
       expenseCents: 0,
       panamericaShareCents: 0,
       ownerNetCents: 0,

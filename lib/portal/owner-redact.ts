@@ -82,6 +82,7 @@ function ownerReportTrip(trip: Report["trips"][number]) {
     grossCents: trip.grossCents,
     payoutCents: trip.payoutCents,
     taxCents: trip.taxCents,
+    extraMileageCents: trip.extraMileageCents ?? 0,
   };
 }
 
@@ -109,6 +110,7 @@ function ownerStatementTrip(trip: Statement["statement"]["trips"][number]) {
     status: trip.status,
     countsAsIncome: trip.countsAsIncome,
     incomeCents: trip.incomeCents,
+    extraMileageCents: trip.extraMileageCents ?? 0,
     days: trip.days,
     feeCents: trip.feeCents,
     // Chris 12/9: owners see the tier each trip was charged at (the Rate column), but not the tier table.
@@ -135,6 +137,7 @@ function ownerMonthStatement(statement: Statement["statement"]) {
     month: statement.month,
     openingBalanceCents: statement.openingBalanceCents,
     incomeCents: statement.incomeCents,
+    extraMileageCents: statement.extraMileageCents ?? 0,
     expenseCents: statement.expenseCents,
     managementFeeCents: statement.managementFeeCents,
     closingBalanceCents: statement.closingBalanceCents,
@@ -163,6 +166,7 @@ export function ownerStatementView(data: Statement) {
       month: row.month,
       openingBalanceCents: row.openingBalanceCents,
       incomeCents: row.incomeCents,
+      extraMileageCents: row.extraMileageCents ?? 0,
       expenseCents: row.expenseCents,
       managementFeeCents: row.managementFeeCents,
       closingBalanceCents: row.closingBalanceCents,
@@ -193,6 +197,7 @@ export function ownerFleetStatementView(data: Fleet) {
       model: row.model,
       licensePlate: row.licensePlate,
       grossCents: row.grossCents,
+      extraMileageCents: row.extraMileageCents ?? 0,
       expenseCents: row.expenseCents,
       panamericaShareCents: row.panamericaShareCents,
       ownerNetCents: row.ownerNetCents,

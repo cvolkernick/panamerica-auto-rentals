@@ -45,6 +45,8 @@ export function StatementSheet({
   const byPayment = tripRows.some((trip) => trip.payment);
   const adjustments = s.adjustments ?? [];
   const adjustmentCents = adjustments.reduce((sum, line) => sum + line.cents, 0);
+  const extraMileageCents = s.extraMileageCents ?? 0;
+  const rentalIncomeCents = s.incomeCents - extraMileageCents - adjustmentCents;
 
   return (
     <article className={frame} data-statement-sheet>
@@ -97,6 +99,11 @@ export function StatementSheet({
                   <td className="py-1.5 pr-2 align-top">{trip.days}</td>
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.incomeCents) : "—"}
+                    {trip.countsAsIncome && (trip.extraMileageCents ?? 0) !== 0 ? (
+                      <span className={`block text-xs ${muted}`}>
+                        Extra mileage {formatUsdFromCents(trip.extraMileageCents ?? 0)}
+                      </span>
+                    ) : null}
                   </td>
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
@@ -125,7 +132,14 @@ export function StatementSheet({
             value={signed(s.openingBalanceCents)}
             rule={rule}
           />
-          <Line label="Rental income" value={formatUsdFromCents(s.incomeCents - adjustmentCents)} rule={rule} />
+          <Line label="Rental income" value={formatUsdFromCents(rentalIncomeCents)} rule={rule} />
+          {extraMileageCents !== 0 ? (
+            <Line
+              label="Extra mileage (100% to owner, no management fee)"
+              value={formatUsdFromCents(extraMileageCents)}
+              rule={rule}
+            />
+          ) : null}
           {adjustments.map((line) => (
             <Line key={line.kind + line.forMonth} label={line.label} value={signed(line.cents)} rule={rule} />
           ))}
@@ -220,6 +234,11 @@ function PaymentTable({ trips, owner, muted, rule }: { trips: SheetTrip[]; owner
                 </td>
                 <td className="py-1.5 pr-2 text-right align-top tabular-nums">
                   {counted ? formatUsdFromCents(trip.incomeCents) : "—"}
+                  {counted && (trip.extraMileageCents ?? 0) !== 0 ? (
+                    <span className={`block text-xs ${muted}`}>
+                      Extra mileage {formatUsdFromCents(trip.extraMileageCents ?? 0)}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="py-1.5 pr-2 text-right align-top tabular-nums">
                   {counted ? formatUsdFromCents(p ? p.stillToComeCents : 0) : "—"}

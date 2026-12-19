@@ -55,6 +55,8 @@ export type MappedTrip = {
   reimbursementCents?: number | null;
   /** Turo Extras / Wheelbase Addon Amount in cents (raw, 0035). null = unreadable / not parsed. */
   extrasCents?: number | null;
+  /** Turo Excess distance / Wheelbase Mileage Fee in cents (0041). null = unreadable / not parsed. */
+  extraMileageCents?: number | null;
   pendingPayoutCents: number | null;
   hasPending: boolean;
   countsAsIncome: boolean;

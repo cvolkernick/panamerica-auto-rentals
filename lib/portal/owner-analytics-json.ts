@@ -175,6 +175,7 @@ export function earningsJson(model: Earnings) {
       : null,
     statement: {
       grossCents: model.statement.grossCents,
+      extraMileageCents: model.statement.extraMileageCents,
       loggedExpenseCents: model.statement.loggedExpenseCents,
       feeCents: model.statement.feeCents,
       expensesInclFeeCents: model.statement.expensesInclFeeCents,
@@ -278,6 +279,7 @@ export function vehicleDetailJson(model: VehicleDetail) {
     calendar: { leadingPad: model.calendar.leadingPad, days: model.calendar.days.map(dayJson) },
     statement: {
       grossCents: model.statement.grossCents,
+      extraMileageCents: model.statement.extraMileageCents,
       grossByPlatform: model.statement.grossByPlatform.map((g) => ({ key: g.key, label: g.label, incomeCents: g.incomeCents })),
       loggedExpenseCents: model.statement.loggedExpenseCents,
       feeCents: model.statement.feeCents,
@@ -296,6 +298,7 @@ export function vehicleDetailJson(model: VehicleDetail) {
       platform: t.platform,
       reservationId: t.reservationId,
       revenueCents: t.revenueCents,
+      extraMileageCents: t.extraMileageCents,
       status: t.status,
     })),
     expenses: {

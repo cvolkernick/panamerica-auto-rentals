@@ -65,6 +65,7 @@ export type OwnerTripInput = {
   deliveryCents: number | null;
   /** Tolls, gas and EV charging reimbursements inside the payout. Missing = 0. Never shown to owners. */
   reimbursementCents?: number | null;
+  extraMileageCents?: number | null;
 };
 
 export type OwnerReceiptInput = { id: number; name: string; type: string; sizeBytes: number };
@@ -283,6 +284,7 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       countsAsIncome: trip.countsAsIncome,
       incomeCents: trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0) - Math.max(0, trip.reimbursementCents ?? 0),
       reimbursementCents: Math.max(0, trip.reimbursementCents ?? 0),
+      extraMileageCents: Math.max(0, trip.extraMileageCents ?? 0),
       hasPending: false,
       pendingPayoutCents: null,
       passThroughCents: (trip.taxCents ?? 0) + (trip.deliveryCents ?? 0) + Math.max(0, trip.reimbursementCents ?? 0),
@@ -375,6 +377,7 @@ type CarMonth = {
   util: CarUtilizationDetail;
   tripCount: number;
   revenueCents: number;
+  extraMileageCents: number;
   loggedExpenseCents: number;
   feeCents: number;
   netCents: number;
@@ -395,6 +398,7 @@ function carMonth(owner: OwnerContext, ctx: CarContext, month: string): CarMonth
     // A payment-based trip has a line in each month with money; it counts once (see PaymentLineInfo.countsAsTrip).
     tripCount: statement.trips.filter((trip) => trip.countsAsIncome && (!trip.payment || trip.payment.countsAsTrip)).length,
     revenueCents: statement.incomeCents,
+    extraMileageCents: statement.extraMileageCents ?? 0,
     loggedExpenseCents: statement.expenseCents,
     feeCents: statement.managementFeeCents,
     netCents: statement.incomeCents - statement.expenseCents - statement.managementFeeCents,
@@ -639,6 +643,7 @@ export function buildEarnings(owner: OwnerContext) {
       : null,
     statement: {
       grossCents: totals.revenueCents,
+      extraMileageCents: rows.reduce((sum, row) => sum + row.extraMileageCents, 0),
       loggedExpenseCents: totals.loggedExpenseCents,
       feeCents: totals.feeCents,
       expensesInclFeeCents: totals.expensesInclFeeCents,
@@ -899,6 +904,7 @@ export function buildVehicleDetail(owner: OwnerContext, carId: number) {
     },
     statement: {
       grossCents: row.revenueCents,
+      extraMileageCents: row.extraMileageCents,
       grossByPlatform: mixKeys
         .filter((key) => row.platformIncome[key] !== 0)
         .map((key) => ({
@@ -930,6 +936,7 @@ export function buildVehicleDetail(owner: OwnerContext, carId: number) {
         platform: platformGroup(trip.platform).label,
         reservationId: trip.externalTripId,
         revenueCents: trip.incomeCents,
+        extraMileageCents: trip.extraMileageCents ?? 0,
         status: tripStatusClass(trip.status),
       })),
     expenses: {

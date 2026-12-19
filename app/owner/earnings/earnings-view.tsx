@@ -79,6 +79,12 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
         <Panel id="payout" title="Payout statement" subtitle={`${monthName}${data.open ? " · through today" : ""}`} aside={<PayoutBadge status={s.payout.status} />}>
           <dl className="mt-4">
             <StatementLine label="Gross trip earnings" value={money(s.grossCents)} />
+            {(s.extraMileageCents ?? 0) !== 0 ? (
+              <StatementLine
+                label="Extra mileage (100% to owner, no management fee)"
+                value={money(s.extraMileageCents ?? 0)}
+              />
+            ) : null}
             <StatementLine label="Less expenses" value={`(${money(s.loggedExpenseCents)})`} />
             <StatementLine label="Less fleet management" value={`(${money(s.feeCents)})`} />
             <div className="flex items-baseline justify-between gap-3 py-3">

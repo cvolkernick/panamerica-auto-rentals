@@ -196,6 +196,7 @@ type TripRow = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  extra_mileage_cents?: number | null;
 };
 
 type ExpenseRow = {
@@ -267,6 +268,7 @@ async function statementJson(
         incomeCents: Number(row.payout_cents) - taxCents - deliveryCents - reimbursementCents,
         deliveryCents,
         reimbursementCents,
+        extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
         hasPending: false,
         pendingPayoutCents: null,
         passThroughCents: taxCents + deliveryCents + reimbursementCents,

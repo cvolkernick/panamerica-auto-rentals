@@ -23,7 +23,7 @@ export type FleetCarInput = {
   /** The car's own statement for the month, built without payouts. */
   statement: Pick<
     MonthStatement,
-    "incomeCents" | "expenseCents" | "managementFeeCents" | "closingBalanceCents" | "open"
+    "incomeCents" | "extraMileageCents" | "expenseCents" | "managementFeeCents" | "closingBalanceCents" | "open"
   >;
 };
 
@@ -49,6 +49,7 @@ export type FleetCarRow = {
   model: string;
   licensePlate: string;
   grossCents: number;
+  extraMileageCents: number;
   expenseCents: number;
   /** Panamerica management fee. */
   panamericaShareCents: number;
@@ -60,6 +61,7 @@ export type FleetCarRow = {
 
 export type FleetTotals = {
   grossCents: number;
+  extraMileageCents: number;
   expenseCents: number;
   panamericaShareCents: number;
   ownerNetCents: number;
@@ -99,6 +101,7 @@ export function summarizeFleet(input: {
     model: car.model,
     licensePlate: car.licensePlate,
     grossCents: statement.incomeCents,
+    extraMileageCents: statement.extraMileageCents ?? 0,
     expenseCents: statement.expenseCents,
     panamericaShareCents: statement.managementFeeCents,
     ownerNetCents: statement.incomeCents - statement.expenseCents - statement.managementFeeCents,
@@ -107,12 +110,13 @@ export function summarizeFleet(input: {
   const totals: FleetTotals = rows.reduce(
     (sum, row) => ({
       grossCents: sum.grossCents + row.grossCents,
+      extraMileageCents: sum.extraMileageCents + row.extraMileageCents,
       expenseCents: sum.expenseCents + row.expenseCents,
       panamericaShareCents: sum.panamericaShareCents + row.panamericaShareCents,
       ownerNetCents: sum.ownerNetCents + row.ownerNetCents,
       netToDateCents: sum.netToDateCents + row.netToDateCents,
     }),
-    { grossCents: 0, expenseCents: 0, panamericaShareCents: 0, ownerNetCents: 0, netToDateCents: 0 }
+    { grossCents: 0, extraMileageCents: 0, expenseCents: 0, panamericaShareCents: 0, ownerNetCents: 0, netToDateCents: 0 }
   );
   const through = input.payouts.filter((payout) => payout.periodMonth <= input.month);
   const thisMonth = input.payouts

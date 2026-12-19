@@ -1,0 +1,24 @@
+-- Extra mileage (2027-01-01 carve-out): Turo "Excess distance" and Wheelbase "Mileage Fee" are already
+-- inside payout_cents. From statement dates on or after 2027-01-01 they stay 100% owner income and are
+-- left out of the management-fee base only. Delivery, extras and reimbursements stay out of owner income
+-- completely; extra mileage does not.
+--
+-- trips.extra_mileage_cents            Turo: "Excess distance". Wheelbase: "Mileage Fee".
+--                                      NULL = not saved yet (old imports, manual income). Math treats NULL as 0.
+--                                      A blank cell is stored as 0. Negative parses as 0. Unreadable is NULL
+--                                      so a re-import keeps the stored value.
+-- trip_import_rows.extra_mileage_cents the raw parsed value, staged with a preview. NULL = not parsed
+--                                      (older previews, missing column); a commit with NULL keeps the stored trip value.
+--
+-- Additive only: two nullable columns, no row changes, no backfill. Apply once with
+-- wrangler d1 execute --remote --file, after a D1 Time Travel bookmark. Readers and writers fall back
+-- cleanly before 0041 (extra mileage reads as 0, the column is not written), so deploy order is safe
+-- either way. Backfill: re-import the Turo trip earnings CSV and the Wheelbase bookings + transactions
+-- files after this migration.
+--
+-- Rollback: deploy the previous build first, then
+--   ALTER TABLE trips DROP COLUMN extra_mileage_cents;
+--   ALTER TABLE trip_import_rows DROP COLUMN extra_mileage_cents;
+-- or restore the pre-migration D1 Time Travel bookmark.
+ALTER TABLE trips ADD COLUMN extra_mileage_cents INTEGER;
+ALTER TABLE trip_import_rows ADD COLUMN extra_mileage_cents INTEGER;

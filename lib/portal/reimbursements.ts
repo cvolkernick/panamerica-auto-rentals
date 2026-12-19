@@ -54,6 +54,11 @@ export function extrasOf(row: { extras_cents?: number | null }): number {
   return Math.max(0, cents(row.extras_cents));
 }
 
+/** Extra mileage (0041), never negative. Missing (pre-0041 row shape) = 0. Owner income; fee-base carve-out is date-gated. */
+export function extraMileageOf(row: { extra_mileage_cents?: number | null }): number {
+  return Math.max(0, cents(row.extra_mileage_cents));
+}
+
 /** Everything inside payout that is not the owner's: tax + delivery + reimbursements + retained extras. */
 export function passThroughOf(row: {
   tax_cents?: number | null;
@@ -115,40 +120,84 @@ export async function reimbursementColumnReady(db: PortalD1): Promise<boolean> {
 }
 
 const EXTRAS_READY = new WeakSet<object>();
+const EXTRA_MILEAGE_READY = new WeakSet<object>();
 
-/** Which trip money columns exist: false = pre-0034, "0034" = reimbursement_cents only, "0035" = also extras_cents. */
-export type TripMoneyColumns = false | "0034" | "0035";
+/**
+ * Which trip money columns exist: false = pre-0034, "0034" = reimbursement_cents only, "0035" = also extras_cents,
+ * "0041" = also extra_mileage_cents.
+ */
+export type TripMoneyColumns = false | "0034" | "0035" | "0041";
 
-/** reimbursementColumnReady plus migration 0035 (trips.extras_cents). Only a positive answer is cached. */
+/** True when extras_cents exists (0035 or later). */
+export function extrasColumnsReady(ready: boolean | TripMoneyColumns): boolean {
+  return ready === "0035" || ready === "0041";
+}
+
+/** True when extra_mileage_cents exists (0041). */
+export function extraMileageColumnsReady(ready: boolean | TripMoneyColumns): boolean {
+  return ready === "0041";
+}
+
+/** reimbursementColumnReady plus migrations 0035 and 0041. Only a positive answer is cached. */
 export async function tripMoneyColumns(db: PortalD1): Promise<TripMoneyColumns> {
   if (!(await reimbursementColumnReady(db))) return false;
-  if (EXTRAS_READY.has(db)) return "0035";
+  if (EXTRA_MILEAGE_READY.has(db)) return "0041";
+  if (!EXTRAS_READY.has(db)) {
+    try {
+      // One probe for both later columns so a fully migrated database stays at the same query count as 0035.
+      await db.prepare("SELECT extras_cents, extra_mileage_cents FROM trips LIMIT 0").all();
+      EXTRAS_READY.add(db);
+      EXTRA_MILEAGE_READY.add(db);
+      return "0041";
+    } catch (error) {
+      if (!/no such column/i.test(error instanceof Error ? error.message : String(error))) throw error;
+    }
+    try {
+      await db.prepare("SELECT extras_cents FROM trips LIMIT 0").all();
+      EXTRAS_READY.add(db);
+    } catch (error) {
+      if (/no such column/i.test(error instanceof Error ? error.message : String(error))) return "0034";
+      throw error;
+    }
+  }
   try {
-    await db.prepare("SELECT extras_cents FROM trips LIMIT 0").all();
-    EXTRAS_READY.add(db);
-    return "0035";
+    await db.prepare("SELECT extra_mileage_cents FROM trips LIMIT 0").all();
+    EXTRA_MILEAGE_READY.add(db);
+    return "0041";
   } catch (error) {
-    if (/no such column/i.test(error instanceof Error ? error.message : String(error))) return "0034";
+    if (/no such column/i.test(error instanceof Error ? error.message : String(error))) return "0035";
     throw error;
   }
 }
 
 const SUM_REIMB = "COALESCE(SUM(reimbursement_cents), 0) AS reimbursement_cents";
+const SUM_EXTRAS = "COALESCE(SUM(extras_cents), 0) AS extras_cents";
 
 /**
  * A SELECT that reads reimbursement_cents, rewritten to read NULL (= 0) before migration 0034. With 0035 every
  * reimbursement_cents column also brings extras_cents next to it (and a SUM brings SUM(extras_cents)); before 0035
- * extras_cents is simply absent and reads as 0 through extrasOf().
+ * extras_cents is simply absent and reads as 0 through extrasOf(). With 0041 extra_mileage_cents is brought next
+ * to extras_cents the same way.
  */
 export function selectReimbursement(sql: string, ready: boolean | TripMoneyColumns): string {
-  if (ready === "0035") {
+  if (extrasColumnsReady(ready)) {
     const HOLD = "\u0000SUM\u0000";
-    return sql
+    let out = sql
       .split(SUM_REIMB)
       .join(HOLD)
       .replace(/(?<!AS )\b(\w+\.)?reimbursement_cents\b/g, (_match, prefix: string | undefined) => (prefix ?? "") + "reimbursement_cents, " + (prefix ?? "") + "extras_cents")
       .split(HOLD)
-      .join(SUM_REIMB + ", COALESCE(SUM(extras_cents), 0) AS extras_cents");
+      .join(SUM_REIMB + ", " + SUM_EXTRAS);
+    if (ready === "0041") {
+      const HOLD_EXTRAS = "\u0000SUMEX\u0000";
+      out = out
+        .split(SUM_EXTRAS)
+        .join(HOLD_EXTRAS)
+        .replace(/(?<!AS )\b(\w+\.)?extras_cents\b/g, (_match, prefix: string | undefined) => (prefix ?? "") + "extras_cents, " + (prefix ?? "") + "extra_mileage_cents")
+        .split(HOLD_EXTRAS)
+        .join(SUM_EXTRAS + ", COALESCE(SUM(extra_mileage_cents), 0) AS extra_mileage_cents");
+    }
+    return out;
   }
   if (ready) return sql;
   return sql
