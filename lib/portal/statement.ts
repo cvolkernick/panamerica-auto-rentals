@@ -77,6 +77,11 @@ export type StatementTripInput = {
   deliveryCents?: number;
   /** Tolls, gas and EV charging reimbursed by the renter, inside the payout. Not owner income, not in the fee base. */
   reimbursementCents?: number;
+  /**
+   * Extra mileage inside the payout (Turo Excess distance, Wheelbase Mileage Fee). 100% owner income.
+   * From 2027-01-01 it is left out of the management-fee base only. Missing = 0.
+   */
+  extraMileageCents?: number;
   hasPending: boolean;
   pendingPayoutCents: number | null;
   /** payout - incomeCents (tax, delivery, reimbursements). Used to split tax across Wheelbase payments. Missing = 0. */
@@ -113,11 +118,39 @@ export type StatementTrip = StatementTripInput & {
   feeCents: number;
 };
 
+/** First statement date on which extra mileage is 100% owner income and excluded from the fee base. */
+export const EXTRA_MILEAGE_CUTOVER = "2027-01-01";
+
+/** Extra mileage on this line, never negative, never more than counted owner income. Missing = 0. */
+export function extraMileageCentsOf(trip: { extraMileageCents?: number; incomeCents: number }): number {
+  const extra = Math.max(0, trip.extraMileageCents ?? 0);
+  return Math.min(extra, Math.max(0, trip.incomeCents));
+}
+
+/** True when this line's statement date is on or after the 2027-01-01 extra-mileage carve-out. */
+export function extraMileageCarveOutApplies(trip: { startDate: string; endDate: string | null; statementDate?: string }): boolean {
+  return tripStatementDate(trip) >= EXTRA_MILEAGE_CUTOVER;
+}
+
+/**
+ * Management-fee base for one line. Before 2027-01-01 this is counted income (extra mileage stays in).
+ * On or after that date extra mileage is left out, and the base never goes below 0.
+ */
+export function feeBaseCents(trip: StatementTripInput): number {
+  if (!extraMileageCarveOutApplies(trip)) return trip.incomeCents;
+  return Math.max(0, trip.incomeCents - extraMileageCentsOf(trip));
+}
+
 export type MonthStatement = {
   month: string;
   /** Running balance at the start of the month, after earlier payouts. Positive or negative. */
   openingBalanceCents: number;
   incomeCents: number;
+  /**
+   * Extra mileage credited 100% to the owner this month (carve-out lines only). 0 before 2027-01-01
+   * and when every counted line has none. Already inside incomeCents.
+   */
+  extraMileageCents: number;
   expenseCents: number;
   managementFeeCents: number;
   /** opening + income - expenses - fee, before this month's payouts. */
@@ -146,7 +179,7 @@ export function feeForTrip(trip: StatementTripInput): StatementTrip {
     return { ...trip, days, feeRateBps: bps, feeCents: trip.countsAsIncome ? trip.feeCentsOverride : 0 };
   }
   const bps = feeRateBps(days);
-  const feeCents = trip.countsAsIncome ? managementFeeCents(trip.incomeCents, bps) : 0;
+  const feeCents = trip.countsAsIncome ? managementFeeCents(feeBaseCents(trip), bps) : 0;
   return { ...trip, days, feeRateBps: bps, feeCents };
 }
 
@@ -225,6 +258,11 @@ export function buildStatements(input: {
     const adjustmentCents = adjustments.reduce((sum, row) => sum + row.cents, 0);
     const incomeCents =
       trips.reduce((sum, trip) => sum + (trip.countsAsIncome ? trip.incomeCents : 0), 0) + adjustmentCents;
+    const extraMileageCents = trips.reduce(
+      (sum, trip) =>
+        sum + (trip.countsAsIncome && extraMileageCarveOutApplies(trip) ? extraMileageCentsOf(trip) : 0),
+      0
+    );
     const feeCents = trips.reduce((sum, trip) => sum + trip.feeCents, 0);
     const expenseCents = expenses.reduce((sum, expense) => sum + expense.amountCents, 0);
     const paidCents = payouts.reduce((sum, payout) => sum + payout.amountCents, 0);
@@ -234,6 +272,7 @@ export function buildStatements(input: {
       month,
       openingBalanceCents: balance,
       incomeCents,
+      extraMileageCents,
       expenseCents,
       managementFeeCents: feeCents,
       closingBalanceCents: closing,
@@ -257,6 +296,7 @@ export function emptyStatement(month: string, currentMonth: string, openingBalan
     month,
     openingBalanceCents,
     incomeCents: 0,
+    extraMileageCents: 0,
     expenseCents: 0,
     managementFeeCents: 0,
     closingBalanceCents: openingBalanceCents,

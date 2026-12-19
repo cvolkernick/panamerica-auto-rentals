@@ -80,6 +80,7 @@ export type MoneyTripJson = {
   payoutCents: number;
   taxCents: number | null;
   deliveryCents?: number | null;
+  extraMileageCents?: number;
   pendingPayoutCents?: number | null;
   hasPending?: boolean;
 };

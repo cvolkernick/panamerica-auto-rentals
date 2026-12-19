@@ -60,7 +60,7 @@ import {
 import { todayEastern } from "./ledger";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { listAllAssignments, listAllRates, listManagers, managerAccrual } from "./managers";
-import { reimbursementColumnReady, tripMoneyColumns } from "./reimbursements";
+import { extrasColumnsReady, reimbursementColumnReady, tripMoneyColumns } from "./reimbursements";
 import { fleetManagementFeesByMonth } from "./statement-store";
 import { paymentInputsForTrips } from "./wheelbase-payments";
 
@@ -445,7 +445,7 @@ async function updateEntry(db: PortalD1, kind: BusinessKind, id: number, entry: 
  * Empty before migration 0035.
  */
 export async function fleetRetainedExtrasByMonth(db: PortalD1, currentMonth: string): Promise<{ month: string; extrasCents: number }[]> {
-  if ((await tripMoneyColumns(db)) !== "0035") return [];
+  if (!extrasColumnsReady(await tripMoneyColumns(db))) return [];
   const rows = (
     await db
       .prepare(

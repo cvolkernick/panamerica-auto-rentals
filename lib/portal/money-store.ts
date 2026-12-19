@@ -2,6 +2,8 @@ import type { PortalD1 } from "./d1";
 import {
   REIMBURSEMENT_CHARGE_TYPES,
   isMissingRenterChargesTable,
+  extraMileageColumnsReady,
+  extrasColumnsReady,
   selectReimbursement,
   tripMoneyColumns,
   wheelbaseRetainedExtrasCents,
@@ -51,6 +53,7 @@ export type ImportLineRow = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  extra_mileage_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
   counts_as_income: number;
@@ -103,6 +106,7 @@ export type ReportTripRow = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  extra_mileage_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -184,6 +188,7 @@ export async function insertTripImportRow(
     deliveryCents: number | null;
     reimbursementCents?: number | null;
     extrasCents?: number | null;
+    extraMileageCents?: number | null;
     pendingPayoutCents: number | null;
     hasPending: boolean;
     countsAsIncome: boolean;
@@ -229,10 +234,17 @@ export async function insertTripImportRow(
     )
     .run();
   // 0035: the raw parsed extras (Turo Extras / Wheelbase Addon Amount). Left out before 0035.
-  if (ready === "0035" && row.extrasCents !== undefined && row.extrasCents !== null) {
+  if (extrasColumnsReady(ready) && row.extrasCents !== undefined && row.extrasCents !== null) {
     await db
       .prepare("UPDATE trip_import_rows SET extras_cents = ? WHERE id = ?")
       .bind(row.extrasCents, Number(staged.meta.last_row_id))
+      .run();
+  }
+  // 0041: the raw parsed extra mileage (Turo Excess distance / Wheelbase Mileage Fee). Left out before 0041.
+  if (extraMileageColumnsReady(ready) && row.extraMileageCents !== undefined && row.extraMileageCents !== null) {
+    await db
+      .prepare("UPDATE trip_import_rows SET extra_mileage_cents = ? WHERE id = ?")
+      .bind(row.extraMileageCents, Number(staged.meta.last_row_id))
       .run();
   }
 }
@@ -561,8 +573,19 @@ export async function commitTripImport(
         ...(reimbReady ? [line.reimbursement_cents ?? null] : [])
       )
       .run();
-    if (reimbReady === "0035" && line.extras_cents !== null && line.extras_cents !== undefined && line.external_trip_id) {
+    if (extrasColumnsReady(reimbReady) && line.extras_cents !== null && line.extras_cents !== undefined && line.external_trip_id) {
       await writeTripExtras(db, header.platform, line);
+    }
+    if (
+      extraMileageColumnsReady(reimbReady) &&
+      line.extra_mileage_cents !== null &&
+      line.extra_mileage_cents !== undefined &&
+      line.external_trip_id
+    ) {
+      await db
+        .prepare("UPDATE trips SET extra_mileage_cents = ? WHERE platform = ? AND external_trip_id = ?")
+        .bind(Math.max(0, line.extra_mileage_cents), header.platform, line.external_trip_id)
+        .run();
     }
     if (line.external_vehicle_id && line.car_id !== null) {
       await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
@@ -1079,6 +1102,7 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
         (row.platform === "wheelbase" && Number(row.counts_as_income) === 1
           ? wheelbaseExtra.filter((extra) => extra.externalTripId === row.external_trip_id).reduce((sum, extra) => sum + extra.cents, 0)
           : 0),
+      extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
       pendingPayoutCents: num(row.pending_payout_cents),
       hasPending: Number(row.has_pending) === 1,
     })),

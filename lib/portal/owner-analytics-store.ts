@@ -49,6 +49,7 @@ type TripRowOut = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  extra_mileage_cents?: number | null;
 };
 
 type ExpenseRowOut = {
@@ -272,6 +273,7 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
     taxCents: row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
     reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)) + Math.max(0, Number(row.extras_cents ?? 0)),
+    extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
   }));
   const expenses: OwnerExpenseInput[] = expenseRows.map((row) => ({
     id: Number(row.id),

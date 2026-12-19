@@ -218,6 +218,12 @@ export function FleetSummary({
                     <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm text-white tabular-nums">
                       <dt className="text-white/70">Gross</dt>
                       <dd className="text-right">{formatUsdFromCents(row.grossCents)}</dd>
+                      {(row.extraMileageCents ?? 0) !== 0 ? (
+                        <>
+                          <dt className="text-white/70">Extra mileage (100% to owner, no management fee)</dt>
+                          <dd className="text-right">{formatUsdFromCents(row.extraMileageCents ?? 0)}</dd>
+                        </>
+                      ) : null}
                       <dt className="text-white/70">Expenses</dt>
                       <dd className="text-right">{signed(-row.expenseCents)}</dd>
                       <dt className="text-white/70">Panamerica share</dt>
@@ -241,6 +247,12 @@ export function FleetSummary({
                   <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm font-bold text-white tabular-nums">
                     <dt>Gross</dt>
                     <dd className="text-right">{formatUsdFromCents(totals.grossCents)}</dd>
+                    {(totals.extraMileageCents ?? 0) !== 0 ? (
+                      <>
+                        <dt>Extra mileage (100% to owner, no management fee)</dt>
+                        <dd className="text-right">{formatUsdFromCents(totals.extraMileageCents ?? 0)}</dd>
+                      </>
+                    ) : null}
                     <dt>Expenses</dt>
                     <dd className="text-right">{signed(-totals.expenseCents)}</dd>
                     <dt>Panamerica share</dt>
@@ -285,7 +297,14 @@ export function FleetSummary({
                           )}
                           <span className="block text-xs text-white/55">Plate {row.licensePlate}</span>
                         </td>
-                        <td className="px-3 py-2 text-right">{formatUsdFromCents(row.grossCents)}</td>
+                        <td className="px-3 py-2 text-right">
+                          {formatUsdFromCents(row.grossCents)}
+                          {(row.extraMileageCents ?? 0) !== 0 ? (
+                            <span className="mt-0.5 block text-xs text-white/55">
+                              Extra mileage {formatUsdFromCents(row.extraMileageCents ?? 0)} (100% to owner, no management fee)
+                            </span>
+                          ) : null}
+                        </td>
                         <td className="px-3 py-2 text-right">{signed(-row.expenseCents)}</td>
                         <td className="px-3 py-2 text-right">{signed(-row.panamericaShareCents)}</td>
                         <td className={`px-3 py-2 text-right ${moneyToneClass(row.ownerNetCents)}`}>{signed(row.ownerNetCents)}</td>
@@ -295,7 +314,14 @@ export function FleetSummary({
                   <tfoot>
                     <tr className="border-t-2 border-gold/60 bg-white/5 font-bold tabular-nums" data-fleet-total-row>
                       <td className="px-3 py-3">Fleet total</td>
-                      <td className="px-3 py-3 text-right">{formatUsdFromCents(totals.grossCents)}</td>
+                      <td className="px-3 py-3 text-right">
+                        {formatUsdFromCents(totals.grossCents)}
+                        {(totals.extraMileageCents ?? 0) !== 0 ? (
+                          <span className="mt-0.5 block text-xs font-normal text-white/55">
+                            Extra mileage {formatUsdFromCents(totals.extraMileageCents ?? 0)} (100% to owner, no management fee)
+                          </span>
+                        ) : null}
+                      </td>
                       <td className="px-3 py-3 text-right">{signed(-totals.expenseCents)}</td>
                       <td className="px-3 py-3 text-right">{signed(-totals.panamericaShareCents)}</td>
                       <td className={`px-3 py-3 text-right ${moneyToneClass(totals.ownerNetCents)}`}>{signed(totals.ownerNetCents)}</td>

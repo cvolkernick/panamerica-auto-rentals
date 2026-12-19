@@ -3,7 +3,9 @@
 Rule (Chris, 2026-12-12): tolls, gas and EV charging that a renter pays back reimburse a business expense. They are
 not owner earnings. They are left out of owner income, the management-fee base and the manager-pay base everywhere.
 
-    owner income (= fee base) = payout - tax - delivery - reimbursements
+    owner income = payout - tax - delivery - reimbursements - extras
+    fee base     = owner income, except extra mileage is left out of the fee base on statement dates
+                   on or after 2027-01-01 (extra mileage stays 100% owner income; see portal-statement-spec.md)
 
 ## Where reimbursements come from
 

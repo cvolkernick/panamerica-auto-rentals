@@ -23,7 +23,7 @@ import { todayEastern } from "./ledger";
 import { applyMonthLocks, expandPaymentTrips, type MonthAdjustment } from "./payout-statements";
 import { listLocks } from "./statement-locks";
 import { paymentInputsForTrips } from "./wheelbase-payments";
-import { ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
+import { extraMileageOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
 
 export const MANAGER_NAME_MAX = 80;
 export const MAX_SHARE_BPS = 10000;
@@ -893,6 +893,7 @@ type TripRow = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  extra_mileage_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -926,6 +927,7 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
         incomeCents: ownerIncomeOf(row),
         deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents),
         reimbursementCents: reimbursementOf(row),
+        extraMileageCents: extraMileageOf(row),
         hasPending: Number(row.has_pending) === 1,
         pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
         passThroughCents: passThroughOf(row),

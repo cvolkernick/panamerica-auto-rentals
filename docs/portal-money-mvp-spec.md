@@ -111,7 +111,7 @@ This is the importer format for `platform = turo`.
 | 15 | Trip days | Optional, informational. Do not trust over start/end. |
 | 16 | Trip price | Stored as `gross_cents` (base rental, not an all-in gross). |
 | 17–26 | Boost price; 3-day, 1-week, 2-week, 3-week, 1-month, 2-month, 3-month discount; Non-refundable discount; Early bird discount; Host promotional credit | Not stored as first-class columns. Do not recompute totals from them. |
-| 27–45 | Delivery, Excess distance, Extras, Cancellation fee, Additional usage, Late fee, Improper return fee, Airport operations fee, Airport parking credit, Tolls & tickets, On-trip EV charging, Post-trip EV charging, Smoking, Cleaning, Fines (paid to host), Gas reimbursement, Gas fee, Other fees | Same: do not recompute `Total earnings`. |
+| 27–45 | Delivery, Excess distance, Extras, Cancellation fee, Additional usage, Late fee, Improper return fee, Airport operations fee, Airport parking credit, Tolls & tickets, On-trip EV charging, Post-trip EV charging, Smoking, Cleaning, Fines (paid to host), Gas reimbursement, Gas fee, Other fees | Same: do not recompute `Total earnings`. `Excess distance` is stored as extra mileage (migration 0041) and, from 2027-01-01, stays 100% owner income while leaving the management-fee base. |
 | 46 | Sales tax | Not used as payout. Turo has said host earnings are shown net of sales tax since December 15, 2023. |
 | 47 | Total earnings | Stored as `payout_cents`. This is the host earnings figure for the trip. |
 
@@ -166,7 +166,7 @@ On-screen figures named in that guide:
 | --- | --- | --- |
 | Rental Amount | Base rental amount | Candidate for `gross_cents` only after the export header is confirmed |
 | Add-ons | Line-item add-ons (excludes insurance, premium services) | Unconfirmed in CSV |
-| Mileage, Mileage Fee, Generator, Generator Fee | Usage and fees | Out of scope unless needed for payout |
+| Mileage, Mileage Fee, Generator, Generator Fee | Usage and fees | `Mileage Fee` is stored as extra mileage (migration 0041). From 2027-01-01 it stays 100% owner income and is left out of the management-fee base. Other usage columns stay unused. |
 | Subtotal | Booking total less taxes and renter fee; updates after return | Unconfirmed as host earnings |
 | Tax | Tax on the booking | Not payout |
 | Renter Fees | Outdoorsy guest service fee | Guest-side |

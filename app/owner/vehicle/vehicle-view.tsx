@@ -165,6 +165,12 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
             {s.grossByPlatform.map((g) => (
               <StatementLine key={g.key} label={g.label} value={money(g.incomeCents)} sub />
             ))}
+            {(s.extraMileageCents ?? 0) !== 0 ? (
+              <StatementLine
+                label="Extra mileage (100% to owner, no management fee)"
+                value={money(s.extraMileageCents ?? 0)}
+              />
+            ) : null}
             <StatementLine label="Expenses" value={`(${money(s.loggedExpenseCents)})`} />
             <StatementLine label="Fleet management" value={`(${money(s.feeCents)})`} />
             <div className="flex items-baseline justify-between gap-3 pt-4">
@@ -206,7 +212,14 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
                       <PlatformBadge label={t.platform} />
                     </td>
                     <td className="px-3 py-2.5 text-white/70">{t.reservationId}</td>
-                    <td className="px-3 py-2.5 text-right tabular-nums">{money(t.revenueCents)}</td>
+                    <td className="px-3 py-2.5 text-right tabular-nums">
+                      {money(t.revenueCents)}
+                      {(t.extraMileageCents ?? 0) !== 0 ? (
+                        <span className="mt-0.5 block text-xs text-white/50">
+                          Extra mileage {money(t.extraMileageCents ?? 0)}
+                        </span>
+                      ) : null}
+                    </td>
                     <td className="py-2.5 pl-3">
                       <span className="rounded bg-white/10 px-2 py-0.5 text-xs text-white/75">{STATUS_LABEL[t.status] ?? t.status}</span>
                     </td>

@@ -178,6 +178,20 @@ export function turoExtrasCents(record: Record<string, string>): number | null {
   return value === null ? null : Math.max(0, value);
 }
 
+/** Turo trip earnings column for extra mileage, already inside Total earnings (0041). */
+export const TURO_EXTRA_MILEAGE_HEADER = "Excess distance";
+
+/**
+ * Turo "Excess distance" in cents (0041): 100% owner income from 2027-01-01, excluded only from the
+ * management-fee base. Blank or missing = 0; negative = 0; unreadable = null so a re-import keeps the stored value.
+ */
+export function turoExtraMileageCents(record: Record<string, string>): number | null {
+  const text = (record[TURO_EXTRA_MILEAGE_HEADER] ?? "").trim();
+  if (text === "") return 0;
+  const value = parseMoneyToCents(text);
+  return value === null ? null : Math.max(0, value);
+}
+
 function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
   dropGuestFields(record);
 
@@ -221,6 +235,7 @@ function mapRow(record: Record<string, string>, rowNumber: number): MappedTrip {
     deliveryCents: delivery,
     reimbursementCents: reimbursement,
     extrasCents: turoExtrasCents(record),
+    extraMileageCents: turoExtraMileageCents(record),
     pendingPayoutCents: 0,
     hasPending: false,
     countsAsIncome: error === null && payout !== null && status ? turoCountsAsIncome(status, payout) : false,

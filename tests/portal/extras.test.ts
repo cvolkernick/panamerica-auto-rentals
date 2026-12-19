@@ -96,7 +96,8 @@ describe("0035 migration", () => {
   test("tripMoneyColumns: false before 0034, 0034 before 0035, 0035 after", async () => {
     assert.equal(await tripMoneyColumns(createMemoryD1({ through: "0033" })), false);
     assert.equal(await tripMoneyColumns(createMemoryD1({ through: "0034" })), "0034");
-    assert.equal(await tripMoneyColumns(createMemoryD1()), "0035");
+    assert.equal(await tripMoneyColumns(createMemoryD1({ through: "0035" })), "0035");
+    assert.equal(await tripMoneyColumns(createMemoryD1()), "0041");
   });
 
   test("selectReimbursement brings extras_cents next to reimbursement_cents only with 0035", () => {

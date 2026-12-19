@@ -356,6 +356,11 @@ export function CarMoney({
                       Pending deposit {money(trip.pendingPayoutCents ?? null)}
                     </span>
                   ) : null}
+                  {(trip.extraMileageCents ?? 0) !== 0 ? (
+                    <span className="mt-1 block text-white/60">
+                      Extra mileage {formatUsdFromCents(trip.extraMileageCents ?? 0)}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-3 py-3 align-top">{formatUsdFromCents(trip.payoutCents)}</td>
                 <td className="px-3 py-3 align-top">{money(trip.taxCents)}</td>

@@ -30,7 +30,7 @@ import {
   type UtilizationTrip,
 } from "./utilization";
 import { monthBounds, todayEastern } from "./ledger";
-import { extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
+import { extraMileageOf, extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
 
 export type PayoutRow = {
   id: number;
@@ -56,6 +56,7 @@ type StatementTripRow = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  extra_mileage_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -188,6 +189,7 @@ async function statementInputs(db: PortalD1, carId: number, today: string = toda
     // Owner income: delivery and reimbursements (tolls, gas, EV charging) are inside payout but are not the owner's.
     incomeCents: ownerIncomeOf(row),
     reimbursementCents: reimbursementOf(row),
+    extraMileageCents: extraMileageOf(row),
     hasPending: Number(row.has_pending) === 1,
     pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
     passThroughCents: passThroughOf(row),
@@ -335,6 +337,7 @@ function carView(statement: MonthStatement): CarMonthStatement {
     month: statement.month,
     openingBalanceCents: statement.openingBalanceCents,
     incomeCents: statement.incomeCents,
+    extraMileageCents: statement.extraMileageCents,
     expenseCents: statement.expenseCents,
     managementFeeCents: statement.managementFeeCents,
     closingBalanceCents: statement.closingBalanceCents,
@@ -350,6 +353,7 @@ function historyRow(statement: MonthStatement) {
     month: statement.month,
     openingBalanceCents: statement.openingBalanceCents,
     incomeCents: statement.incomeCents,
+    extraMileageCents: statement.extraMileageCents,
     expenseCents: statement.expenseCents,
     managementFeeCents: statement.managementFeeCents,
     closingBalanceCents: statement.closingBalanceCents,
@@ -469,7 +473,7 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     rules: {
       attribution:
         "A trip counts entirely in the month it ends. Direct bookings from November 1, 2026 count in the month each payment was deposited. Expenses count in the month they are dated.",
-      fee: "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month.",
+      fee: "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base.",
       start: `Money counts from ${ledgerStart}. Earlier trips and expenses stay on file but do not count, so the first month opens at $0.00.`,
       carry: "Each car keeps its own running net. Shortfalls and surplus carry into the next month.",
     },
