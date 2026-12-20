@@ -7,6 +7,7 @@
  *     wrote (not skipped lines, not lines left in review) into wheelbase_payments.
  *   - Dedupe is by fingerprint. The deposit date is not part of the fingerprint, so a pending payment is
  *     updated in place once it is deposited. A deposited payment is never turned back into a pending one.
+ *     Re-importing the same row also refreshes its payout and platform fees from the current parser rules.
  *   - Nothing here deletes or zeroes a stored payment. A later file that leaves a row out changes nothing.
  *   - Before migration 0027 every function is a no-op, so imports behave exactly as before.
  */
@@ -81,6 +82,11 @@ export async function commitImportPayments(
             WHERE import_id = ? AND booking_id = ?
            ON CONFLICT(fingerprint) DO UPDATE SET
              deposit_date = COALESCE(excluded.deposit_date, wheelbase_payments.deposit_date),
+             -- The fingerprint is built from the row's own CSV values, so the same row re-imported is the same
+             -- payment. Refresh its money so a corrected parser rule (for example the Owner Refund sign fix)
+             -- reaches payments that were stored by an earlier import.
+             payout_cents = excluded.payout_cents,
+             platform_fees_cents = excluded.platform_fees_cents,
              last_import_id = excluded.last_import_id,
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`
         )
