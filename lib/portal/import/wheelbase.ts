@@ -77,7 +77,7 @@ export function isKnownWheelbaseType(typeRaw: string): boolean {
   return KNOWN_TYPES.has(typeRaw);
 }
 
-/** Wheelbase labels a shortened-trip refund to the renter as "Owner Refund". */
+/** Wheelbase "Owner Refund" rows: a payout to the owner, or a refund taken out of the payout. See ownerRefundMovement. */
 export function isOwnerRefundType(typeRaw: string): boolean {
   return typeRaw.trim().toLowerCase().replace(/[\s_-]+/g, "") === "ownerrefund";
 }
@@ -181,14 +181,22 @@ export type KnownTxn = {
 };
 
 /**
- * An Owner Refund is money returned to the renter, taken out of that trip's
- * payout. It is never owner income and never an expense. Sign does not matter:
- * a positive or parenthesized Amount, Credit, or Debit still reduces payout.
+ * Owner Refund has two shapes in real Wheelbase exports.
  *
- * When Credit or Debit already show a movement, the deduction is the absolute
- * net. When both are zero, the deduction is |Amount| minus returned card and
- * Wheelbase fees (the same clawback shape as a Reversal), or |Amount| if that
- * would go negative. Returned fees also come off platform fees.
+ * 1. A positive Amount with Credit, Debit, CC Fee and Wheelbase Fee all zero.
+ *    This is money Wheelbase paid out to the owner: it lands as a bank deposit
+ *    (for example +$14.95 on 2026-12-01, and +$254.34 in the 2026-12-17 batch
+ *    netted against a fee debit). It is added to the trip's payout.
+ *
+ * 2. Anything else (a parenthesized or negative Amount, returned fees, or a
+ *    Credit/Debit movement) keeps the earlier rule: money returned to the
+ *    renter, taken out of that trip's payout. It is never an expense. Sign does
+ *    not matter for these rows.
+ *
+ * For shape 2: when Credit or Debit already show a movement, the deduction is
+ * the absolute net. When both are zero, the deduction is |Amount| minus returned
+ * card and Wheelbase fees (the same clawback shape as a Reversal), or |Amount|
+ * if that would go negative. Returned fees also come off platform fees.
  */
 export function ownerRefundMovement(
   amount: number,
@@ -197,6 +205,9 @@ export function ownerRefundMovement(
   ccFee: number,
   wheelbaseFee: number
 ): Pick<KnownTxn, "credit" | "debit" | "ccFee" | "wheelbaseFee"> {
+  if (amount > 0 && credit === 0 && debit === 0 && ccFee === 0 && wheelbaseFee === 0) {
+    return { credit: amount, debit: 0, ccFee: 0, wheelbaseFee: 0 };
+  }
   const feeAbs = Math.abs(ccFee) + Math.abs(wheelbaseFee);
   let deduction: number;
   if (credit !== 0 || debit !== 0) {
