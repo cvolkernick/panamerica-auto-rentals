@@ -117,6 +117,8 @@ export type CarJson = {
   updatedAt: string;
   ownerName?: string;
   ownerEmail?: string;
+  /** The uploaded car photo (FE-155), or null when the car shows its static fleet-page photo (or none). */
+  photo?: { url: string; type: string; sizeBytes: number; sha256: string; version: number; updatedAt: string } | null;
 };
 
 /**

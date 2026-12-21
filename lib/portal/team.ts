@@ -55,6 +55,7 @@
  *   expense batch and commit an admin-approved one (team-expense-batches.ts). No direct expense
  *   write, no edit, no delete, no income, no car edits: all 403 before D1.
  */
+import { routeTeamCarPhoto, TEAM_CAR_PHOTO_REST, withCarPhoto, withCarPhotos } from "./car-photos";
 import { carJson, getCarById, listAllCars, uniqueField, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
@@ -657,7 +658,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (rest === "/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
     const cars = await listAllCars(db);
-    return json({ cars: cars.map(teamCarJson) });
+    return json({ cars: await withCarPhotos(db, cars.map(teamCarJson)) });
   }
 
   if (rest === "/managers/assignments") {
@@ -683,6 +684,14 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     return routeTeamBusinessExpenses(request, env, db, rest, method, auth.scope, agent);
   }
 
+  const carPhotoMatch = TEAM_CAR_PHOTO_REST.exec(rest);
+  if (carPhotoMatch) {
+    if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
+    const photoCarId = parsePathId(carPhotoMatch[1]);
+    if (photoCarId === null) return notFound();
+    return routeTeamCarPhoto(request, env, db, photoCarId, method, auth.scope, agent);
+  }
+
   const receiptMatch = TEAM_EXPENSE_RECEIPT_PATH.exec(rest);
   if (receiptMatch) {
     if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
@@ -703,7 +712,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (match[3] && entityId === null) return notFound();
 
   if (!section) {
-    if (method === "GET") return json({ car: teamCarJson(car) });
+    if (method === "GET") return json({ car: await withCarPhoto(db, teamCarJson(car)) });
     if (method === "PATCH") return patchCar(request, db, car, agent);
     return methodNotAllowed("GET, PATCH");
   }

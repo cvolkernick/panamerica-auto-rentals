@@ -5,6 +5,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
+import { CarPhotoAdmin } from "@/components/portal/car-photo-admin";
 import {
   PortalField,
   PortalForbidden,
@@ -290,8 +291,10 @@ export function CarAdmin() {
             make={car.make}
             model={car.model}
             size="page"
+            photo={car.photo}
             className="mt-6 rounded-xl ring-1 ring-white/10"
           />
+          <CarPhotoAdmin car={car} onChanged={(next) => setCar(next)} />
           <dl className="mt-6 grid gap-4 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:grid-cols-2 sm:p-8">
             <Detail label="Year" value={String(car.year)} />
             <Detail label="Make" value={car.make} />

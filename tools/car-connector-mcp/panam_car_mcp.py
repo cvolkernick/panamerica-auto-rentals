@@ -47,6 +47,7 @@ EXPENSE_CATEGORIES = (
 )
 MAX_ENTRY_CENTS = 5_000_000  # keep equal to lib/portal/team-store.ts and connector-capabilities.ts
 RECEIPT_MAX_BYTES = 10 * 1024 * 1024  # keep equal to MAX_RECEIPT_BYTES in lib/portal/receipts.ts
+CAR_PHOTO_MAX_BYTES = 5 * 1024 * 1024  # keep equal to MAX_CAR_PHOTO_BYTES in lib/portal/car-photos.ts
 BUSINESS_NAME_MAX = 120  # keep equal to lib/portal/business-financials.ts
 BUSINESS_CATEGORY_MAX = 60
 BUSINESS_NOTE_MAX = 500
@@ -303,8 +304,20 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
             f"Portal refused {method} {path}: business expenses need the full team token (receipt downloads: full "
             "or read token). Nothing was read or saved."
         )
+    if resp.status_code == 413 and path.endswith("/photo") and "/expenses/" not in path and not path.startswith("/business-expenses"):
+        raise CarConnectorError(f"Portal refused {method} {path}: the photo is over 5 MB. Nothing was saved.")
     if resp.status_code == 413:
         raise CarConnectorError(f"Portal refused {method} {path}: the file is over 10 MB. Nothing was saved.")
+    if resp.status_code == 503 and _error_code(resp) == "car_photos_unavailable":
+        why = ("the portal database migration for car photos is not applied yet" if _error_reason(resp) == "migration_pending"
+               else "photo storage is not switched on on this deploy")
+        raise CarConnectorError(f"Portal refused {method} {path}: {why}. Nothing was saved. Ask engineering.")
+    if resp.status_code == 403 and _error_reason(resp) == "car_photo_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: changing a car photo needs the full team token. Nothing was changed."
+        )
+    if resp.status_code == 404 and _error_reason(resp) == "no_photo":
+        raise CarConnectorError(f"Portal {method} {path}: that car has no uploaded photo.")
     if resp.status_code == 404 and _error_reason(resp) == "no_receipt":
         raise CarConnectorError(f"Portal {method} {path}: no receipt is attached to that expense.")
     if resp.status_code == 404 and path in ("/cars", "/whoami"):
@@ -450,6 +463,52 @@ def _save_download(resp: httpx.Response, save_to: str) -> dict:
 def download_expense_receipt(car_id: int, expense_id: int, save_to: str, transport=None):
     resp = request("GET", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
                    raw=True, transport=transport)
+    return _save_download(resp, save_to)
+
+
+def _sniff_car_photo(head: bytes) -> str | None:
+    """Same first-bytes check as sniffCarPhotoType in lib/portal/car-photos.ts (the portal checks again)."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(head) >= 12 and head[0:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _car_photo_files(path: str) -> dict:
+    """A local car photo as the multipart "file" part. Checked before anything is sent."""
+    if not isinstance(path, str) or not path.strip():
+        raise CarConnectorError("photo_path must be a local file path")
+    p = Path(os.path.expanduser(path))
+    if not p.is_file():
+        raise CarConnectorError(f"photo file not found: {p.name}")
+    size = p.stat().st_size
+    if size == 0:
+        raise CarConnectorError(f"{p.name} is empty")
+    if size > CAR_PHOTO_MAX_BYTES:
+        raise CarConnectorError(f"{p.name} is over 5 MB; the portal takes car photos up to 5 MB")
+    raw = p.read_bytes()
+    kind = _sniff_car_photo(raw[:16])
+    if kind is None:
+        raise CarConnectorError(f"{p.name} is not a JPEG, PNG or WebP photo")
+    return {"file": (p.name, raw, kind)}
+
+
+def upload_car_photo(car_id: int, photo_path: str, transport=None):
+    """Upload or replace a car's photo (full team token)."""
+    files = _car_photo_files(photo_path)
+    return request("PUT", f"/cars/{_id('car_id', car_id)}/photo", files=files, data={}, transport=transport)
+
+
+def remove_car_photo(car_id: int, transport=None):
+    """Remove a car's uploaded photo (full team token); the car shows its static fleet photo again."""
+    return request("DELETE", f"/cars/{_id('car_id', car_id)}/photo", transport=transport)
+
+
+def download_car_photo(car_id: int, save_to: str, transport=None):
+    resp = request("GET", f"/cars/{_id('car_id', car_id)}/photo", raw=True, transport=transport)
     return _save_download(resp, save_to)
 
 
@@ -1080,6 +1139,7 @@ TOOL_NAMES = (
     "panam_attach_expense_receipt", "panam_remove_expense_receipt", "panam_download_expense_receipt",
     "panam_add_business_expense", "panam_attach_business_expense_receipt",
     "panam_remove_business_expense_receipt", "panam_download_business_expense_receipt",
+    "panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo",
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
@@ -1146,6 +1206,23 @@ def build_server():
         one logged without it. Full token: attaches or replaces. Expense token: attaches only when the expense has no
         receipt yet. The file is stored privately for reference; it is never read or scanned."""
         return attach_expense_receipt(car_id, expense_id, receipt_path)
+
+    @mcp.tool()
+    def panam_upload_car_photo(car_id: int, photo_path: str) -> dict:
+        """Full team token only: upload or replace a car's photo (local JPEG, PNG or WebP, <=5 MB). The portal shows
+        it on the admin, owner and manager car cards and pages instead of the static fleet-page photo. Returns
+        { carId, photo: { url, type, sizeBytes, sha256, version, updatedAt }, replaced, writeLogId }."""
+        return upload_car_photo(car_id, photo_path)
+
+    @mcp.tool()
+    def panam_remove_car_photo(car_id: int) -> dict:
+        """Full team token only: remove a car's uploaded photo. The car shows its static fleet-page photo again."""
+        return remove_car_photo(car_id)
+
+    @mcp.tool()
+    def panam_download_car_photo(car_id: int, save_to: str) -> dict:
+        """Save a car's uploaded photo to a new local file path (full, read or expense token)."""
+        return download_car_photo(car_id, save_to)
 
     @mcp.tool()
     def panam_remove_expense_receipt(car_id: int, expense_id: int) -> dict:

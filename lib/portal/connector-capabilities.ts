@@ -76,6 +76,9 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_attach_business_expense_receipt", access: "write", summary: "Full token: attach or replace a business expense's receipt file." },
   { name: "panam_remove_business_expense_receipt", access: "write", summary: "Full token: remove a business expense's receipt. The expense stays." },
   { name: "panam_download_business_expense_receipt", access: "read", summary: "Save a business expense's receipt to a new local file (full or read token)." },
+  { name: "panam_upload_car_photo", access: "write", summary: "Full token: upload or replace a car's photo (JPEG, PNG or WebP, up to 5 MB). Shown on the portal car cards and pages." },
+  { name: "panam_remove_car_photo", access: "write", summary: "Full token: remove a car's uploaded photo. The car shows its static fleet-page photo again." },
+  { name: "panam_download_car_photo", access: "read", summary: "Save a car's uploaded photo to a new local file (full, read or expense token)." },
   {
     name: "panam_propose_expense_batch",
     access: "write",

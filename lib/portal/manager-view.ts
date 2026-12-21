@@ -14,6 +14,7 @@
  *   GET /api/portal/manager/cars/:id/statement?month trips, earnings, expenses inside the windows
  *   GET /api/portal/manager/cars/:id/ledger?month    car ledger rows inside the windows (no payouts)
  */
+import { withCarPhotos } from "./car-photos";
 import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import { archiveResponse, listCarSnapshots, parseArchiveFormat, snapshotVerified } from "./car-archive";
 import type { PortalD1 } from "./d1";
@@ -418,7 +419,7 @@ export async function routeManager(
       if (row) cars.push(managerCarJson(row, windows));
     }
     cars.sort((a, b) => (a.current === b.current ? a.id - b.id : a.current ? -1 : 1));
-    return json({ cars });
+    return json({ cars: await withCarPhotos(db, cars) });
   }
 
   const carMatch = path.match(/^\/api\/portal\/manager\/cars\/([1-9]\d*)(?:\/(statement|ledger|archive))?$/);

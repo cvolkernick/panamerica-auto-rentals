@@ -26,6 +26,7 @@ import {
   type LedgerRow,
   type OwnerRow,
 } from "./db";
+import { ADMIN_CAR_PHOTO_PATH, CAR_PHOTO_SERVE_PATH, routeAdminCarPhoto, serveCarPhoto, withCarPhoto, withCarPhotos } from "./car-photos";
 import { connectorCapabilitiesJson } from "./connector-capabilities";
 import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
@@ -232,6 +233,16 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     return receiptDownload(env, db, fileId, { id: auth.owner.id, isAdmin: auth.owner.isAdmin });
   }
 
+  // Uploaded car photos (FE-155). Any signed-in account may view; a car with none answers 404 and the page
+  // falls back to the static fleet-page photo.
+  const carPhotoMatch = CAR_PHOTO_SERVE_PATH.exec(path);
+  if (carPhotoMatch) {
+    if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
+    const photoCarId = parsePathId(carPhotoMatch[1]);
+    if (photoCarId === null) return notFound();
+    return serveCarPhoto(request, env, db, photoCarId);
+  }
+
   // Manager view: read-only, scoped to this account's managers row and its assignment windows.
   if (isManagerPath(path)) return routeManager(request, db, path, method, auth.owner.id, env);
 
@@ -245,7 +256,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
-    return json({ cars: await listOwnerCars(ownerDb, auth.owner.id) });
+    return json({ cars: await withCarPhotos(db, await listOwnerCars(ownerDb, auth.owner.id)) });
   }
 
   // The owner's own public display name (migration 0026): shown on Marketplace cards. Self-service, no admin step.
@@ -277,7 +288,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     if (method === "GET") {
       const car = await ownerCarById(ownerDb, id, auth.owner.id);
       if (!car) return notFound();
-      return json({ car });
+      return json({ car: await withCarPhoto(db, car) });
     }
     const owned = await getOwnedCar(db, id, auth.owner.id);
     if (!owned) {
@@ -406,6 +417,13 @@ async function routeAdmin(
 ): Promise<Response> {
   const maintenanceSettings = await routeAdminMaintenanceSettings(request, db, path, method, actorId);
   if (maintenanceSettings) return maintenanceSettings;
+
+  const adminCarPhoto = ADMIN_CAR_PHOTO_PATH.exec(path);
+  if (adminCarPhoto) {
+    const photoCarId = parsePathId(adminCarPhoto[1]);
+    if (photoCarId === null) return notFound();
+    return routeAdminCarPhoto(request, env, db, photoCarId, method, actorId);
+  }
 
   const maintenance = await routeAdminMaintenance(request, db, path, method, actorId, env);
   if (maintenance) return maintenance;
@@ -575,7 +593,7 @@ async function routeAdmin(
   if (path === "/api/portal/admin/cars") {
     if (method === "GET") {
       const cars = await listAllCars(db);
-      return json({ cars: cars.map(carJson) });
+      return json({ cars: await withCarPhotos(db, cars.map(carJson)) });
     }
     if (method === "POST") {
       const body = await readJson(request);
@@ -599,7 +617,7 @@ async function routeAdmin(
     if (method !== "GET") return methodNotAllowed("GET");
     const row = await getCarByPlateKey(db, byPlate[1]);
     if (!row) return json({ error: "car_not_found" }, 404);
-    return json({ car: carJson(row) });
+    return json({ car: await withCarPhoto(db, carJson(row)) });
   }
 
   const carMatch = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)$/);
@@ -609,7 +627,7 @@ async function routeAdmin(
     if (method === "GET") {
       const row = await getCarById(db, id);
       if (!row) return notFound();
-      return json({ car: carJson(row) });
+      return json({ car: await withCarPhoto(db, carJson(row)) });
     }
     if (method === "PATCH") {
       const existing = await getCarById(db, id);
@@ -630,7 +648,7 @@ async function routeAdmin(
         await updateCar(db, id, next);
         const row = await getCarById(db, id);
         if (!row) return notFound();
-        return json({ car: carJson(row) });
+        return json({ car: await withCarPhoto(db, carJson(row)) });
       });
     }
     if (method === "DELETE") {

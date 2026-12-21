@@ -36,6 +36,7 @@ type ManagedCar = {
   windows: Window[];
   current: boolean;
   months: string[];
+  photo?: { url: string } | null;
 };
 
 type Self = {
@@ -384,7 +385,7 @@ export function ManagerPortal() {
         <ul className="mt-10 grid gap-10">
           {cars.map((car) => (
             <li key={car.id} className="min-w-0 overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10">
-              <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" />
+              <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" photo={car.photo} />
               <div className="p-5 sm:p-8">
               <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
                 {car.year} · {car.current ? "Managing now" : "Managed before"}

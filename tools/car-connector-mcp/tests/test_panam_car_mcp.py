@@ -1095,3 +1095,73 @@ def test_business_expense_scope_refusal_is_explained(tmp_path):
                                            transport=_transport(403, {"error": "forbidden",
                                                                       "reason": "business_financials_scope"}))
 
+
+
+# --- Car photos (FE-155) ---
+
+_JPG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00"
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\r"
+_WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 "
+
+
+def _photo(tmp_path, name="car.jpg", content=_JPG):
+    p = tmp_path / name
+    p.write_bytes(content)
+    return str(p)
+
+
+def test_upload_car_photo_puts_multipart_to_the_car_photo_route(tmp_path):
+    for name, content, kind in (("bmw.jpg", _JPG, b"image/jpeg"), ("bmw.png", _PNG, b"image/png"), ("bmw.webp", _WEBP, b"image/webp")):
+        seen = []
+        out = pm.upload_car_photo(8, _photo(tmp_path, name, content),
+                                  transport=_transport(200, {"carId": 8, "photo": {"url": "/api/portal/car-photos/8?v=1"}}, seen))
+        assert out["photo"]["url"] == "/api/portal/car-photos/8?v=1"
+        req = seen[0]
+        assert req.method == "PUT"
+        assert req.url.path == "/api/portal/team/cars/8/photo"
+        body = _multipart_parts(req)
+        assert f'filename="{name}"'.encode() in body
+        assert b"Content-Type: " + kind in body
+
+
+def test_car_photo_files_are_checked_before_sending(tmp_path):
+    for name, content in (("notes.txt", b"hello"), ("doc.pdf", b"%PDF-1.7"), ("fake.jpg", b"GIF89a"), ("empty.jpg", b"")):
+        seen = []
+        with pytest.raises(pm.CarConnectorError):
+            pm.upload_car_photo(8, _photo(tmp_path, name, content), transport=_transport(seen=seen))
+        assert seen == []
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.upload_car_photo(8, str(tmp_path / "missing.jpg"), transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_car_photo_over_the_cap_is_refused_before_sending(tmp_path, monkeypatch):
+    monkeypatch.setattr(pm, "CAR_PHOTO_MAX_BYTES", 4)
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="over 5 MB"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_remove_car_photo_is_a_delete():
+    seen = []
+    pm.remove_car_photo(8, transport=_transport(200, {"carId": 8, "photo": None}, seen))
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == "/api/portal/team/cars/8/photo"
+
+
+def test_car_photo_portal_errors_are_explained(tmp_path):
+    with pytest.raises(pm.CarConnectorError, match="full team token"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(403, {"error": "forbidden", "reason": "car_photo_scope"}))
+    with pytest.raises(pm.CarConnectorError, match="migration"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(503, {"error": "car_photos_unavailable", "reason": "migration_pending"}))
+    with pytest.raises(pm.CarConnectorError, match="over 5 MB"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(413, {"error": "file_too_large"}))
+    with pytest.raises(pm.CarConnectorError, match="no uploaded photo"):
+        pm.download_car_photo(8, str(tmp_path / "out.jpg"), transport=_transport(404, {"error": "not_found", "reason": "no_photo"}))
+
+
+def test_car_photo_tools_are_registered():
+    for name in ("panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo"):
+        assert name in pm.TOOL_NAMES
