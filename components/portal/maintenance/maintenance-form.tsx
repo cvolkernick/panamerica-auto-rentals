@@ -31,10 +31,13 @@ export type MaintenanceFormValues = {
   rentalImpact: (typeof MAINTENANCE_IMPACTS)[number];
   dueDate: string;
   description: string;
+  /** "" is Unassigned. Defaults to the car's current active manager when the form opens. */
+  assignedManagerId: string;
 };
 
 export function blankMaintenanceForm(today: string): MaintenanceFormValues {
   return {
+    assignedManagerId: "",
     title: "",
     category: "",
     priority: "p2",
@@ -50,10 +53,12 @@ export function MaintenanceForm({
   message,
   today,
   submitting,
+  assigneeOptions: assignees = [{ id: "", label: "Unassigned" }],
   onChange,
   onSubmit,
 }: {
   values: MaintenanceFormValues;
+  assigneeOptions?: AssigneeOption[];
   errors: Record<string, string>;
   message: string;
   today: string;
@@ -115,6 +120,21 @@ export function MaintenanceForm({
       </PortalField>
       <PortalField id="maintenance-due" label="Due date" error={errors.dueDate}>
         <Input id="maintenance-due" className={portalInputClass} type="date" value={values.dueDate} onChange={(event) => onChange({ ...values, dueDate: event.target.value })} />
+      </PortalField>
+      <PortalField id="maintenance-assignee" label="Assignee" error={errors.assignedManagerId}>
+        <select
+          id="maintenance-assignee"
+          className={portalInputClass + " w-full"}
+          data-maintenance-create-assignee
+          value={values.assignedManagerId}
+          onChange={(event) => onChange({ ...values, assignedManagerId: event.target.value })}
+        >
+          {assignees.map((manager) => (
+            <option key={manager.id || "none"} value={manager.id}>
+              {manager.label}
+            </option>
+          ))}
+        </select>
       </PortalField>
       <PortalField id="maintenance-description" label="Description" error={errors.description}>
         <Textarea id="maintenance-description" className={portalInputClass} value={values.description} onChange={(event) => onChange({ ...values, description: event.target.value })} />

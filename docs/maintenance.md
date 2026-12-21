@@ -39,6 +39,8 @@ There is no `backlog` status and no `scheduled` status. `scheduled_date` is a fi
 
 Default on create is `reported`. Priority defaults to `p2`. Impact defaults to `none`.
 
+Since the auto-assign change, a create that omits `assignedManagerId` on a car with a current active manager is assigned to that manager, and its status defaults to `assigned` when `status` is also omitted (an explicit `status` is kept). Sending `assignedManagerId: null` keeps the item unassigned with the `reported` default. A car with no current active manager stays unassigned.
+
 ### Who reported it
 
 `source` is `admin`, `manager`, or `connector`. The client does not choose it. A manager flags an item by creating it (`source` `manager`, status `reported`). Connector rows also store `agent_name` (the `X-Agent-Name` label).

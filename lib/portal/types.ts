@@ -264,6 +264,9 @@ export type MaintenanceListJson = {
   items: MaintenanceItemJson[];
   summary: MaintenanceSummaryJson;
   truncated: boolean;
+  /** Per-car lists only: the car's current active manager, used as the create form default. */
+  currentManagerId?: number | null;
+  currentManagerName?: string | null;
 };
 
 export type MaintenanceDetailJson = {

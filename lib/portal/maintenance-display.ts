@@ -449,3 +449,39 @@ export function canUnlinkMaintenanceLink(
 export { MAINTENANCE_DOCUMENT_KINDS, MAINTENANCE_LINK_TYPES };
 
 export type { MaintenanceCategory, MaintenancePriority, MaintenanceStatus, MaintenanceImpact, MaintenanceLinkType, MaintenanceDocumentKind };
+
+/** Create form assignee: "" is Unassigned. */
+export type MaintenanceCreateAssignee = { assignedManagerId: string };
+
+/**
+ * Create form default: the car's current active manager when there is one, otherwise Unassigned.
+ * Used when the Add item form opens, so a later manual change is never overwritten.
+ */
+export function defaultCreateAssignee(
+  current: { currentManagerId?: number | null; currentManagerName?: string | null } | null | undefined
+): string {
+  const id = current?.currentManagerId ?? null;
+  return id === null ? "" : String(id);
+}
+
+/**
+ * Assignee fields for the create POST. The form always sends an explicit choice: the chosen manager,
+ * or null for Unassigned, so the API never auto-fills a manager the user switched away from.
+ * Choosing a manager with no status sends status assigned, matching the API default.
+ */
+export function createAssigneeBody(assignedManagerId: string): { assignedManagerId: number | null; status?: "assigned" } {
+  if (assignedManagerId !== "" && /^[1-9]\d*$/.test(assignedManagerId)) {
+    return { assignedManagerId: Number(assignedManagerId), status: "assigned" };
+  }
+  return { assignedManagerId: null };
+}
+
+/** Assignee choices on the create form: Unassigned, plus the car's current active manager. */
+export function createAssigneeOptions(
+  current: { currentManagerId?: number | null; currentManagerName?: string | null } | null | undefined
+): AssigneeOption[] {
+  const options: AssigneeOption[] = [{ id: "", label: "Unassigned" }];
+  const id = current?.currentManagerId ?? null;
+  if (id !== null) options.push({ id: String(id), label: current?.currentManagerName ?? "Manager " + id });
+  return options;
+}

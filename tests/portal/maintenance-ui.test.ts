@@ -17,6 +17,9 @@ import {
   STALE_ITEM_MESSAGE,
   activityLine,
   canUnlinkMaintenanceLink,
+  createAssigneeBody,
+  createAssigneeOptions,
+  defaultCreateAssignee,
   doNotRentCars,
   editValuesFromItem,
   formatEastern,
@@ -494,3 +497,52 @@ function linkRow(over: Partial<MaintenanceLinkJson> & Pick<MaintenanceLinkJson, 
     ...over,
   };
 }
+
+describe("maintenance create form assignee default", () => {
+  test("pre-selects the current active manager and offers Unassigned", () => {
+    assert.equal(defaultCreateAssignee({ currentManagerId: 2, currentManagerName: "Pat" }), "2");
+    assert.equal(defaultCreateAssignee({ currentManagerId: null }), "");
+    assert.equal(defaultCreateAssignee(undefined), "");
+    assert.deepEqual(createAssigneeOptions({ currentManagerId: 2, currentManagerName: "Pat" }), [
+      { id: "", label: "Unassigned" },
+      { id: "2", label: "Pat" },
+    ]);
+    assert.deepEqual(createAssigneeOptions({ currentManagerId: null }), [{ id: "", label: "Unassigned" }]);
+
+    const list: MaintenanceListJson = {
+      items: [item()],
+      summary: summary(),
+      truncated: false,
+      currentManagerId: 2,
+      currentManagerName: "Pat",
+    };
+    const html = render(
+      createElement(MaintenancePanelView, {
+        state: { kind: "ready", list, detail: null },
+        actor: "admin",
+        today: "2026-12-14",
+        adding: true,
+        form: { ...blankMaintenanceForm("2026-12-14"), assignedManagerId: defaultCreateAssignee(list) },
+        formErrors: {},
+        formMessage: "",
+        canRecordExpense: MAINTENANCE_RECORD_EXPENSE_ENABLED,
+        canReopen: true,
+        apiBase: "/api/portal/admin",
+        onToggleAdd: noop,
+        onForm: noop,
+        onCreate: noop,
+        onSelect: noop,
+        onStatus: noop,
+        onChanged: noop,
+      })
+    );
+    assert.match(html, /data-maintenance-create-assignee/);
+    assert.match(html, /<option value=""[^>]*>Unassigned<\/option>/);
+    assert.match(html, /<option value="2" selected="">Pat<\/option>/);
+  });
+
+  test("create POST sends the chosen manager as assigned, or explicit null for Unassigned", () => {
+    assert.deepEqual(createAssigneeBody("2"), { assignedManagerId: 2, status: "assigned" });
+    assert.deepEqual(createAssigneeBody(""), { assignedManagerId: null });
+  });
+});

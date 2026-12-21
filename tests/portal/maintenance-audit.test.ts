@@ -13,7 +13,7 @@ describe("maintenance audit", () => {
     const carId = await seedCar(db, "M3-TEST", "5YJ3E1EA7MF000041");
     const manager = await seedManager(db, "Pat Manager", "pat.manager@example.com");
     await assignManager(db, carId, manager.id);
-    const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Tires", category: "tires" });
+    const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Tires", category: "tires", assignedManagerId: null });
     const id = (created.data?.item as { id: number }).id;
     assert.equal((await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, { title: "Winter tires", expectedVersion: 1 })).status, 200);
     assert.equal((await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, { priority: "p1", expectedVersion: 2 })).status, 200);
