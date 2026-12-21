@@ -290,6 +290,21 @@ export const fleetVehicles: readonly FleetVehicle[] = [
     },
   },
   {
+    // Portal car #8, owner #7 (Nestor Soto). In maintenance/repair: listed false so the
+    // card shows "Currently unavailable" with no booking buttons until it is ready to rent.
+    slug: "bmw-330i-xdrive-2019",
+    year: 2019,
+    make: "BMW",
+    model: "330i xDrive",
+    descriptor: "Sedan · 5 seats · gas AWD",
+    photo: "/fleet/bmw-330i-xdrive-2019.jpg",
+    photoAlt: "2019 BMW 330i xDrive sedan in white",
+    location: "Cape Coral",
+    partner: null,
+    listed: false,
+    links: {},
+  },
+  {
     slug: "wrangler-2025",
     year: 2025,
     make: "Jeep",

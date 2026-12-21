@@ -329,7 +329,7 @@ describe("client parser", () => {
 
 describe("permanent partner-car rule for the /fleet date filter", () => {
   const pageSlugs = fleetPageVehicles().map((v) => v.slug);
-  const tracked = ["corolla-2022", "corolla-2024", "r1s-2023", "model-3-2022", "rio-2016", "soul-2014"];
+  const tracked = ["corolla-2022", "corolla-2024", "r1s-2023", "model-3-2022", "rio-2016", "soul-2014", "bmw-330i-xdrive-2019"];
   const partners = pageSlugs.filter((s) => !tracked.includes(s));
   const sel = { start: "2026-12-22", end: "2026-12-24" };
   // Today's endpoint lists every public slug; partner cars come back with no ranges.
@@ -339,8 +339,8 @@ describe("permanent partner-car rule for the /fleet date filter", () => {
   const trackedOnly = (booked: Record<string, { start: string; end: string }[]> = {}): CarAvailability[] =>
     tracked.map((slug) => ({ slug, unavailable: booked[slug] ?? [] }));
 
-  test("the page has 15 cars: 6 tracked Panamerica cars and 9 SafeWheels partner cars", () => {
-    assert.equal(pageSlugs.length, 15);
+  test("the page has 16 cars: 7 tracked Panamerica cars and 9 SafeWheels partner cars", () => {
+    assert.equal(pageSlugs.length, 16);
     assert.equal(partners.length, 9);
     assert.deepEqual([...TRACKED_FLEET_SLUGS].filter((s) => pageSlugs.includes(s)).sort(), [...tracked].sort());
     for (const s of partners) assert.equal(fleetPageVehicles().find((v) => v.slug === s)?.partner, "SafeWheels");
@@ -361,18 +361,18 @@ describe("permanent partner-car rule for the /fleet date filter", () => {
       for (const s of partners) assert.equal(visible.includes(s), false, s + " hidden");
     });
 
-    test("date filter active (" + label + "): 4 of 6 tracked available when 2 are booked", () => {
+    test("date filter active (" + label + "): 5 of 7 tracked available when 2 are booked", () => {
       const visible = visibleSlugsForFilter(
         pageSlugs,
         make({ "corolla-2024": [{ start: "2026-12-23", end: "2027-01-06" }], "soul-2014": [{ start: "2026-12-22", end: "2026-12-22" }] }),
         sel,
       );
-      assert.equal(visible.length, 4);
+      assert.equal(visible.length, 5);
       assert.equal(visible.includes("corolla-2024"), false);
       assert.equal(visible.includes("soul-2014"), false);
     });
 
-    test("date filter active (" + label + "): all 6 tracked booked gives nothing visible (empty state)", () => {
+    test("date filter active (" + label + "): all 7 tracked booked gives nothing visible (empty state)", () => {
       const booked = Object.fromEntries(tracked.map((s) => [s, [{ start: "2026-12-20", end: "2026-12-30" }]]));
       assert.deepEqual(visibleSlugsForFilter(pageSlugs, make(booked), sel), []);
     });

@@ -106,7 +106,7 @@ async function fixture(options: { skip?: string[]; bucket?: boolean } = {}): Pro
     assert.equal(res.status, 201);
     return Number(res.data!.car.id);
   };
-  return { env, db, bucket, carA: await car("2KN944", "3MW5R7J52K8B00248", "330xi"), carB: await car("TST-4002", "1TSTCAR0000004002", "330i") };
+  return { env, db, bucket, carA: await car("2KN944", "3MW5R7J52K8B00248", "330i xDrive"), carB: await car("TST-4002", "1TSTCAR0000004002", "330i") };
 }
 
 beforeEach(() => resetTeamRateLimit());
@@ -271,7 +271,7 @@ describe("admin car photo upload", () => {
 describe("team API car photo", () => {
   test("full token uploads and replaces; the car JSON points at the photo; GET returns the bytes", async () => {
     const f = await fixture();
-    const up = await team(f.env, FULL, "PUT", `/cars/${f.carA}/photo`, { form: fileForm(file(JPG(), "bmw-330xi-2kn944.jpg")) });
+    const up = await team(f.env, FULL, "PUT", `/cars/${f.carA}/photo`, { form: fileForm(file(JPG(), "bmw-330i-xdrive-2kn944.jpg")) });
     assert.equal(up.status, 200, JSON.stringify(up.data));
     assert.equal(up.data!.photo.url, `/api/portal/car-photos/${f.carA}?v=1`);
     assert.ok(up.data!.writeLogId);

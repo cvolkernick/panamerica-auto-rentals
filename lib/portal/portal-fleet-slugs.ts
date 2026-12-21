@@ -25,4 +25,5 @@ export const PORTAL_CAR_FLEET_SLUGS: Readonly<Record<number, string>> = {
   5: "soul-2014", // 2014 Kia Soul
   6: "r1s-2023", // 2023 Rivian R1S
   7: "model-3-2020", // 2020 Tesla Model 3 (hidden from /fleet today, so not shown on /partners)
+  8: "bmw-330i-xdrive-2019", // 2019 BMW 330i xDrive (portal car #8, owner #7)
 };
