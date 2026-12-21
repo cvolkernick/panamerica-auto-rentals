@@ -64,6 +64,10 @@ export function isOwnerViewDb(db: PortalD1): boolean {
   return OWNER_VIEW.has(db);
 }
 
+export function ownerViewOwnerId(db: PortalD1): number | null {
+  return OWNER_VIEW.get(db) ?? null;
+}
+
 /** Later of the ledger start and a valid owner_since date. */
 export function ownerStartDate(ledgerStart: string | null | undefined, ownerSince: string | null | undefined): string {
   const start = ledgerStartDate(ledgerStart ?? null);

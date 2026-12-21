@@ -47,6 +47,7 @@ export function StatementSheet({
   const adjustmentCents = adjustments.reduce((sum, line) => sum + line.cents, 0);
   const extraMileageCents = s.extraMileageCents ?? 0;
   const rentalIncomeCents = s.incomeCents - extraMileageCents - adjustmentCents;
+  const promoApplied = Boolean(data.promoApplied);
 
   return (
     <article className={frame} data-statement-sheet>
@@ -66,6 +67,26 @@ export function StatementSheet({
         </div>
       </header>
 
+      {promoApplied ? (
+        <div
+          className={
+            paper
+              ? "mt-5 rounded-md border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-950"
+              : "mt-5 rounded-lg border border-gold/40 bg-gold/10 px-4 py-3 text-sm text-white"
+          }
+          data-promo-first-month
+        >
+          <p className={`font-heading text-xs tracking-[0.16em] uppercase ${paper ? "text-emerald-900" : "text-gold"}`}>
+            First-month promo applied · 50% off management fees
+          </p>
+          <p className={`mt-1 text-xs leading-relaxed ${paper ? "text-emerald-900/90" : "text-white/85"}`}>
+            {owner
+              ? `Your one-time first-month owner promo is active for ${monthLabel}. Management fees on every counted trip this month are 50% off standard rates (effective discounted rates are shown in the Rate column below).`
+              : `First-month owner promo is active for ${monthLabel}. Management fees across this owner's cars are 50% off standard tiers (10% under 7 days · 7.5% for 7 to 21 days · 5% over 21 days).`}
+          </p>
+        </div>
+      ) : null}
+
       <section className="mt-6">
         <h4 className={`font-heading text-xs tracking-[0.16em] uppercase ${muted}`}>
           {byPayment ? "Trips this month" : "Trips ending this month"}
@@ -73,7 +94,7 @@ export function StatementSheet({
         {tripRows.length === 0 ? (
           <p className={`mt-2 text-sm ${muted}`}>No trips.</p>
         ) : byPayment ? (
-          <PaymentTable trips={tripRows} owner={owner} muted={muted} rule={rule} />
+          <PaymentTable trips={tripRows} owner={owner} promoApplied={promoApplied} muted={muted} rule={rule} />
         ) : (
           <table className="mt-2 w-full text-left text-sm">
             <thead className={muted}>
@@ -107,6 +128,9 @@ export function StatementSheet({
                   </td>
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
+                    {trip.countsAsIncome && promoApplied ? (
+                      <span className={`block text-xs ${muted}`}>50% off ({pct(trip.feeRateBps * 2)} std)</span>
+                    ) : null}
                   </td>
                   <td className="py-1.5 text-right align-top">
                     {trip.countsAsIncome ? formatUsdFromCents(trip.feeCents) : "—"}
@@ -154,7 +178,11 @@ export function StatementSheet({
           ))}
           <Line label="Expenses" value={signed(-s.expenseCents)} rule={rule} />
           <Line
-            label="Panamerica management fee (on rental income, before expenses)"
+            label={
+              promoApplied
+                ? "Panamerica management fee (50% first-month promo, on rental income before expenses)"
+                : "Panamerica management fee (on rental income, before expenses)"
+            }
             value={signed(-s.managementFeeCents)}
             rule={rule}
           />
@@ -172,7 +200,8 @@ export function StatementSheet({
         <p>{data.rules.fee}</p>
         {owner ? null : (
           <p className="mt-1">
-            Fee tiers by trip length: {data.feeTiers.map((tier) => `${tier.label} ${pct(tier.bps)}`).join(" · ")}.
+            {promoApplied ? "Promo fee tiers (50% off standard): " : "Fee tiers by trip length: "}
+            {data.feeTiers.map((tier) => `${tier.label} ${pct(tier.bps)}`).join(" · ")}.
           </p>
         )}
         <p className="mt-1">{data.rules.carry}</p>
@@ -186,7 +215,19 @@ const STATUS_LABEL = { open: "Open", settled: "Settled", flagged: "Flagged" } as
 
 type SheetTrip = CarStatementJson["statement"]["trips"][number];
 
-function PaymentTable({ trips, owner, muted, rule }: { trips: SheetTrip[]; owner: boolean; muted: string; rule: string }) {
+function PaymentTable({
+  trips,
+  owner,
+  promoApplied,
+  muted,
+  rule,
+}: {
+  trips: SheetTrip[];
+  owner: boolean;
+  promoApplied: boolean;
+  muted: string;
+  rule: string;
+}) {
   return (
     <div className="mt-2 overflow-x-auto">
       <table className="w-full text-left text-xs">
@@ -251,6 +292,9 @@ function PaymentTable({ trips, owner, muted, rule }: { trips: SheetTrip[]; owner
                 </td>
                 <td className="py-1.5 pr-2 text-right align-top tabular-nums">
                   {counted ? pct(trip.feeRateBps) : "—"}
+                  {counted && promoApplied ? (
+                    <span className={`block text-xs ${muted}`}>50% off ({pct(trip.feeRateBps * 2)} std)</span>
+                  ) : null}
                   {counted && p && p.previousRateBps ? (
                     <span className={`block text-xs ${muted}`}>was {p.previousRateBps.map(pct).join(", ")}</span>
                   ) : null}

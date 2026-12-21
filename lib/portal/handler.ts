@@ -33,7 +33,7 @@ import type { PortalEnv } from "./env";
 import { portalApexRedirect } from "./hosts";
 import { forbidden, json, readJson, readOptionalJson, validationError } from "./http";
 import { createOwnerInvite, handleInvite } from "./invite";
-import { ledgerTotals, monthBounds } from "./ledger";
+import { currentMonthEastern, ledgerTotals, monthBounds } from "./ledger";
 import { ownerViewDb } from "./ledger-start";
 import { guardConflictCode } from "./car-history";
 import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCsrf } from "./login";
@@ -136,6 +136,8 @@ function ownerWriteFromRow(row: OwnerRow, patch: Partial<OwnerWrite>): OwnerWrit
     email: patch.email ?? row.email.trim().toLowerCase(),
     storedAdmin:
       patch.storedAdmin !== undefined ? patch.storedAdmin : Number(row.is_admin) === 1,
+    promoFirstMonth:
+      patch.promoFirstMonth !== undefined ? patch.promoFirstMonth : (row.promo_first_month ?? null),
   };
 }
 
@@ -275,7 +277,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   const ownerMoney = await routeOwnerMoney(request, ownerDb, path, method, auth.owner.id);
   if (ownerMoney) return ownerMoney;
 
-  const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id);
+  const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id, {
+    promoFirstMonth: auth.owner.promoFirstMonth,
+  });
   if (ownerAnalytics) return ownerAnalytics;
 
   const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, auth.owner.id, env);
@@ -509,7 +513,7 @@ async function routeAdmin(
     if (method === "POST") {
       const body = await readJson(request);
       if (!body.ok) return body.response;
-      const parsed = parseOwnerCreate(body.value);
+      const parsed = parseOwnerCreate(body.value, currentMonthEastern());
       if (!parsed.ok) return validationError(parsed.fields);
       return withUnique(async () => {
         const id = await insertOwner(db, parsed.value);

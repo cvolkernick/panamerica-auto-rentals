@@ -21,6 +21,7 @@ import {
   portalInputClass,
 } from "@/components/portal/ui";
 import { carAdminHref } from "@/lib/portal/car-path";
+import { currentMonthEastern, formatMonthLabel } from "@/lib/portal/ledger";
 import { sessionRoleFlags, type PortalRoleFlags } from "@/lib/portal/destinations";
 import type { StorageStatusJson } from "@/lib/portal/receipts-usage";
 import type { AdminAccountJson, CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
@@ -42,7 +43,7 @@ type Gate =
   | { kind: "error" }
   | { kind: "ready" };
 
-type OwnerForm = { name: string; email: string; storedAdmin: string };
+type OwnerForm = { name: string; email: string; storedAdmin: string; promoFirstMonth: string };
 type CarForm = {
   ownerId: string;
   year: string;
@@ -53,7 +54,12 @@ type CarForm = {
   vin: string;
 };
 
-const emptyOwner = (): OwnerForm => ({ name: "", email: "", storedAdmin: "0" });
+const emptyOwner = (): OwnerForm => ({
+  name: "",
+  email: "",
+  storedAdmin: "0",
+  promoFirstMonth: currentMonthEastern(),
+});
 const emptyCar = (): CarForm => ({
   ownerId: "",
   year: "",
@@ -154,10 +160,12 @@ export function AdminPortal() {
 
   async function saveOwner(event: FormEvent) {
     event.preventDefault();
+    const promoTrimmed = ownerForm.promoFirstMonth.trim();
     const body = {
       name: ownerForm.name,
       email: ownerForm.email,
       storedAdmin: ownerForm.storedAdmin,
+      promoFirstMonth: promoTrimmed === "" ? null : promoTrimmed,
     };
     const parsed = ownerId ? parseOwnerPatch(body) : parseOwnerCreate(body);
     if (!parsed.ok) {
@@ -468,6 +476,26 @@ export function AdminPortal() {
               <option value="1">Yes</option>
             </select>
           </PortalField>
+          <PortalField
+            id="owner-promo-month"
+            label="First-month 50% fee promo (YYYY-MM, optional)"
+            error={ownerErrors.promoFirstMonth}
+          >
+            <p className="mb-1.5 text-xs text-white/60">
+              One-time 50% off management fees (10% / 7.5% / 5%) across all of this owner&apos;s cars for that calendar month. Leave blank for standard rates.
+            </p>
+            <Input
+              id="owner-promo-month"
+              placeholder="YYYY-MM (leave blank for none)"
+              value={ownerForm.promoFirstMonth}
+              onChange={(event) =>
+                setOwnerForm({ ...ownerForm, promoFirstMonth: event.target.value })
+              }
+              className={portalInputClass}
+              aria-invalid={ownerErrors.promoFirstMonth ? true : undefined}
+              aria-describedby={ownerErrors.promoFirstMonth ? "owner-promo-month-error" : undefined}
+            />
+          </PortalField>
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             <Button type="submit" className={primaryButton} disabled={saving}>
               {ownerId ? "Save owner" : "Add owner"}
@@ -500,6 +528,11 @@ export function AdminPortal() {
                   {roleLabel(owner)}
                   {owner.isAdmin && !owner.storedAdmin ? " (also set on the server)" : ""}
                 </p>
+                {owner.promoFirstMonth ? (
+                  <p className="mt-2 text-sm leading-relaxed text-gold">
+                    50% first-month fee promo: {formatMonthLabel(owner.promoFirstMonth)} ({owner.promoFirstMonth})
+                  </p>
+                ) : null}
                 <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2">
                   <Button
                     type="button"
@@ -511,6 +544,7 @@ export function AdminPortal() {
                         name: owner.name,
                         email: owner.email,
                         storedAdmin: owner.storedAdmin ? "1" : "0",
+                        promoFirstMonth: owner.promoFirstMonth ?? "",
                       });
                       setOwnerErrors({});
                     }}

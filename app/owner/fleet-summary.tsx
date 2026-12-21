@@ -159,6 +159,11 @@ export function FleetSummary({
               {signed(totals.ownerNetCents)}
             </p>
             <p className="mt-1 text-sm text-white/65">Owner net for the month, after expenses and the Panamerica share.</p>
+            {data.promoApplied ? (
+              <p className="mt-3 rounded-lg border border-gold/40 bg-gold/10 px-3 py-2 text-xs text-gold" data-fleet-promo>
+                First-month promo applied · 50% off Panamerica management fees across all cars for {monthLabel}.
+              </p>
+            ) : null}
           </div>
 
           <div className="mt-4 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" data-fleet-utilization>

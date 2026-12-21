@@ -35,7 +35,7 @@ function parsePathId(raw: string): number | null {
   return Number.isSafeInteger(id) ? id : null;
 }
 
-export type OwnerAnalyticsDeps = { today?: string };
+export type OwnerAnalyticsDeps = { today?: string; promoFirstMonth?: string | null };
 
 export async function routeOwnerAnalytics(
   request: Request,
@@ -62,7 +62,7 @@ export async function routeOwnerAnalytics(
   }
 
   try {
-    const data = await loadOwnerData(db, ownerId);
+    const data = await loadOwnerData(db, ownerId, deps.promoFirstMonth);
     const owner = buildOwnerContext(data, month, today);
     if (detail) {
       const view = buildVehicleDetail(owner, carId as number);

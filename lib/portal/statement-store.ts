@@ -1,9 +1,11 @@
 import { utilizationBlocksForCar } from "./car-blocks";
-import { listAllCars, type CarRow } from "./db";
+import { getOwnerPromoFirstMonth, listAllCars, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import {
   buildStatements,
   FEE_TIERS,
+  isPromoMonth,
+  PROMO_FEE_TIERS,
   statementForMonth,
   type MonthStatement,
   type StatementExpenseInput,
@@ -16,7 +18,7 @@ import { tripStatementDate } from "./statement";
 import { listLocks } from "./statement-locks";
 import { paymentInputsForTrips } from "./wheelbase-payments";
 import { summarizeFleet } from "./fleet-summary";
-import { carLedgerStart, DEFAULT_LEDGER_START_DATE, carViewEnd } from "./ledger-start";
+import { carLedgerStart, DEFAULT_LEDGER_START_DATE, carViewEnd, ownerViewOwnerId } from "./ledger-start";
 import { listOwnerRepayments, repaymentInputs, repaymentLines } from "./owner-repayments";
 import { isMissingPayoutOwnerColumn } from "./car-history";
 import { lifetimeStatementNetCents } from "./roi";
@@ -150,7 +152,12 @@ export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: numb
  * Only rows on or after the car's ledger start feed the statement, so the first
  * statement month opens at zero. Earlier rows stay stored (see ledger-start.ts).
  */
-async function statementInputs(db: PortalD1, carId: number, today: string = todayEastern()) {
+async function statementInputs(
+  db: PortalD1,
+  carId: number,
+  promoFirstMonth: string | null = null,
+  today: string = todayEastern()
+) {
   const ledgerStart = await carLedgerStart(db, carId);
   const startMonth = ledgerStart.slice(0, 7);
   // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
@@ -199,6 +206,7 @@ async function statementInputs(db: PortalD1, carId: number, today: string = toda
   const expandedTrips = expandPaymentTrips(tripInputs, await paymentInputsForTrips(db, tripInputs), {
     today,
     floor: ledgerStart,
+    promoFirstMonth,
   }).filter((trip) => {
     const date = tripStatementDate(trip);
     return date >= ledgerStart && date < viewEnd;
@@ -368,8 +376,14 @@ function historyRow(statement: MonthStatement) {
  * One car's statements, oldest first. Built without payouts: a car's running balance is its
  * own net only. Payouts are owner-level and are subtracted in the fleet summary.
  */
+async function promoMonthForCar(db: PortalD1, car: CarRow): Promise<string | null> {
+  const ownerId = ownerViewOwnerId(db) ?? Number(car.owner_id);
+  return getOwnerPromoFirstMonth(db, ownerId);
+}
+
 async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
-  const inputs = await statementInputs(db, Number(car.id));
+  const promoFirstMonth = await promoMonthForCar(db, car);
+  const inputs = await statementInputs(db, Number(car.id), promoFirstMonth);
   const { ledgerStart } = inputs;
   const lastMonth = month > currentMonth ? month : currentMonth;
   let statements = buildStatements({
@@ -378,6 +392,7 @@ async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth:
     payouts: [],
     lastMonth,
     currentMonth,
+    promoFirstMonth,
   });
   // FE-76: a car month locked at the amount paid (income minus fee) stays there; the difference moves on.
   const locks = (await listLocks(db, "car", Number(car.id))).filter((lock) => lock.month >= ledgerStart.slice(0, 7));
@@ -394,18 +409,25 @@ async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth:
         lastMonth,
         currentMonth,
         adjustments,
+        promoFirstMonth,
       });
     }
   }
-  return { ledgerStart, statements, statement: statementForMonth(statements, month, currentMonth) };
+  return { ledgerStart, promoFirstMonth, statements, statement: statementForMonth(statements, month, currentMonth) };
 }
 
 /** FE-76: a car's per-month income minus fee, before any month lock (for the lock admin action). */
 export async function carUnlockedMonthNets(db: PortalD1, car: CarRow, currentMonth: string) {
-  const inputs = await statementInputs(db, Number(car.id));
-  return buildStatements({ trips: inputs.trips, expenses: inputs.expenses, payouts: [], lastMonth: currentMonth, currentMonth }).map(
-    (row) => ({ month: row.month, cents: row.incomeCents - row.managementFeeCents })
-  );
+  const promoFirstMonth = await promoMonthForCar(db, car);
+  const inputs = await statementInputs(db, Number(car.id), promoFirstMonth);
+  return buildStatements({
+    trips: inputs.trips,
+    expenses: inputs.expenses,
+    payouts: [],
+    lastMonth: currentMonth,
+    currentMonth,
+    promoFirstMonth,
+  }).map((row) => ({ month: row.month, cents: row.incomeCents - row.managementFeeCents }));
 }
 
 /**
@@ -453,8 +475,10 @@ export async function carStatementTotals(db: PortalD1, car: CarRow, throughMonth
 
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
-  const { ledgerStart, statements, statement } = await carMonths(db, car, month, currentMonth);
+  const { ledgerStart, promoFirstMonth, statements, statement } = await carMonths(db, car, month, currentMonth);
   const utilization = await carUtilizationFor(db, Number(car.id), month);
+  const promoApplied = isPromoMonth(month, promoFirstMonth);
+  const activeTiers = promoApplied ? PROMO_FEE_TIERS : FEE_TIERS;
   return {
     car: {
       id: Number(car.id),
@@ -466,8 +490,10 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     month,
     currentMonth,
     ledgerStartDate: ledgerStart,
+    promoFirstMonth,
+    promoApplied,
     utilization,
-    feeTiers: FEE_TIERS.map((tier) => ({
+    feeTiers: activeTiers.map((tier) => ({
       label: tier.label,
       minDays: tier.minDays,
       maxDays: Number.isFinite(tier.maxDays) ? tier.maxDays : null,
@@ -476,7 +502,9 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     rules: {
       attribution:
         "A trip counts entirely in the month it ends. Direct bookings from November 1, 2026 count in the month each payment was deposited. Expenses count in the month they are dated.",
-      fee: "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base.",
+      fee: promoApplied
+        ? "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. First-month owner promo applied for this month: management fees are 50% off standard rates. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base."
+        : "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base.",
       start: `Money counts from ${ledgerStart}. Earlier trips and expenses stay on file but do not count, so the first month opens at $0.00.`,
       carry: "Each car keeps its own running net. Shortfalls and surplus carry into the next month.",
     },
@@ -567,6 +595,10 @@ export function ownerPayoutJson(row: PayoutRow): StatementPayoutInput & { create
  * Callers pass only that owner's cars.
  */
 export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string, ownerId?: number) {
+  const effectiveOwnerId = ownerId ?? ownerViewOwnerId(db) ?? (cars[0] ? Number(cars[0].owner_id) : undefined);
+  const promoFirstMonth =
+    effectiveOwnerId !== undefined ? await getOwnerPromoFirstMonth(db, effectiveOwnerId) : null;
+  const promoApplied = isPromoMonth(month, promoFirstMonth);
   const utilizations = await Promise.all(cars.map((car) => carUtilizationFor(db, Number(car.id), month)));
   const [perCar, payouts] = await Promise.all([
     Promise.all(
@@ -596,6 +628,8 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
   });
   return {
     currentMonth,
+    promoFirstMonth,
+    promoApplied,
     ...summary,
     cars: summary.cars.map((row, index) => ({ ...row, utilization: utilizations[index] })),
     utilization: {

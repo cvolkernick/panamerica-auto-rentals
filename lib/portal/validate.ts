@@ -18,6 +18,7 @@ export type OwnerWrite = {
   name: string;
   email: string;
   storedAdmin: boolean;
+  promoFirstMonth?: string | null;
 };
 
 export type CarWrite = {
@@ -181,7 +182,27 @@ function readStoredAdmin(body: Record<string, unknown>, fields: FieldErrors) {
   return;
 }
 
-export function parseOwnerCreate(body: unknown): ParseResult<OwnerWrite> {
+const PROMO_MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function parsePromoFirstMonth(value: unknown, fields: FieldErrors): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    fields.promoFirstMonth = "Use YYYY-MM (for example 2026-12) or leave blank.";
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  if (!PROMO_MONTH_PATTERN.test(trimmed)) {
+    fields.promoFirstMonth = "Use YYYY-MM (for example 2026-12) or leave blank.";
+    return undefined;
+  }
+  return trimmed;
+}
+
+export function parseOwnerCreate(
+  body: unknown,
+  defaultPromoFirstMonth: string | null = null
+): ParseResult<OwnerWrite> {
   if (!isRecord(body)) return fail({ body: "Expected an object." });
   const fields: FieldErrors = {};
   const name = cleanText(body.name, "name", 1, 120, fields);
@@ -190,10 +211,19 @@ export function parseOwnerCreate(body: unknown): ParseResult<OwnerWrite> {
     body.storedAdmin === undefined && body.isAdmin === undefined
       ? false
       : readStoredAdmin(body, fields);
-  if (Object.keys(fields).length > 0 || name === undefined || email === undefined) {
+  const promoFirstMonth =
+    "promoFirstMonth" in body && body.promoFirstMonth !== undefined
+      ? parsePromoFirstMonth(body.promoFirstMonth, fields)
+      : defaultPromoFirstMonth;
+  if (
+    Object.keys(fields).length > 0 ||
+    name === undefined ||
+    email === undefined ||
+    promoFirstMonth === undefined
+  ) {
     return fail(fields);
   }
-  return { ok: true, value: { name, email, storedAdmin: storedAdmin ?? false } };
+  return { ok: true, value: { name, email, storedAdmin: storedAdmin ?? false, promoFirstMonth } };
 }
 
 export function parseOwnerPatch(body: unknown): ParseResult<OwnerPatch> {
@@ -204,6 +234,9 @@ export function parseOwnerPatch(body: unknown): ParseResult<OwnerPatch> {
   if ("email" in body) value.email = parseEmail(body.email, fields);
   if ("storedAdmin" in body || "isAdmin" in body) {
     value.storedAdmin = readStoredAdmin(body, fields);
+  }
+  if ("promoFirstMonth" in body) {
+    value.promoFirstMonth = parsePromoFirstMonth(body.promoFirstMonth, fields);
   }
   if (Object.keys(value).length === 0 && Object.keys(fields).length === 0) {
     fields.body = "Nothing to update.";

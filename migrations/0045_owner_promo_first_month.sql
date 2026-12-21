@@ -1,0 +1,16 @@
+-- One-time 50% off first-month management fee promo per owner (nullable YYYY-MM).
+--
+-- owners.promo_first_month   Nullable YYYY-MM calendar month during which management fees are
+--                            50% off standard trip-length tiers (10% / 7.5% / 5% instead of
+--                            20% / 15% / 10%) across all cars owned by this owner.
+--                            NULL = no promo (all existing pre-existing owners stay NULL;
+--                            zero retroactive rewrites to historical or locked statements).
+--
+-- Additive only: one nullable TEXT column, no row changes, no backfill. Apply once with
+-- wrangler d1 execute --remote --file, after a D1 backup and Time Travel bookmark.
+-- Readers and writers fall back cleanly before 0045 (promo reads as NULL, column is skipped).
+--
+-- Rollback: deploy the previous build first, then
+--   ALTER TABLE owners DROP COLUMN promo_first_month;
+-- or restore the pre-migration D1 Time Travel bookmark.
+ALTER TABLE owners ADD COLUMN promo_first_month TEXT;
