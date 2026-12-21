@@ -1,4 +1,565 @@
-[... earlier output omitted: 562 lines, 28113 characters dropped from the start ...]
+"""Panamerica car connector: stdio MCP server over the portal team API.
+
+Team agents read and write car records through /api/portal/team/* with one scoped
+service token (PANAM_TEAM_TOKEN or PANAM_TEAM_TOKEN_FILE) and their own name
+(PANAM_AGENT_NAME), which the portal stores on every write in its write log.
+
+Scope: list/read cars, edit car details, list/add/edit expenses, list income and
+add/edit manual income, read statements and the write log, and remove an entry
+the connector itself created (for corrections). No car create or delete, no owner
+moves, no payouts, no period close, no guest data. Receipt photos are read by the
+caller before calling; this server only takes structured fields. A receipt FILE (PDF, JPG, PNG or HEIC, up to
+10 MB, from a local path) can be attached to a car expense or a business expense for reference: the portal stores
+it privately and never reads it; download it again with the receipt tools (never a public URL). Trip imports (full team
+token only): stage a Wheelbase (2 CSVs) or Turo (1 CSV) preview from local files, resolve
+rows, commit or discard; the portal strips guest data from every import response.
+
+Env:
+  PANAM_TEAM_TOKEN       bearer token (else read from PANAM_TEAM_TOKEN_FILE)
+  PANAM_TEAM_TOKEN_FILE  default ~/.config/panam-car-connector/token (mode 600). The owner balance and payout
+                         tools need a payout token (its own file, e.g. ~/.config/panam-car-connector/payout-token)
+  PANAM_PAYOUT_TOKEN_FILE  optional, e.g. ~/.config/panam-car-connector/ops-payout-token (mode 600). When set,
+                         panam_get_owner_balance and panam_record_owner_payout read their bearer token from this
+                         file ONLY (no fallback to the team token, so a bad file is an error, not a wrong-token
+                         call) and every other tool keeps using PANAM_TEAM_TOKEN / PANAM_TEAM_TOKEN_FILE. When unset,
+                         one token serves every tool, exactly as before.
+  PANAM_AGENT_NAME       required; the calling agent's name, e.g. "Forge"
+  PANAM_API_BASE         default https://www.panamericafleet.com
+  PANAM_TIMEOUT          seconds, default 20
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+
+DEFAULT_BASE = "https://www.panamericafleet.com"
+DEFAULT_TOKEN_FILE = "~/.config/panam-car-connector/token"
+EXPENSE_CATEGORIES = (
+    "maintenance", "cleaning", "tolls", "insurance", "fuel",
+    "registration", "parking", "supplies", "other",
+)
+MAX_ENTRY_CENTS = 5_000_000  # keep equal to lib/portal/team-store.ts and connector-capabilities.ts
+RECEIPT_MAX_BYTES = 10 * 1024 * 1024  # keep equal to MAX_RECEIPT_BYTES in lib/portal/receipts.ts
+CAR_PHOTO_MAX_BYTES = 5 * 1024 * 1024  # keep equal to MAX_CAR_PHOTO_BYTES in lib/portal/car-photos.ts
+BUSINESS_NAME_MAX = 120  # keep equal to lib/portal/business-financials.ts
+BUSINESS_CATEGORY_MAX = 60
+BUSINESS_NOTE_MAX = 500
+MAINTENANCE_CATEGORIES = (
+    "tires", "brakes", "battery", "oil_fluids", "ac_climate", "engine_drivetrain", "ev_hv",
+    "electrical", "body_glass", "safety_recall", "inspection_registration", "cleaning_detail", "other",
+)
+MAINTENANCE_PRIORITIES = ("p0", "p1", "p2", "p3")
+MAINTENANCE_IMPACTS = ("none", "rent_with_caution", "do_not_rent")
+MAINTENANCE_STATUSES = (
+    "reported", "assigned", "quoted", "in_progress", "completed", "blocked", "canceled",
+)
+MAINTENANCE_LINK_TYPES = ("expense", "expense_request_entry")
+MAINTENANCE_DOCUMENT_KINDS = ("quote", "invoice", "receipt", "other")
+MAINTENANCE_VENDOR_MAX = 120  # keep equal to VENDOR_MAX in lib/portal/maintenance.ts
+MAINTENANCE_BLOCKED_REASON_MAX = 200  # keep equal to BLOCKED_REASON_MAX in lib/portal/maintenance.ts
+# Fields panam_update_maintenance can clear (send null). Title, category, priority, rental impact and status
+# always have a value, so they cannot be cleared.
+MAINTENANCE_CLEARABLE = {
+    "description": "description", "assigned_manager_id": "assignedManagerId", "blocked_reason": "blockedReason",
+    "due_date": "dueDate", "scheduled_date": "scheduledDate", "vendor": "vendor", "estimate_cents": "estimateCents",
+    "actual_cents": "actualCents", "odometer_mi": "odometerMi", "completed_date": "completedDate",
+    "resolution_note": "resolutionNote",
+}
+_MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+
+
+class CarConnectorError(RuntimeError):
+    """Error safe to surface to the MCP client (never contains the token)."""
+
+
+def _base_url() -> str:
+    return os.environ.get("PANAM_API_BASE", DEFAULT_BASE).rstrip("/")
+
+
+def _payout_token_file() -> str:
+    return os.environ.get("PANAM_PAYOUT_TOKEN_FILE", "").strip()
+
+
+def _token(payout: bool = False) -> str:
+    """Bearer token for a call. payout=True is the owner balance and payout tools: when PANAM_PAYOUT_TOKEN_FILE
+    is set they use that file only (never the team token); otherwise they use the team token like every tool."""
+    payout_file = _payout_token_file() if payout else ""
+    if payout_file:
+        try:
+            tok = Path(os.path.expanduser(payout_file)).read_text().strip()
+        except OSError:
+            tok = ""
+        if not tok:
+            raise CarConnectorError("No payout token: PANAM_PAYOUT_TOKEN_FILE is set but the file is missing or empty")
+        return tok
+    tok = os.environ.get("PANAM_TEAM_TOKEN", "").strip()
+    if tok:
+        return tok
+    path = Path(os.path.expanduser(os.environ.get("PANAM_TEAM_TOKEN_FILE", DEFAULT_TOKEN_FILE)))
+    try:
+        tok = path.read_text().strip()
+    except OSError:
+        tok = ""
+    if not tok:
+        raise CarConnectorError(
+            "No team token: set PANAM_TEAM_TOKEN or PANAM_TEAM_TOKEN_FILE"
+        )
+    return tok
+
+
+def _agent() -> str:
+    name = os.environ.get("PANAM_AGENT_NAME", "").strip()
+    if not name or len(name) > 80:
+        raise CarConnectorError("Set PANAM_AGENT_NAME to the calling agent's name (1-80 characters)")
+    return name
+
+
+def _check_month(month: str | None) -> dict[str, str] | None:
+    if month in (None, ""):
+        return None
+    if not _MONTH.match(month):
+        raise CarConnectorError(f"month must be YYYY-MM, got {month!r}")
+    return {"month": month}
+
+
+def _check_date(name: str, value: str | None) -> None:
+    if value is None:
+        return
+    try:
+        _dt.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise CarConnectorError(f"{name} must be YYYY-MM-DD, got {value!r}") from None
+
+
+def _check_cents(name: str, value: Any, *, positive: bool = True) -> None:
+    if value is None:
+        return
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise CarConnectorError(f"{name} must be a whole number of cents")
+    if value < (1 if positive else 0):
+        raise CarConnectorError(f"{name} must be {'positive' if positive else 'zero or more'}")
+    if value > MAX_ENTRY_CENTS:
+        raise CarConnectorError(f"{name} is over the per-entry cap of {MAX_ENTRY_CENTS} cents")
+
+
+def _error_code(resp: httpx.Response) -> str | None:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    return body.get("error") if isinstance(body, dict) else None
+
+
+def _error_reason(resp: httpx.Response) -> str | None:
+    try:
+        body = resp.json()
+    except ValueError:
+        return None
+    return body.get("reason") if isinstance(body, dict) else None
+
+
+_IMPORT_CONFLICTS = {
+    "unresolved_rows": "the import still has unmatched or ambiguous rows. Match each one to a car "
+                       "(panam_resolve_import_row action=match) or skip it, then commit again.",
+    "bad_row": "a matched row is missing its payout, date, status or trip id. Skip that row, or fix the CSV and "
+               "upload it again.",
+    "import_closed": "this import is already committed or discarded. Upload the CSVs again for a new preview.",
+    "not_invalid": "only an invalid (or skipped) row can be discarded. Skip it first, or match it to a car.",
+}
+
+
+def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
+            transport: httpx.BaseTransport | None = None, payout: bool = False,
+            files: dict | None = None, data: dict | None = None, raw: bool = False) -> Any:
+    """Call the team API and return the decoded JSON. payout=True picks the payout token (see _token).
+    files/data send multipart/form-data instead of JSON (receipt uploads). raw=True returns the httpx.Response
+    (receipt downloads) after the same error checks."""
+    url = f"{_base_url()}/api/portal/team{path}"
+    token = _token(payout)
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "X-Agent-Name": quote(_agent(), safe=" ._-()"),
+    }
+    kwargs: dict[str, Any] = {"timeout": float(os.environ.get("PANAM_TIMEOUT", "20"))}
+    if transport is not None:
+        kwargs["transport"] = transport
+    try:
+        with httpx.Client(**kwargs) as client:
+            if files is not None:
+                resp = client.request(method, url, params=params or None, files=files, data=data, headers=headers)
+            else:
+                resp = client.request(method, url, params=params or None, json=body, headers=headers)
+    except httpx.TimeoutException:
+        raise CarConnectorError(f"Portal API timed out: {url}") from None
+    except (httpx.TransportError, OSError) as exc:
+        raise CarConnectorError(
+            f"Portal API unreachable at {url} ({type(exc).__name__}); check PANAM_API_BASE"
+        ) from None
+    if resp.status_code == 401:
+        raise CarConnectorError("Portal returned 401 Unauthorized: team token missing, wrong or rotated")
+    if resp.status_code == 403 and _error_reason(resp) == "maintenance_token_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: maintenance needs the full team token, or the read token for GET. "
+            "Nothing was read or saved."
+        )
+    if resp.status_code == 403 and _error_code(resp) == "read_only_token":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: this team token is read-only, so writes are not allowed. "
+            "Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "approval_required":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: an admin has not approved this write. Nothing was saved. "
+            "Expenses go through propose -> admin approval in the portal -> commit."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "payout_token_only":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the owner balance and payout routes need a payout token "
+            "(set PANAM_PAYOUT_TOKEN_FILE), not this one. Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "payout_token_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a payout token can only read an owner's fleet statement and "
+            "record that owner's payout. Nothing was saved."
+        )
+    if resp.status_code == 409 and _error_reason(resp) == "duplicate_reference":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a payout with this reference already exists. Nothing was saved. "
+            f"Read the statement to see it. {resp.text[:200]}"
+        )
+    if resp.status_code == 422 and _error_code(resp) == "amount_exceeds_due":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the payout is more than the owner is currently owed for that month. "
+            f"Nothing was saved. Read the owner balance again and use amountDueCents. {resp.text[:200]}"
+        )
+    if resp.status_code == 422 and _error_code(resp) == "invalid_amount":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a payout must be a positive whole number of cents. Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "renter_charges_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: renter charges need the full team token, or the expense token for "
+            "create, log attempt and read. Nothing was read or saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "renter_charge_status_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: waiving or reopening a renter charge needs the full team token or an "
+            "admin. This token (the expense token) can create charges, log card attempts and read; attempts already "
+            "set open, paid and failed. Nothing was saved."
+        )
+    if resp.status_code == 422 and _error_reason(resp) == "amount_exceeds_balance":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: a successful attempt cannot be more than the balance still due. "
+            f"Nothing was saved. {resp.text[:200]}"
+        )
+    if resp.status_code == 409 and _error_reason(resp) in ("charge_paid", "charge_waived"):
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the charge is already {_error_reason(resp).split('_')[1]}, so no attempt "
+            "can be logged. Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "expense_token_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the expense token can only read, propose expense batches, "
+            "and commit approved ones. Nothing was saved."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "trip_import_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: trip imports need the full team token (PANAM_TEAM_TOKEN_FILE). "
+            "Nothing was read or saved."
+        )
+    if resp.status_code == 409 and _error_code(resp) == "migration_pending":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the portal database migration for this route is not applied yet. "
+            "Nothing was saved. Ask engineering to apply it."
+        )
+    if resp.status_code == 409 and _error_reason(resp) in _IMPORT_CONFLICTS:
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: {_IMPORT_CONFLICTS[_error_reason(resp)]} Nothing was saved."
+        )
+    if resp.status_code == 503 and _error_code(resp) == "receipts_unavailable":
+        reason = _error_reason(resp)
+        why = ("the portal database migration for receipts is not applied yet" if reason == "migration_pending"
+               else "receipt storage is not switched on on this deploy")
+        raise CarConnectorError(f"Portal refused {method} {path}: {why}. Nothing was saved. Ask engineering.")
+    if resp.status_code == 409 and _error_reason(resp) == "receipt_exists":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: this expense already has a receipt, and only the full team token can "
+            "replace it. Nothing was changed."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "receipt_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: replacing or removing a receipt needs the full team token. "
+            "Nothing was changed."
+        )
+    if resp.status_code == 403 and path.startswith("/business-expenses") and _error_reason(resp) == "business_financials_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: business expenses need the full team token (receipt downloads: full "
+            "or read token). Nothing was read or saved."
+        )
+    if resp.status_code == 413 and path.endswith("/photo") and "/expenses/" not in path and not path.startswith("/business-expenses"):
+        raise CarConnectorError(f"Portal refused {method} {path}: the photo is over 5 MB. Nothing was saved.")
+    if resp.status_code == 413:
+        raise CarConnectorError(f"Portal refused {method} {path}: the file is over 10 MB. Nothing was saved.")
+    if resp.status_code == 503 and _error_code(resp) == "car_photos_unavailable":
+        why = ("the portal database migration for car photos is not applied yet" if _error_reason(resp) == "migration_pending"
+               else "photo storage is not switched on on this deploy")
+        raise CarConnectorError(f"Portal refused {method} {path}: {why}. Nothing was saved. Ask engineering.")
+    if resp.status_code == 403 and _error_reason(resp) == "car_photo_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: changing a car photo needs the full team token. Nothing was changed."
+        )
+    if resp.status_code == 404 and _error_reason(resp) == "no_photo":
+        raise CarConnectorError(f"Portal {method} {path}: that car has no uploaded photo.")
+    if resp.status_code == 404 and _error_reason(resp) == "no_receipt":
+        raise CarConnectorError(f"Portal {method} {path}: no receipt is attached to that expense.")
+    if resp.status_code == 404 and path in ("/cars", "/whoami"):
+        raise CarConnectorError("Portal returned 404: the team connector is not enabled on this deploy")
+    if resp.status_code >= 400:
+        detail = resp.text[:400].replace(token, "***")
+        raise CarConnectorError(f"Portal {method} {path} returned HTTP {resp.status_code}: {detail}")
+    if raw:
+        return resp
+    try:
+        return resp.json()
+    except ValueError:
+        raise CarConnectorError(f"Portal {method} {path} returned a non-JSON body") from None
+
+
+def _id(name: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise CarConnectorError(f"{name} must be a positive integer id")
+    return value
+
+
+def _clean(body: dict) -> dict:
+    return {k: v for k, v in body.items() if v is not None}
+
+
+# ---- operations (plain functions so tests can call them with a mock transport) ----
+
+def list_cars(transport=None):
+    return request("GET", "/cars", transport=transport)
+
+
+def get_car(car_id: int, transport=None):
+    return request("GET", f"/cars/{_id('car_id', car_id)}", transport=transport)
+
+
+def update_car(car_id: int, fields: dict, transport=None):
+    allowed = {"year", "make", "model", "color", "licensePlate", "vin"}
+    extra = set(fields) - allowed
+    if extra:
+        raise CarConnectorError(f"cannot set {sorted(extra)}; allowed: {sorted(allowed)}")
+    body = _clean(fields)
+    if not body:
+        raise CarConnectorError("nothing to update")
+    return request("PATCH", f"/cars/{_id('car_id', car_id)}", body=body, transport=transport)
+
+
+def list_expenses(car_id: int, month: str | None = None, transport=None):
+    return request("GET", f"/cars/{_id('car_id', car_id)}/expenses", params=_check_month(month), transport=transport)
+
+
+def _expense_body(entry_date, category, amount_cents, note, *, partial: bool) -> dict:
+    if not partial or entry_date is not None:
+        _check_date("entry_date", entry_date)
+        if entry_date is None:
+            raise CarConnectorError("entry_date is required")
+    if category is not None or not partial:
+        if category not in EXPENSE_CATEGORIES:
+            raise CarConnectorError(f"category must be one of {', '.join(EXPENSE_CATEGORIES)}")
+    if amount_cents is not None or not partial:
+        if amount_cents is None:
+            raise CarConnectorError("amount_cents is required")
+        _check_cents("amount_cents", amount_cents)
+    if note is not None and len(note) > 200:
+        raise CarConnectorError("note must be 200 characters or fewer")
+    return _clean({"entryDate": entry_date, "category": category, "amountCents": amount_cents, "note": note})
+
+
+_HEIC_BRANDS = {b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1", b"heif"}
+
+
+def _sniff_receipt(head: bytes) -> str | None:
+    """Same first-bytes check as sniffReceiptType in lib/portal/receipts.ts (the portal checks again)."""
+    if head.startswith(b"%PDF-"):
+        return "application/pdf"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(head) >= 12 and head[4:8] == b"ftyp" and head[8:12].lower() in _HEIC_BRANDS:
+        return "image/heic"
+    return None
+
+
+def _read_receipt(path: str) -> tuple[str, bytes, str]:
+    """A local receipt file as (name, bytes, type). Checked before anything is sent."""
+    if not isinstance(path, str) or not path.strip():
+        raise CarConnectorError("receipt_path must be a local file path")
+    p = Path(os.path.expanduser(path))
+    if not p.is_file():
+        raise CarConnectorError(f"receipt file not found: {p.name}")
+    size = p.stat().st_size
+    if size == 0:
+        raise CarConnectorError(f"{p.name} is empty")
+    if size > RECEIPT_MAX_BYTES:
+        raise CarConnectorError(f"{p.name} is over 10 MB; the portal takes receipts up to 10 MB")
+    raw = p.read_bytes()
+    kind = _sniff_receipt(raw[:16])
+    if kind is None:
+        raise CarConnectorError(f"{p.name} is not a PDF, JPG, PNG or HEIC file")
+    return p.name, raw, kind
+
+
+def _receipt_files(path: str) -> dict:
+    name, raw, kind = _read_receipt(path)
+    return {"file": (name, raw, kind)}
+
+
+def add_expense(car_id: int, entry_date: str, category: str, amount_cents: int,
+                note: str | None = None, receipt_path: str | None = None, transport=None):
+    body = _expense_body(entry_date, category, amount_cents, note, partial=False)
+    url = f"/cars/{_id('car_id', car_id)}/expenses"
+    if receipt_path:
+        # One multipart request: if the portal refuses the file, the expense is not saved either.
+        return request("POST", url, files=_receipt_files(receipt_path), data={"data": json.dumps(body)},
+                       transport=transport)
+    return request("POST", url, body=body, transport=transport)
+
+
+def attach_expense_receipt(car_id: int, expense_id: int, receipt_path: str, transport=None):
+    """Attach (or, full token only, replace) the receipt on an existing car expense."""
+    files = _receipt_files(receipt_path)
+    return request("PUT", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
+                   files=files, data={}, transport=transport)
+
+
+def remove_expense_receipt(car_id: int, expense_id: int, transport=None):
+    return request("DELETE", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
+                   transport=transport)
+
+
+def _save_download(resp: httpx.Response, save_to: str) -> dict:
+    if not isinstance(save_to, str) or not save_to.strip():
+        raise CarConnectorError("save_to must be a local file path")
+    target = Path(os.path.expanduser(save_to))
+    if target.exists():
+        raise CarConnectorError(f"{target} already exists; pick a new file name")
+    if not target.parent.is_dir():
+        raise CarConnectorError(f"folder not found: {target.parent}")
+    target.write_bytes(resp.content)
+    return {"path": str(target), "contentType": resp.headers.get("content-type", ""), "sizeBytes": len(resp.content)}
+
+
+def download_expense_receipt(car_id: int, expense_id: int, save_to: str, transport=None):
+    resp = request("GET", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}/receipt",
+                   raw=True, transport=transport)
+    return _save_download(resp, save_to)
+
+
+def _sniff_car_photo(head: bytes) -> str | None:
+    """Same first-bytes check as sniffCarPhotoType in lib/portal/car-photos.ts (the portal checks again)."""
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if len(head) >= 12 and head[0:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _car_photo_files(path: str) -> dict:
+    """A local car photo as the multipart "file" part. Checked before anything is sent."""
+    if not isinstance(path, str) or not path.strip():
+        raise CarConnectorError("photo_path must be a local file path")
+    p = Path(os.path.expanduser(path))
+    if not p.is_file():
+        raise CarConnectorError(f"photo file not found: {p.name}")
+    size = p.stat().st_size
+    if size == 0:
+        raise CarConnectorError(f"{p.name} is empty")
+    if size > CAR_PHOTO_MAX_BYTES:
+        raise CarConnectorError(f"{p.name} is over 5 MB; the portal takes car photos up to 5 MB")
+    raw = p.read_bytes()
+    kind = _sniff_car_photo(raw[:16])
+    if kind is None:
+        raise CarConnectorError(f"{p.name} is not a JPEG, PNG or WebP photo")
+    return {"file": (p.name, raw, kind)}
+
+
+def upload_car_photo(car_id: int, photo_path: str, transport=None):
+    """Upload or replace a car's photo (full team token)."""
+    files = _car_photo_files(photo_path)
+    return request("PUT", f"/cars/{_id('car_id', car_id)}/photo", files=files, data={}, transport=transport)
+
+
+def remove_car_photo(car_id: int, transport=None):
+    """Remove a car's uploaded photo (full team token); the car shows its static fleet photo again."""
+    return request("DELETE", f"/cars/{_id('car_id', car_id)}/photo", transport=transport)
+
+
+def download_car_photo(car_id: int, save_to: str, transport=None):
+    resp = request("GET", f"/cars/{_id('car_id', car_id)}/photo", raw=True, transport=transport)
+    return _save_download(resp, save_to)
+
+
+def _business_body(name, category, amount_cents, entry_date, note) -> dict:
+    for label, value, cap in (("name", name, BUSINESS_NAME_MAX), ("category", category, BUSINESS_CATEGORY_MAX)):
+        if not isinstance(value, str) or not value.strip():
+            raise CarConnectorError(f"{label} is required")
+        if len(value.strip()) > cap:
+            raise CarConnectorError(f"{label} must be {cap} characters or fewer")
+    if amount_cents is None:
+        raise CarConnectorError("amount_cents is required")
+    _check_cents("amount_cents", amount_cents)
+    if entry_date is None:
+        raise CarConnectorError("entry_date is required")
+    _check_date("entry_date", entry_date)
+    if note is not None and len(note) > BUSINESS_NOTE_MAX:
+        raise CarConnectorError(f"note must be {BUSINESS_NOTE_MAX} characters or fewer")
+    return _clean({"name": name.strip(), "category": category.strip(), "amountCents": amount_cents,
+                   "entryDate": entry_date, "note": note})
+
+
+def add_business_expense(name: str, category: str, amount_cents: int, entry_date: str, note: str | None = None,
+                         receipt_path: str | None = None, transport=None):
+    body = _business_body(name, category, amount_cents, entry_date, note)
+    if receipt_path:
+        return request("POST", "/business-expenses", files=_receipt_files(receipt_path),
+                       data={"data": json.dumps(body)}, transport=transport)
+    return request("POST", "/business-expenses", body=body, transport=transport)
+
+
+def attach_business_expense_receipt(business_expense_id: int, receipt_path: str, transport=None):
+    files = _receipt_files(receipt_path)
+    return request("PUT", f"/business-expenses/{_id('business_expense_id', business_expense_id)}/receipt",
+                   files=files, data={}, transport=transport)
+
+
+def remove_business_expense_receipt(business_expense_id: int, transport=None):
+    return request("DELETE", f"/business-expenses/{_id('business_expense_id', business_expense_id)}/receipt",
+                   transport=transport)
+
+
+def download_business_expense_receipt(business_expense_id: int, save_to: str, transport=None):
+    resp = request("GET", f"/business-expenses/{_id('business_expense_id', business_expense_id)}/receipt",
+                   raw=True, transport=transport)
+    return _save_download(resp, save_to)
+
+
+def update_expense(car_id: int, expense_id: int, entry_date=None, category=None,
+                   amount_cents=None, note=None, transport=None):
+    body = _expense_body(entry_date, category, amount_cents, note, partial=True)
+    if not body:
         raise CarConnectorError("nothing to update")
     return request("PATCH", f"/cars/{_id('car_id', car_id)}/expenses/{_id('expense_id', expense_id)}",
                    body=body, transport=transport)
