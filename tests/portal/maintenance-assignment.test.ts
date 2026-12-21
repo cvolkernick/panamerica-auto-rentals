@@ -52,7 +52,7 @@ describe("maintenance assignment", () => {
     assert.deepEqual(titles, ["Tires"]);
   });
 
-  test("a manager flag is source manager and status reported", async () => {
+  test("a manager flag is source manager and defaults to assigned to that manager", async () => {
     const db = createMemoryD1();
     const carId = await seedCar(db, "M3-TEST", "5YJ3E1EA7MF000053");
     const pat = await seedManager(db, "Pat Manager", "pat.manager@example.com");
@@ -69,9 +69,19 @@ describe("maintenance assignment", () => {
       category: "brakes",
     });
     assert.equal(ok.status, 201, ok.text);
-    const item = ok.data?.item as { source: string; status: string };
+    const item = ok.data?.item as { source: string; status: string; assignedManagerId: number | null };
     assert.equal(item.source, "manager");
-    assert.equal(item.status, "reported");
+    assert.equal(item.status, "assigned");
+    assert.equal(item.assignedManagerId, pat.id);
+    const kept = await call(portalEnv(db, "pat.manager@example.com"), "POST", "/api/portal/manager/cars/" + carId + "/maintenance", {
+      title: "Squeak unassigned",
+      category: "brakes",
+      assignedManagerId: null,
+    });
+    assert.equal(kept.status, 201, kept.text);
+    const unassigned = kept.data?.item as { status: string; assignedManagerId: number | null };
+    assert.equal(unassigned.status, "reported");
+    assert.equal(unassigned.assignedManagerId, null);
   });
 
   test("assignee stays and is flagged after the car is reassigned", async () => {

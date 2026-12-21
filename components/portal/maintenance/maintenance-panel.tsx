@@ -9,6 +9,9 @@ import { MaintenanceForm, blankMaintenanceForm, type MaintenanceFormValues } fro
 import { MaintenanceRow } from "@/components/portal/maintenance/maintenance-row";
 import { MaintenanceSummary } from "@/components/portal/maintenance/maintenance-summary";
 import {
+  createAssigneeBody,
+  createAssigneeOptions,
+  defaultCreateAssignee,
   isTerminal,
   MAINTENANCE_RECORD_EXPENSE_ENABLED,
   maintenanceWriteFeedback,
@@ -113,6 +116,7 @@ export function MaintenancePanelView({
               message={formMessage}
               today={today}
               submitting={false}
+              assigneeOptions={createAssigneeOptions(state.list)}
               onChange={onForm}
               onSubmit={onCreate}
             />
@@ -275,6 +279,7 @@ export function MaintenancePanel({
         rentalImpact: form.rentalImpact,
         dueDate: form.dueDate || null,
         description: form.description || null,
+        ...createAssigneeBody(form.assignedManagerId),
       },
     });
     if (!saved.ok) {
@@ -282,7 +287,8 @@ export function MaintenancePanel({
       setFormMessage("Could not save. Your entry is still in the form.");
       return;
     }
-    setForm(blankMaintenanceForm(today));
+    const current = state.kind === "ready" ? state.list : null;
+    setForm({ ...blankMaintenanceForm(today), assignedManagerId: defaultCreateAssignee(current) });
     setFormErrors({});
     setFormMessage("");
     setAdding(false);
@@ -323,7 +329,13 @@ export function MaintenancePanel({
       viewerUserId={viewerUserId}
       statusMessage={statusMessage}
       stale={stale}
-      onToggleAdd={() => setAdding((value) => !value)}
+      onToggleAdd={() => {
+        if (!adding) {
+          const current = state.kind === "ready" ? state.list : null;
+          setForm((values) => ({ ...values, assignedManagerId: defaultCreateAssignee(current) }));
+        }
+        setAdding((value) => !value);
+      }}
       onForm={setForm}
       onCreate={onCreate}
       onSelect={(id) => setSelectedId(id)}

@@ -47,7 +47,9 @@ describe("maintenance items API", () => {
     assert.equal(flagged.status, 201, flagged.text);
     const flag = flagged.data?.item as { source: string; status: string };
     assert.equal(flag.source, "manager");
-    assert.equal(flag.status, "reported");
+    // Omitted assignedManagerId on a car with a current manager: assigned to that manager.
+    assert.equal(flag.status, "assigned");
+    assert.equal((flagged.data?.item as { assignedManagerId: number }).assignedManagerId, manager.id);
     assert.deepEqual(await moneyCounts(db), before);
   });
 
@@ -87,7 +89,7 @@ describe("maintenance items API", () => {
     const carId = await seedCar(db, "M3-TEST", "5YJ3E1EA7MF000033");
     const manager = await seedManager(db, "Pat Manager", "pat.manager@example.com");
     await assignManager(db, carId, manager.id);
-    const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Tires", category: "tires" });
+    const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Tires", category: "tires", assignedManagerId: null });
     const id = (created.data?.item as { id: number }).id;
     const steps: Array<Record<string, unknown>> = [
       { status: "assigned", assignedManagerId: manager.id, expectedVersion: 1 },

@@ -31,6 +31,7 @@ import {
   maintenanceSchemaReady,
   maintenanceSummary,
   needsRecord,
+  openManagerId,
   parseExpectedVersion,
   parseMaintenanceCreate,
   parseMaintenancePatch,
@@ -367,6 +368,11 @@ async function listItems(
   );
   const capped = capMaintenanceList(sorted);
   const body: MaintenanceListJson = { items: capped.items, summary, truncated: capped.truncated };
+  if (carId !== null) {
+    const current = await currentActiveManager(db, carId);
+    body.currentManagerId = current?.id ?? null;
+    body.currentManagerName = current?.name ?? null;
+  }
   return json(body);
 }
 
@@ -391,6 +397,34 @@ async function getItem(
   return json(body);
 }
 
+/**
+ * Create default: when assignedManagerId is omitted (key absent) and the car has a current active
+ * manager, assign that manager, and default status to assigned when status is also omitted.
+ * An explicit assignedManagerId (including null, which means unassigned) is left as sent.
+ */
+async function withDefaultAssignee(db: PortalD1, value: unknown, carId: number): Promise<unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return value;
+  const body = value as Record<string, unknown>;
+  if ("assignedManagerId" in body) return value;
+  const current = await currentActiveManager(db, carId);
+  if (!current) return value;
+  const next: Record<string, unknown> = { ...body, assignedManagerId: current.id };
+  if (!("status" in body)) next.status = "assigned";
+  return next;
+}
+
+/** The car's open manager, only when that manager can be assigned today (open window, car not retired). */
+async function currentActiveManager(
+  db: PortalD1,
+  carId: number
+): Promise<{ id: number; name: string | null } | null> {
+  const id = await openManagerId(db, carId);
+  if (id === null) return null;
+  if (!(await assigneeManagesCar(db, id, carId))) return null;
+  const row = await db.prepare("SELECT name FROM managers WHERE id = ?").bind(id).first<{ name: string }>();
+  return { id, name: row?.name ?? null };
+}
+
 async function createItem(
   request: Request,
   db: PortalD1,
@@ -407,7 +441,8 @@ async function createItem(
   if (!body.ok) return body.response;
   const today = todayEastern();
   const source = actor.type;
-  const parsed = parseMaintenanceCreate(body.value, source, today, actor.type === "connector" ? actor.agentName : null);
+  const input = await withDefaultAssignee(db, body.value, carId);
+  const parsed = parseMaintenanceCreate(input, source, today, actor.type === "connector" ? actor.agentName : null);
   if (!parsed.ok) return validationError(parsed.fields);
   if (parsed.value.assignedManagerId !== null) {
     const manages = await assigneeManagesCar(db, parsed.value.assignedManagerId, carId);
