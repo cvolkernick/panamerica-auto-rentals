@@ -1,7 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { CalendarDays, Car, CircleDollarSign, FileText, LayoutGrid, Settings } from "lucide-react";
+import { CalendarDays, Car, CheckCircle2, CircleDollarSign, FileText, LayoutGrid, Settings } from "lucide-react";
 
 import { formatMonthLabel } from "@/lib/portal/ledger";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
@@ -11,7 +11,7 @@ import { ownerHref } from "@/lib/portal/owner-app-paths";
  * bar with a scrolling nav on tablet and phone. The public site header/footer are left off these
  * pages (SiteChromeGate). Pages are noindex; /owner/ links in.
  */
-export type OwnerSection = "overview" | "utilization" | "expenses" | "earnings" | "vehicles" | "account";
+export type OwnerSection = "overview" | "utilization" | "expenses" | "earnings" | "vehicles" | "approvals" | "account";
 
 export const OWNER_SECTIONS: { key: OwnerSection; label: string; href: string; Icon: typeof LayoutGrid }[] = [
   { key: "overview", label: "Overview", href: "/owner/", Icon: LayoutGrid },
@@ -19,6 +19,7 @@ export const OWNER_SECTIONS: { key: OwnerSection; label: string; href: string; I
   { key: "expenses", label: "Expenses", href: "/owner/expenses/", Icon: FileText },
   { key: "earnings", label: "Earnings", href: "/owner/earnings/", Icon: CircleDollarSign },
   { key: "vehicles", label: "Vehicles", href: "/owner/vehicle/", Icon: Car },
+  { key: "approvals", label: "Approvals", href: "/owner/approvals/", Icon: CheckCircle2 },
   { key: "account", label: "Account", href: "/owner/account/", Icon: Settings },
 ];
 

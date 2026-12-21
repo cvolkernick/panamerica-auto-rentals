@@ -10,6 +10,7 @@ export const OWNER_APP_PATHS = [
   "/owner/expenses",
   "/owner/utilization",
   "/owner/vehicle",
+  "/owner/approvals",
   "/owner/account",
 ] as const;
 

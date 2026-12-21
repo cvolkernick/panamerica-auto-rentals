@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { OwnerMaintenanceApprovals } from "@/components/portal/owner-maintenance-approvals";
 import { OwnerPortalPage, type OwnerQuery } from "@/components/portal/owner-portal-page";
 import type { OwnerOverviewJson } from "@/lib/portal/owner-analytics-json";
 import type { OwnerYourCostsJson } from "@/lib/portal/owner-costs-store";
@@ -31,7 +32,12 @@ function OverviewWithCosts({ data }: { data: OwnerOverviewJson }) {
     };
   }, [data.month]);
   const costs = loaded && loaded.month === data.month ? loaded.costs : null;
-  return <OwnerOverviewView data={data} yourCosts={costs} />;
+  return (
+    <>
+      <OwnerMaintenanceApprovals compact />
+      <OwnerOverviewView data={data} yourCosts={costs} />
+    </>
+  );
 }
 
 export function OwnerOverview() {

@@ -215,6 +215,55 @@ export type MaintenanceItemJson = {
   updatedAt: string;
   createdByUserId: number;
   updatedByUserId: number;
+  ownerApprovalStatus?: OwnerApprovalStatus | null;
+  ownerApprovalRequestedAt?: string | null;
+  ownerApprovedAt?: string | null;
+  ownerDeclinedAt?: string | null;
+  ownerDeclineReason?: string | null;
+  ownerPaymentConfirmedAt?: string | null;
+};
+
+export type OwnerApprovalStatus =
+  | "pending_owner"
+  | "owner_declined"
+  | "pending_admin_payment"
+  | "paid_ready";
+
+export type MaintenanceApprovalSettingsJson = {
+  ownerApprovalThresholdCents: number;
+  defaultOwnerApprovalThresholdCents: number;
+  updatedAt: string | null;
+  updatedBy: number | null;
+};
+
+export type OwnerMaintenanceApprovalJson = {
+  id: number;
+  carId: number;
+  carLabel: string;
+  title: string;
+  description: string | null;
+  category: import("./maintenance").MaintenanceCategory;
+  priority: import("./maintenance").MaintenancePriority;
+  rentalImpact: import("./maintenance").MaintenanceImpact;
+  maintenanceStatus: import("./maintenance").MaintenanceStatus;
+  vendor: string | null;
+  estimateCents: number | null;
+  dueDate: string | null;
+  scheduledDate: string | null;
+  managerName: string | null;
+  approvalStatus: OwnerApprovalStatus;
+  requestedAt: string;
+  approvedAt: string | null;
+  declinedAt: string | null;
+  declineReason: string | null;
+  paymentConfirmedAt: string | null;
+  version: number;
+};
+
+export type OwnerMaintenanceApprovalListJson = {
+  thresholdCents: number;
+  pending: OwnerMaintenanceApprovalJson[];
+  history: OwnerMaintenanceApprovalJson[];
 };
 
 export type MaintenanceEventJson = {

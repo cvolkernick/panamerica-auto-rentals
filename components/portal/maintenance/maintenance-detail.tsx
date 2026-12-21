@@ -10,10 +10,13 @@ import { MaintenanceActivity } from "@/components/portal/maintenance/maintenance
 import { MaintenanceEditForm } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceLinks } from "@/components/portal/maintenance/maintenance-links";
 import {
+  OWNER_APPROVAL_LABELS,
   editValuesFromItem,
+  ownerApprovalBadgeClass,
   submitMaintenanceEdit,
   type MaintenanceEditValues,
 } from "@/lib/portal/maintenance-display";
+import { formatUsdFromCents } from "@/lib/portal/ledger";
 import type { MaintenanceDetailJson } from "@/lib/portal/types";
 
 const secondaryButton =
@@ -46,6 +49,8 @@ export function MaintenanceDetail({
   const [editMessage, setEditMessage] = useState("");
   const [stale, setStale] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [confirmingPayment, setConfirmingPayment] = useState(false);
+  const [paymentMessage, setPaymentMessage] = useState("");
   const [seenId, setSeenId] = useState(detail.item.id);
   const [seenVersion, setSeenVersion] = useState(detail.item.version);
   if (seenId !== detail.item.id || seenVersion !== detail.item.version) {
@@ -80,6 +85,20 @@ export function MaintenanceDetail({
     if (saved.ok) onChanged();
   }
 
+  async function markPaidReady() {
+    setConfirmingPayment(true);
+    setPaymentMessage("");
+    const saved = await portalRequest(`${apiBase}/maintenance/${detail.item.id}/mark-paid-ready`, {
+      method: "POST",
+    });
+    setConfirmingPayment(false);
+    if (!saved.ok) {
+      setPaymentMessage("Could not confirm payment. Refresh and try again.");
+      return;
+    }
+    onChanged();
+  }
+
   async function saveEdit(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
@@ -110,6 +129,52 @@ export function MaintenanceDetail({
           {editing ? "Close edit" : "Edit item"}
         </Button>
       </div>
+      {detail.item.ownerApprovalStatus ? (
+        <div
+          className="grid gap-2 rounded-lg bg-white/5 p-4 ring-1 ring-white/10"
+          data-owner-approval-panel={detail.item.ownerApprovalStatus}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="font-heading text-xs tracking-[0.14em] text-white/60 uppercase">
+              Owner approval
+            </span>
+            <span
+              className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${ownerApprovalBadgeClass(detail.item.ownerApprovalStatus)}`}
+            >
+              {OWNER_APPROVAL_LABELS[detail.item.ownerApprovalStatus]}
+            </span>
+          </div>
+          {detail.item.estimateCents !== null ? (
+            <p className="text-sm text-white/80">
+              Estimate: <strong className="text-white">{formatUsdFromCents(detail.item.estimateCents)}</strong>
+            </p>
+          ) : null}
+          {detail.item.ownerApprovalStatus === "owner_declined" && detail.item.ownerDeclineReason ? (
+            <p className="text-sm text-white/90" data-detail-decline-reason>
+              <span className="font-semibold text-white">Decline reason:</span> {detail.item.ownerDeclineReason}
+            </p>
+          ) : null}
+          {detail.item.ownerApprovalStatus === "pending_admin_payment" && actor === "admin" ? (
+            <div className="mt-1 flex flex-wrap items-center gap-3">
+              <Button
+                type="button"
+                className="h-10 bg-gold px-4 font-heading text-xs font-bold tracking-[0.16em] text-navy uppercase hover:bg-gold/90"
+                disabled={confirmingPayment}
+                data-mark-paid-ready-btn
+                onClick={markPaidReady}
+              >
+                {confirmingPayment ? "Confirming…" : "Mark Paid & Ready for Service"}
+              </Button>
+              {paymentMessage ? <p className="text-xs text-red-300">{paymentMessage}</p> : null}
+            </div>
+          ) : null}
+          {detail.item.ownerApprovalStatus === "paid_ready" ? (
+            <p className="text-xs text-emerald-200/80">
+              Payment confirmed by admin. Approved and ready for manager service workflow.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
       {editing ? (
         <MaintenanceEditForm
           item={detail.item}
