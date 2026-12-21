@@ -38,6 +38,7 @@ import { isManagerExpensePath, routeManagerExpenses } from "./manager-expense-re
 import type { PortalEnv } from "./env";
 import { managerCarWindows } from "./party-windows";
 import { feeForTrip, nextMonth, tripStatementMonth, type StatementTripInput } from "./statement";
+import { getCarOwnerPromoFirstMonth } from "./db";
 import { expandPaymentTrips } from "./payout-statements";
 import { paymentInputsForTrips } from "./wheelbase-payments";
 import { parseLedgerMonth } from "./validate";
@@ -226,7 +227,10 @@ async function statementJson(
   const bounds = monthBounds(month);
   const scoped = clipWindows(windows, bounds);
   // Rows before the car's ledger start never count (see ledger-start.ts).
-  const ledgerFloor = await carLedgerStart(db, carId);
+  const [ledgerFloor, promoFirstMonth] = await Promise.all([
+    carLedgerStart(db, carId),
+    getCarOwnerPromoFirstMonth(db, carId),
+  ]);
   const counted = clampToLedgerStart(bounds, ledgerFloor);
   const ready = await tripMoneyColumns(db);
   const [trips, expenses] = await Promise.all([
@@ -278,6 +282,7 @@ async function statementJson(
   const lines = expandPaymentTrips(rawTrips, await paymentInputsForTrips(db, rawTrips), {
     today: todayEastern(),
     floor: ledgerFloor,
+    promoFirstMonth,
   });
   const monthLines = lines
     .filter((trip) => tripStatementMonth(trip) === month && trip.startDate < counted.end)
@@ -287,7 +292,7 @@ async function statementJson(
     });
   const tripRows = monthLines
     .map((trip) => {
-      const fee = feeForTrip(trip);
+      const fee = feeForTrip(trip, { promoFirstMonth });
       const deliveryCents = trip.deliveryCents ?? 0;
       const countedDeliveryCents = fee.countsAsIncome ? Math.max(0, deliveryCents) : 0;
       const shareBps = fee.feeCents !== 0 || countedDeliveryCents > 0 ? rateOn(rates, trip.startDate) ?? 0 : 0;

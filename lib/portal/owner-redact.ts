@@ -154,6 +154,8 @@ export function ownerStatementView(data: Statement) {
     month: data.month,
     currentMonth: data.currentMonth,
     ledgerStartDate: data.ledgerStartDate,
+    promoFirstMonth: data.promoFirstMonth,
+    promoApplied: data.promoApplied,
     utilization: data.utilization,
     rules: {
       attribution: data.rules.attribution,
@@ -190,6 +192,8 @@ export function ownerFleetStatementView(data: Fleet) {
     month: data.month,
     open: data.open,
     currentMonth: data.currentMonth,
+    promoFirstMonth: data.promoFirstMonth,
+    promoApplied: data.promoApplied,
     cars: data.cars.map((row) => ({
       carId: row.carId,
       year: row.year,

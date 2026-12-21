@@ -10,6 +10,8 @@ export type OwnerJson = {
   isAdmin: boolean;
   /** The owners.is_admin column. The admin form edits this. */
   storedAdmin: boolean;
+  /** One-time 50% off first-month management fee promo calendar month (YYYY-MM), or null. */
+  promoFirstMonth: string | null;
   createdAt: string;
 };
 

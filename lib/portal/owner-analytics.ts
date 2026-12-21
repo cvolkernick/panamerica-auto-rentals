@@ -101,6 +101,8 @@ export type OwnerDataInput = {
   payments?: ReadonlyMap<string, readonly PaymentInput[]>;
   /** FE-156: car blocks (service / blocked days) for the owner's cars. Absent = no blocks. */
   blocks?: readonly OwnerCarBlock[];
+  /** Owner's one-time 50% first-month promo calendar month (YYYY-MM), or null. */
+  promoFirstMonth?: string | null;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -296,7 +298,11 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
     }));
     // FE-76: same payment-month lines as the owner statement (statement-store), clipped to the window.
     const statementTrips = input.payments
-      ? expandPaymentTrips(tripInputs, input.payments, { today, floor: car.ledgerStart }).filter((trip) => {
+      ? expandPaymentTrips(tripInputs, input.payments, {
+          today,
+          floor: car.ledgerStart,
+          promoFirstMonth: input.promoFirstMonth ?? null,
+        }).filter((trip) => {
           const date = tripStatementDate(trip);
           return date >= car.ledgerStart && (!car.windowEnd || date < car.windowEnd);
         })
@@ -327,7 +333,14 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       trips,
       expenses,
       blocks,
-      statements: buildStatements({ trips: statementTrips, expenses: expenseInputs, payouts: [], lastMonth, currentMonth }),
+      statements: buildStatements({
+        trips: statementTrips,
+        expenses: expenseInputs,
+        payouts: [],
+        lastMonth,
+        currentMonth,
+        promoFirstMonth: input.promoFirstMonth ?? null,
+      }),
       incomeTrips: trips.map((trip) => ({
         startDate: trip.startDate,
         endDate: trip.endDate,

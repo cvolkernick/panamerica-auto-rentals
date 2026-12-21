@@ -21,6 +21,20 @@ export const FEE_TIERS = [
   { label: "Over 21 days", minDays: 22, maxDays: Number.POSITIVE_INFINITY, bps: 1000 },
 ] as const;
 
+/** First-month owner promo tiers: 50% off standard trip-length tiers, in basis points. */
+export const PROMO_FEE_TIERS = [
+  { label: "Under 7 days", minDays: 0, maxDays: 6, bps: 1000 },
+  { label: "7 to 21 days", minDays: 7, maxDays: 21, bps: 750 },
+  { label: "Over 21 days", minDays: 22, maxDays: Number.POSITIVE_INFINITY, bps: 500 },
+] as const;
+
+const PROMO_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/** True when `month` matches the owner's first-month 50% promo calendar month (YYYY-MM). */
+export function isPromoMonth(month: string, promoFirstMonth?: string | null): boolean {
+  return typeof promoFirstMonth === "string" && PROMO_MONTH_RE.test(promoFirstMonth) && month === promoFirstMonth;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function isoDateUtc(date: string): number | null {
@@ -46,11 +60,14 @@ export function tripLengthDays(startDate: string, endDate: string | null): numbe
   return days < 1 ? 1 : days;
 }
 
-/** Fee rate in basis points. Exactly 7 and exactly 21 days are both in the 15% tier. */
-export function feeRateBps(days: number): number {
-  if (days < 7) return 2000;
-  if (days <= 21) return 1500;
-  return 1000;
+/**
+ * Fee rate in basis points. Exactly 7 and exactly 21 days are both in the 15% tier.
+ * When `promo` is true (owner's first-month 50% promo), rates are halved: 1000 / 750 / 500 bps.
+ */
+export function feeRateBps(days: number, promo = false): number {
+  if (days < 7) return promo ? 1000 : 2000;
+  if (days <= 21) return promo ? 750 : 1500;
+  return promo ? 500 : 1000;
 }
 
 /**
@@ -172,13 +189,17 @@ export type MonthStatement = {
   adjustments?: MonthAdjustment[];
 };
 
-export function feeForTrip(trip: StatementTripInput): StatementTrip {
+export function feeForTrip(
+  trip: StatementTripInput,
+  options?: { promoFirstMonth?: string | null }
+): StatementTrip {
   const days = tripLengthDays(trip.startDate, trip.endDate);
+  const promo = isPromoMonth(tripStatementMonth(trip), options?.promoFirstMonth);
   if (trip.feeCentsOverride !== undefined) {
-    const bps = trip.feeRateBpsOverride ?? feeRateBps(days);
+    const bps = trip.feeRateBpsOverride ?? feeRateBps(days, promo);
     return { ...trip, days, feeRateBps: bps, feeCents: trip.countsAsIncome ? trip.feeCentsOverride : 0 };
   }
-  const bps = feeRateBps(days);
+  const bps = feeRateBps(days, promo);
   const feeCents = trip.countsAsIncome ? managementFeeCents(feeBaseCents(trip), bps) : 0;
   return { ...trip, days, feeRateBps: bps, feeCents };
 }
@@ -230,6 +251,8 @@ export function buildStatements(input: {
   currentMonth: string;
   /** FE-76 month-lock lines. Each one is added to its month's income and listed on that month. */
   adjustments?: readonly MonthAdjustment[];
+  /** Owner's one-time 50% first-month promo calendar month (YYYY-MM), or null/undefined when none. */
+  promoFirstMonth?: string | null;
 }): MonthStatement[] {
   const months = new Set<string>();
   // A trip that does not count as income (Booked, In-progress) never opens a month beyond the
@@ -251,7 +274,7 @@ export function buildStatements(input: {
   for (let month = first; month <= last; month = nextMonth(month)) {
     const trips = input.trips
       .filter((trip) => tripStatementMonth(trip) === month)
-      .map(feeForTrip);
+      .map((trip) => feeForTrip(trip, { promoFirstMonth: input.promoFirstMonth }));
     const expenses = input.expenses.filter((expense) => monthOf(expense.entryDate) === month);
     const payouts = input.payouts.filter((payout) => payout.periodMonth === month);
     const adjustments = (input.adjustments ?? []).filter((row) => row.month === month);

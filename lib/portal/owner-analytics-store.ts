@@ -10,6 +10,7 @@
  * Optional schema is read defensively, like the rest of the portal: before migration 0011 the
  * ledger start is the code default; before 0018 no expense has a receipt.
  */
+import { getOwnerPromoFirstMonth } from "./db";
 import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import type { PortalD1 } from "./d1";
 import { utilizationBlocksForCars } from "./car-blocks";
@@ -240,17 +241,22 @@ export function ownedPayoutRows(
 }
 
 /** One owner's cars, trips, expenses and payouts. Four queries (five before migration 0018). */
-export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<OwnerDataInput> {
+export async function loadOwnerData(
+  db: PortalD1,
+  ownerId: number,
+  knownPromoFirstMonth?: string | null
+): Promise<OwnerDataInput> {
   const windows = await ownerCarWindows(db, ownerId);
   if (windows.length === 0) return { cars: [], trips: [], expenses: [], payouts: [] };
   const cars = await loadCars(db, windows);
   const ids = [...new Set(windows.map((w) => w.carId))];
   const floor = windows.map((w) => w.start).sort()[0];
-  const [allTrips, allExpenses, allPayouts, repaymentRows] = await Promise.all([
+  const [allTrips, allExpenses, allPayouts, repaymentRows, promoFirstMonth] = await Promise.all([
     loadTrips(db, ids, floor),
     loadExpenses(db, ids, floor),
     loadPayouts(db, ownerId, ids, floor),
     listOwnerRepayments(db, ownerId),
+    knownPromoFirstMonth !== undefined ? Promise.resolve(knownPromoFirstMonth) : getOwnerPromoFirstMonth(db, ownerId),
   ]);
   const carIds = new Set(ids);
   assertOwned(carIds, allTrips);
@@ -305,6 +311,6 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
   );
   // Owner repayments (0022) are the owner's own entries; they count in the pooled balance.
   return repaymentRows
-    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments, blocks }
-    : { cars, trips, expenses, payouts, payments, blocks };
+    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments, blocks, promoFirstMonth }
+    : { cars, trips, expenses, payouts, payments, blocks, promoFirstMonth };
 }
