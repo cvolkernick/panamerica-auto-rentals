@@ -1,4 +1,13 @@
-import { categoryLabel, nextStatuses, showDoNotRent, statusPrompt, STATUS_LABELS, type MaintenanceStatus } from "@/lib/portal/maintenance-display";
+import {
+  OWNER_APPROVAL_LABELS,
+  categoryLabel,
+  nextStatuses,
+  ownerApprovalBadgeClass,
+  showDoNotRent,
+  statusPrompt,
+  STATUS_LABELS,
+  type MaintenanceStatus,
+} from "@/lib/portal/maintenance-display";
 import type { MaintenanceItemJson } from "@/lib/portal/types";
 
 export function MaintenanceRow({
@@ -34,7 +43,20 @@ export function MaintenanceRow({
           {item.assigneeName ? item.assigneeName : "Unassigned"}
           {item.assigneeDrift ? " · assignee no longer manages this car" : ""}
         </span>
+        {item.ownerApprovalStatus ? (
+          <span
+            className={`rounded-full px-2 py-1 ${ownerApprovalBadgeClass(item.ownerApprovalStatus)}`}
+            data-owner-approval-badge={item.ownerApprovalStatus}
+          >
+            {OWNER_APPROVAL_LABELS[item.ownerApprovalStatus]}
+          </span>
+        ) : null}
       </p>
+      {item.ownerApprovalStatus === "owner_declined" && item.ownerDeclineReason ? (
+        <p className="mt-2 rounded-md bg-red/15 px-3 py-2 text-sm text-white/90 ring-1 ring-red/30" data-owner-decline-reason>
+          <span className="font-semibold text-white">Owner decline reason:</span> {item.ownerDeclineReason}
+        </p>
+      ) : null}
       {item.dueDate ? <p className="mt-2 text-sm text-white/60">Due {item.dueDate}</p> : null}
       {options.length > 0 ? (
         <label className="mt-3 block text-sm text-white/70">

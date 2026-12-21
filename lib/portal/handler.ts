@@ -39,6 +39,10 @@ import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCs
 import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
 import { routeAdminMaintenance } from "./maintenance-routes";
+import {
+  routeAdminMaintenanceSettings,
+  routeOwnerMaintenanceApprovals,
+} from "./owner-maintenance-approval";
 import { isManagerPath, routeManager } from "./manager-view";
 import { accountRoleMap, grantOwnerRole } from "./owner-role";
 import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-price";
@@ -262,6 +266,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id);
   if (ownerAnalytics) return ownerAnalytics;
 
+  const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, auth.owner.id);
+  if (ownerMaintenanceApprovals) return ownerMaintenanceApprovals;
+
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
   if (ownedCar) {
     if (method !== "GET" && method !== "PATCH") return methodNotAllowed("GET, PATCH");
@@ -397,6 +404,9 @@ async function routeAdmin(
   method: string,
   actorId: number
 ): Promise<Response> {
+  const maintenanceSettings = await routeAdminMaintenanceSettings(request, db, path, method, actorId);
+  if (maintenanceSettings) return maintenanceSettings;
+
   const maintenance = await routeAdminMaintenance(request, db, path, method, actorId);
   if (maintenance) return maintenance;
 

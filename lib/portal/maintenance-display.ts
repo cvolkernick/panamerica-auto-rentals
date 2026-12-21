@@ -167,6 +167,7 @@ export type MaintenanceListFilters = {
   managerId?: string;
   assignedManagerId?: string;
   rentalImpact?: string;
+  ownerApprovalStatus?: string;
   overdue?: boolean;
   needsRecord?: boolean;
   assignedToMe?: boolean;
@@ -175,7 +176,15 @@ export type MaintenanceListFilters = {
 /** Query string for the maintenance list routes. Empty values are omitted. */
 export function maintenanceListQuery(filters: MaintenanceListFilters): string {
   const params = new URLSearchParams();
-  for (const key of ["status", "priority", "carId", "managerId", "assignedManagerId", "rentalImpact"] as const) {
+  for (const key of [
+    "status",
+    "priority",
+    "carId",
+    "managerId",
+    "assignedManagerId",
+    "rentalImpact",
+    "ownerApprovalStatus",
+  ] as const) {
     const value = filters[key];
     if (value) params.set(key, value);
   }
@@ -484,4 +493,43 @@ export function createAssigneeOptions(
   const id = current?.currentManagerId ?? null;
   if (id !== null) options.push({ id: String(id), label: current?.currentManagerName ?? "Manager " + id });
   return options;
+}
+
+export const OWNER_APPROVAL_LABELS: Record<import("./types").OwnerApprovalStatus, string> = {
+  pending_owner: "Awaiting owner approval",
+  owner_declined: "Owner declined",
+  pending_admin_payment: "Owner approved · awaiting payment",
+  paid_ready: "Paid & ready for service",
+};
+
+export function ownerApprovalBadgeClass(status: import("./types").OwnerApprovalStatus): string {
+  if (status === "paid_ready") return "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/30";
+  if (status === "owner_declined") return "bg-red/30 text-white ring-1 ring-red/50";
+  if (status === "pending_admin_payment") return "bg-gold/25 text-gold ring-1 ring-gold/40";
+  return "bg-gold/15 text-gold ring-1 ring-gold/30";
+}
+
+export function validateDeclineReasonInput(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return "A decline reason is required.";
+  if (trimmed.length > 500) return "Keep the decline reason at 500 characters or fewer.";
+  return null;
+}
+
+export function formatThresholdDollars(cents: number): string {
+  return (cents / 100).toFixed(2);
+}
+
+export function parseThresholdDollarsInput(
+  raw: string
+): { ok: true; cents: number } | { ok: false; error: string } {
+  const cleaned = raw.trim().replace(/^\$/, "").replace(/,/g, "");
+  if (!/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+    return { ok: false, error: "Enter a valid dollar amount (for example 300 or 250.00)." };
+  }
+  const cents = Math.round(Number(cleaned) * 100);
+  if (!Number.isSafeInteger(cents) || cents < 0 || cents > 5000000) {
+    return { ok: false, error: "Enter an amount between $0.00 and the maximum allowed threshold." };
+  }
+  return { ok: true, cents };
 }

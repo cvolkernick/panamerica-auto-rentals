@@ -53,6 +53,14 @@ import {
 import { managerCarWindows, writableWindow, type PartyCarWindow } from "./party-windows";
 import { teamActorId } from "./team-store";
 import { canOpenReceipt } from "./receipts";
+import {
+  OWNER_APPROVAL_STATUSES,
+  confirmOwnerMaintenancePayment,
+  loadApprovalMap,
+  loadSingleApproval,
+  syncOwnerApprovalForItem,
+  type OwnerApprovalRow,
+} from "./owner-maintenance-approval";
 import type {
   MaintenanceDetailJson,
   MaintenanceEventJson,
@@ -146,6 +154,7 @@ type ListFilter = {
   overdue: boolean;
   needsRecord: boolean;
   assignedToMe: boolean;
+  ownerApprovalStatus: import("./types").OwnerApprovalStatus | null;
 };
 
 const ITEM_FROM = `FROM maintenance_items i
@@ -183,7 +192,7 @@ function isMaintenancePath(prefix: string, path: string): boolean {
   return (
     path === `${prefix}/maintenance` ||
     new RegExp(
-      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|links(?:/[1-9]\\d*)?|record-expense))?$`
+      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready))?$`
     ).test(path) ||
     new RegExp(`^${prefix}/cars/[1-9]\\d*/maintenance$`).test(path)
   );
@@ -270,7 +279,8 @@ type PathMatch =
   | { kind: "reopen"; itemId: number }
   | { kind: "links"; itemId: number }
   | { kind: "unlink"; itemId: number; linkId: number }
-  | { kind: "record-expense"; itemId: number };
+  | { kind: "record-expense"; itemId: number }
+  | { kind: "mark-paid-ready"; itemId: number };
 
 function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (path === `${prefix}/maintenance`) return { kind: "list" };
@@ -284,6 +294,8 @@ function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (links) return { kind: "links", itemId: Number(links[1]) };
   const recorded = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/record-expense$`).exec(path);
   if (recorded) return { kind: "record-expense", itemId: Number(recorded[1]) };
+  const paidReady = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/mark-paid-ready$`).exec(path);
+  if (paidReady) return { kind: "mark-paid-ready", itemId: Number(paidReady[1]) };
   const item = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)$`).exec(path);
   if (item) return { kind: "item", itemId: Number(item[1]) };
   const car = new RegExp(`^${prefix}/cars/([1-9]\\d*)/maintenance$`).exec(path);
@@ -329,6 +341,11 @@ async function dispatch(
     if (method !== "POST") return methodNotAllowed("POST");
     return recordExpense(request, db, match.itemId, actor);
   }
+  if (match.kind === "mark-paid-ready") {
+    if (actor.type !== "admin") return json({ error: "not_found" }, 404);
+    if (method !== "POST") return methodNotAllowed("POST");
+    return markPaidReady(db, match.itemId, actor);
+  }
   if (method === "GET" || method === "HEAD") return getItem(db, match.itemId, actor, managerCars);
   if (method === "PATCH") return patchItem(request, db, match.itemId, actor, managerCars);
   return methodNotAllowed("GET, PATCH");
@@ -353,8 +370,13 @@ async function listItems(
   }
   const rows = await loadItems(db, managerCars, carId);
   const today = todayEastern();
-  const totals = await loadLinkedTotals(db);
-  const all = rows.map((row) => itemJson(row, today, totals.get(Number(row.id)) ?? 0));
+  const [totals, approvals] = await Promise.all([
+    loadLinkedTotals(db),
+    loadApprovalMap(db, rows.map((row) => Number(row.id))),
+  ]);
+  const all = rows.map((row) =>
+    itemJson(row, today, totals.get(Number(row.id)) ?? 0, approvals.get(Number(row.id)) ?? null)
+  );
   const summary = maintenanceSummary(rows.map(rowSummary), today);
   const filtered = all.filter((item) => matchesFilter(item, filter, actor));
   const sorted = triageSort(
@@ -385,11 +407,14 @@ async function getItem(
   const row = await loadItem(db, itemId);
   if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
   const today = todayEastern();
-  const events = await loadEvents(db, itemId);
-  const links = await loadLinks(db, itemId, actor);
+  const [events, links, approval] = await Promise.all([
+    loadEvents(db, itemId),
+    loadLinks(db, itemId, actor),
+    loadSingleApproval(db, itemId),
+  ]);
   const total = linkedTotalCents(links.map(linkAmount));
   const body: MaintenanceDetailJson = {
-    item: itemJson(row, today, total),
+    item: itemJson(row, today, total, approval),
     events,
     links,
     linkedTotalCents: total,
@@ -461,9 +486,19 @@ async function createItem(
   if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
   const results = await runBatch(db, [insertItemStatement(db, carId, parsed.value, built.event), insertEventAfterCreate(db, built.event)]);
   const id = Number((results[0] as { meta?: { last_row_id?: number } } | undefined)?.meta?.last_row_id ?? 0);
-  const row = await loadItem(db, id);
+  await syncOwnerApprovalForItem(db, {
+    itemId: id,
+    carId,
+    status: parsed.value.status,
+    estimateCents: parsed.value.estimateCents,
+    previousEstimateCents: null,
+    actorType: actor.type,
+    actorUserId: actor.userId,
+    now: built.event.at,
+  });
+  const [row, approval] = await Promise.all([loadItem(db, id), loadSingleApproval(db, id)]);
   if (!row) return json({ error: "server_error" }, 500);
-  return json({ item: itemJson(row, today) }, 201);
+  return json({ item: itemJson(row, today, 0, approval) }, 201);
 }
 
 async function patchItem(
@@ -518,9 +553,40 @@ async function patchItem(
     const again = await loadItem(db, itemId);
     return again ? stale(again) : json({ error: "not_found" }, 404);
   }
-  const saved = await loadItem(db, itemId);
+  await syncOwnerApprovalForItem(db, {
+    itemId,
+    carId: Number(row.car_id),
+    status: next.status,
+    estimateCents: next.estimateCents,
+    previousEstimateCents: current.estimateCents,
+    actorType: actor.type,
+    actorUserId: actor.userId,
+    now: built.event.at,
+  });
+  const [saved, approval] = await Promise.all([loadItem(db, itemId), loadSingleApproval(db, itemId)]);
   if (!saved) return json({ error: "server_error" }, 500);
-  return json({ item: itemJson(saved, today) });
+  return json({ item: itemJson(saved, today, 0, approval) });
+}
+
+async function markPaidReady(
+  db: PortalD1,
+  itemId: number,
+  actor: Extract<MaintenanceActor, { type: "admin" }>
+): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row) return json({ error: "not_found" }, 404);
+  const confirmed = await confirmOwnerMaintenancePayment(
+    db,
+    itemId,
+    Number(row.car_id),
+    Number(row.version),
+    actor.userId
+  );
+  if (!confirmed.ok) return confirmed.response;
+  const today = todayEastern();
+  const [saved, approval] = await Promise.all([loadItem(db, itemId), loadSingleApproval(db, itemId)]);
+  if (!saved) return json({ error: "server_error" }, 500);
+  return json({ item: itemJson(saved, today, 0, approval) });
 }
 
 async function addNote(
@@ -651,10 +717,25 @@ function parseListFilter(url: URL): { ok: true; value: ListFilter } | { ok: fals
   }
   const priority = optionalEnum(params.get("priority"), MAINTENANCE_PRIORITIES, "priority", "priority", fields);
   const rentalImpact = optionalEnum(params.get("rentalImpact"), MAINTENANCE_IMPACTS, "rentalImpact", "rental impact", fields);
+  const ownerApprovalStatus = optionalEnum(
+    params.get("ownerApprovalStatus"),
+    OWNER_APPROVAL_STATUSES,
+    "ownerApprovalStatus",
+    "owner approval status",
+    fields
+  );
   const carId = optionalId(params.get("carId"), "carId", fields);
   const managerId = optionalId(params.get("managerId"), "managerId", fields);
   const assignedManagerId = optionalId(params.get("assignedManagerId"), "assignedManagerId", fields);
-  if (Object.keys(fields).length > 0 || priority === undefined || rentalImpact === undefined || carId === undefined || managerId === undefined || assignedManagerId === undefined) {
+  if (
+    Object.keys(fields).length > 0 ||
+    priority === undefined ||
+    rentalImpact === undefined ||
+    ownerApprovalStatus === undefined ||
+    carId === undefined ||
+    managerId === undefined ||
+    assignedManagerId === undefined
+  ) {
     return { ok: false, fields };
   }
   return {
@@ -669,6 +750,7 @@ function parseListFilter(url: URL): { ok: true; value: ListFilter } | { ok: fals
       overdue: params.get("overdue") === "1",
       needsRecord: params.get("needsRecord") === "1",
       assignedToMe: params.get("assignedToMe") === "1",
+      ownerApprovalStatus,
     },
   };
 }
@@ -713,6 +795,7 @@ function matchesFilter(item: MaintenanceItemJson, filter: ListFilter, actor: Mai
   if (filter.overdue && !item.overdue) return false;
   if (filter.needsRecord && !item.needsRecord) return false;
   if (filter.assignedToMe && actor.type === "manager" && item.assignedManagerId !== actor.managerId) return false;
+  if (filter.ownerApprovalStatus && item.ownerApprovalStatus !== filter.ownerApprovalStatus) return false;
   return true;
 }
 
@@ -815,7 +898,12 @@ async function loadLinkedTotals(db: PortalD1): Promise<Map<number, number>> {
   return totals;
 }
 
-function itemJson(row: ItemRow, today: string, linkedTotal = 0): MaintenanceItemJson {
+function itemJson(
+  row: ItemRow,
+  today: string,
+  linkedTotal = 0,
+  approval: OwnerApprovalRow | null = null
+): MaintenanceItemJson {
   const draft = draftOf(row);
   const activeLinks = Number(row.active_links ?? 0);
   const record = needsRecord({
@@ -863,6 +951,12 @@ function itemJson(row: ItemRow, today: string, linkedTotal = 0): MaintenanceItem
     updatedAt: row.updated_at,
     createdByUserId: Number(row.created_by),
     updatedByUserId: Number(row.updated_by),
+    ownerApprovalStatus: approval?.status ?? null,
+    ownerApprovalRequestedAt: approval?.requested_at ?? null,
+    ownerApprovedAt: approval?.owner_approved_at ?? null,
+    ownerDeclinedAt: approval?.owner_declined_at ?? null,
+    ownerDeclineReason: approval?.owner_decline_reason ?? null,
+    ownerPaymentConfirmedAt: approval?.admin_payment_confirmed_at ?? null,
   };
 }
 
