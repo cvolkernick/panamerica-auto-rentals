@@ -82,6 +82,9 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_list_car_blocks", access: "read", summary: "List a car's service and blocked date ranges (full, read or expense token)." },
   { name: "panam_create_car_block", access: "write", summary: "Full token: mark days on a car as service or blocked, optionally linked to a maintenance item. Shown on the utilization calendars." },
   { name: "panam_delete_car_block", access: "write", summary: "Full token: remove one service or blocked date range from a car." },
+  { name: "panam_list_owners", access: "read", summary: "Full token: list owner profiles (id, name, email, created date). No payout, bank, tax, W-9 or password data." },
+  { name: "panam_get_owner", access: "read", summary: "Full token: read one owner's profile by id." },
+  { name: "panam_update_owner", access: "write", summary: "Full token: rename an owner. Only the name can change; email, roles and payout data cannot." },
   {
     name: "panam_propose_expense_batch",
     access: "write",

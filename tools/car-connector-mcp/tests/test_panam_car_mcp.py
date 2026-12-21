@@ -1225,3 +1225,63 @@ def test_car_block_portal_errors_are_explained():
 def test_car_block_tools_are_registered():
     for name in ("panam_list_car_blocks", "panam_create_car_block", "panam_delete_car_block"):
         assert name in pm.TOOL_NAMES
+
+
+# ---- Owner profiles ---------------------------------------------------------------------------
+
+
+def test_list_owners_gets_the_team_owners_route_with_team_token():
+    seen = []
+    out = pm.list_owners(transport=_transport(body={"owners": [{"id": 7, "name": "Nestor Soto"}]}, seen=seen))
+    assert out == {"owners": [{"id": 7, "name": "Nestor Soto"}]}
+    req = seen[0]
+    assert req.method == "GET"
+    assert str(req.url) == "https://portal.test/api/portal/team/owners"
+    assert req.headers["authorization"] == f"Bearer {TOKEN}"
+    assert req.headers["x-agent-name"] == "Forge %E2%9A%A1"
+
+
+def test_get_owner_reads_one_profile():
+    seen = []
+    pm.get_owner(7, transport=_transport(body={"owner": {"id": 7}}, seen=seen))
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/owners/7"
+    for bad in (0, -1, True, "7"):
+        with pytest.raises(pm.CarConnectorError):
+            pm.get_owner(bad, transport=_transport(seen=seen))
+    assert len(seen) == 1
+
+
+def test_update_owner_patches_only_the_trimmed_name():
+    seen = []
+    pm.update_owner(7, "  Nestor   Soto-Gonzalez ", transport=_transport(body={"owner": {}}, seen=seen))
+    req = seen[0]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/portal/team/owners/7"
+    assert json.loads(req.content) == {"name": "Nestor Soto-Gonzalez"}
+
+
+def test_update_owner_rejects_bad_input_before_sending():
+    seen = []
+    for kwargs in ({}, {"name": None}, {"name": ""}, {"name": "   "}, {"name": 42}, {"name": "x" * 121}):
+        with pytest.raises(pm.CarConnectorError):
+            pm.update_owner(7, transport=_transport(seen=seen), **kwargs)
+    with pytest.raises(pm.CarConnectorError):
+        pm.update_owner(0, "Name", transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_owner_profile_portal_errors_surface():
+    with pytest.raises(pm.CarConnectorError):
+        pm.get_owner(999, transport=_transport(404, {"error": "not_found"}))
+    with pytest.raises(pm.CarConnectorError):
+        pm.update_owner(7, "Name", transport=_transport(403, {"error": "forbidden", "reason": "owner_profile_scope"}))
+
+
+def test_owner_profile_tools_are_registered_and_payout_tools_unchanged():
+    server = pm.build_server()
+    names = {t.name for t in asyncio.run(server.list_tools())}
+    for name in ("panam_list_owners", "panam_get_owner", "panam_update_owner"):
+        assert name in names
+    assert {n for n in names if "payout" in n} == {"panam_record_owner_payout"}
+    assert not any("delete_owner" in n or "create_owner" in n for n in names)

@@ -1195,6 +1195,34 @@ def delete_car_block(car_id: int, block_id: int, transport=None):
     return request("DELETE", f"/cars/{_id('car_id', car_id)}/blocks/{_id('block_id', block_id)}", transport=transport)
 
 
+# ---- Owner profiles (full team token) --------------------------------------------------------------
+
+OWNER_NAME_MAX = 120
+
+
+def list_owners(transport=None):
+    """List owner profiles: id, name, email (read-only), createdAt (full team token)."""
+    return request("GET", "/owners", transport=transport)
+
+
+def get_owner(owner_id: int, transport=None):
+    """One owner's profile by id (full team token)."""
+    return request("GET", f"/owners/{_id('owner_id', owner_id)}", transport=transport)
+
+
+def update_owner(owner_id: int, name: str | None = None, transport=None):
+    """Rename an owner (full team token). Only name can change; email, roles and payout data cannot."""
+    oid = _id("owner_id", owner_id)
+    if name is None:
+        raise CarConnectorError("nothing to update: pass name")
+    if not isinstance(name, str):
+        raise CarConnectorError("name must be text")
+    clean = " ".join(name.split())
+    if not clean or len(clean) > OWNER_NAME_MAX:
+        raise CarConnectorError(f"name must be 1 to {OWNER_NAME_MAX} characters")
+    return request("PATCH", f"/owners/{oid}", body={"name": clean}, transport=transport)
+
+
 TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
@@ -1203,6 +1231,7 @@ TOOL_NAMES = (
     "panam_remove_business_expense_receipt", "panam_download_business_expense_receipt",
     "panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo",
     "panam_list_car_blocks", "panam_create_car_block", "panam_delete_car_block",
+    "panam_list_owners", "panam_get_owner", "panam_update_owner",
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
@@ -1635,6 +1664,23 @@ def build_server():
     def panam_unlink_maintenance(item_id: int, link_id: int) -> dict:
         """Soft-unlink a record. The expense or request line is not deleted."""
         return unlink_maintenance(item_id, link_id)
+
+    @mcp.tool()
+    def panam_list_owners() -> dict:
+        """Full team token only: list owner profiles. { owners: [{ id, name, email, createdAt }] }. Profile fields
+        only: no payout, bank, tax, W-9 or password data. email is read-only (it is the owner's sign-in identity)."""
+        return list_owners()
+
+    @mcp.tool()
+    def panam_get_owner(owner_id: int) -> dict:
+        """Full team token only: one owner's profile. { owner: { id, name, email, createdAt } }. 404 if unknown."""
+        return get_owner(owner_id)
+
+    @mcp.tool()
+    def panam_update_owner(owner_id: int, name: str) -> dict:
+        """Full team token only: rename an owner (for example fix a spelling). name is trimmed, 1-120 characters.
+        Cannot change email, admin/owner roles, payout, bank, tax or W-9 data. Returns { owner: {...} }."""
+        return update_owner(owner_id, name)
 
     return mcp
 

@@ -28,6 +28,9 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_list_car_blocks(car_id, from_date?, to_date?)` | `GET /cars/:id/blocks?from=&to=` (full, read or expense token) | read |
 | `panam_create_car_block(car_id, start_date, end_date?, kind?, reason?, note?, maintenance_item_id?)` | `POST /cars/:id/blocks` (full token; kind service or blocked; end_date defaults to start_date) | write |
 | `panam_delete_car_block(car_id, block_id)` | `DELETE /cars/:id/blocks/:blockId` (full token) | write |
+| `panam_list_owners()` | `GET /owners` (full token; profile fields: id, name, email, createdAt) | read |
+| `panam_get_owner(owner_id)` | `GET /owners/:id` (full token) | read |
+| `panam_update_owner(owner_id, name)` | `PATCH /owners/:id` (full token; only `name` is editable) | write |
 | `panam_update_expense(car_id, expense_id, ...)` | `PATCH /cars/:id/expenses/:eid` | write |
 | `panam_delete_expense(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid` (connector-created rows only) | write |
 | `panam_list_income(car_id, month?)` | `GET /cars/:id/income` | read |
