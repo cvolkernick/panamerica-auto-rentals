@@ -25,6 +25,9 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_upload_car_photo(car_id, photo_path)` | `PUT /cars/:id/photo` (full token; JPEG, PNG or WebP, <=5 MB; upload or replace) | write |
 | `panam_remove_car_photo(car_id)` | `DELETE /cars/:id/photo` (full token) | write |
 | `panam_download_car_photo(car_id, save_to)` | `GET /cars/:id/photo` (full, read or expense token) | read |
+| `panam_list_car_blocks(car_id, from_date?, to_date?)` | `GET /cars/:id/blocks?from=&to=` (full, read or expense token) | read |
+| `panam_create_car_block(car_id, start_date, end_date?, kind?, reason?, note?, maintenance_item_id?)` | `POST /cars/:id/blocks` (full token; kind service or blocked; end_date defaults to start_date) | write |
+| `panam_delete_car_block(car_id, block_id)` | `DELETE /cars/:id/blocks/:blockId` (full token) | write |
 | `panam_update_expense(car_id, expense_id, ...)` | `PATCH /cars/:id/expenses/:eid` | write |
 | `panam_delete_expense(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid` (connector-created rows only) | write |
 | `panam_list_income(car_id, month?)` | `GET /cars/:id/income` | read |

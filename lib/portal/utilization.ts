@@ -181,7 +181,10 @@ export function utilizationDetail(item: Pick<Utilization, "bookedDays" | "availa
 /** A hold on the car that is not a rental. Both kinds render as the calendar's service state. */
 export type UtilizationBlockKind = "service" | "blocked";
 
-/** Inclusive YYYY-MM-DD range. There is no block table yet, so callers pass none (service days 0). */
+/**
+ * Inclusive YYYY-MM-DD range. Loaded from car_blocks (migration 0044) by the admin and owner views;
+ * before that migration, or when no blocks exist, callers pass none (service days 0).
+ */
 export type UtilizationBlock = { startDate: string; endDate: string; kind: UtilizationBlockKind };
 
 /** A trip with the money fields ADR needs. `taxCents` and `deliveryCents` are pass-through, not owner income. */
@@ -197,8 +200,9 @@ export type IncomeTrip = UtilizationTrip & {
 /**
  * "reserved" is only produced by withReservedDays (an upcoming reservation on a day after today).
  * carUtilizationDetail never emits it, so existing callers keep their outputs.
+ * "blocked" (FE-156) is a calendar block of kind "blocked"; it is only emitted when such a block exists.
  */
-export type CalendarDayState = "booked" | "service" | "available" | "future" | "reserved" | "out_of_window";
+export type CalendarDayState = "booked" | "service" | "blocked" | "available" | "future" | "reserved" | "out_of_window";
 export type CalendarDay = { date: string; state: CalendarDayState };
 
 function isoFromDayNumber(day: number): string {
@@ -240,6 +244,32 @@ export function bookedDaySet(trips: readonly UtilizationTrip[], window: Utilizat
     for (let day = Math.max(range.first, first); day <= Math.min(range.last, last); day += 1) days.add(day);
   }
   return days;
+}
+
+/**
+ * Block day numbers for the calendar, split by kind, over the whole displayed month (days after today
+ * included, so an upcoming service day shows). Booked days are removed (a booked day always wins); a day
+ * covered by both a service and a blocked block shows as service. Days before the ledger start are removed.
+ */
+export function calendarBlockDaySets(
+  blocks: readonly UtilizationBlock[],
+  month: string,
+  ledgerStart: string,
+  booked: ReadonlySet<number>
+): { service: Set<number>; blocked: Set<number> } {
+  const service = new Set<number>();
+  const blocked = new Set<number>();
+  const first = Math.max(dayNumber(month + "-01"), dayNumber(ledgerStart));
+  const last = dayNumber(lastDayOfMonth(month));
+  for (const block of blocks) {
+    const range = dayRange(block.startDate, block.endDate);
+    for (let day = Math.max(range.first, first); day <= Math.min(range.last, last); day += 1) {
+      if (booked.has(day)) continue;
+      (block.kind === "blocked" ? blocked : service).add(day);
+    }
+  }
+  for (const day of service) blocked.delete(day);
+  return { service, blocked };
 }
 
 /** Distinct block day numbers inside the window, minus booked days (a booked day always wins). */
@@ -319,6 +349,14 @@ export function calendarDays(
     today: string;
     booked: ReadonlySet<number>;
     service: ReadonlySet<number>;
+    /** FE-156: days held by a block of kind "blocked". Optional; absent means none. */
+    blocked?: ReadonlySet<number>;
+    /**
+     * FE-156: block days over the whole month, days after today included. A future day in one of these
+     * sets shows as service / blocked instead of "future" or "reserved". Absent: old behavior.
+     */
+    futureService?: ReadonlySet<number>;
+    futureBlocked?: ReadonlySet<number>;
   }
 ): CalendarDay[] {
   const first = dayNumber(`${month}-01`);
@@ -328,9 +366,11 @@ export function calendarDays(
     const date = isoFromDayNumber(day);
     let state: CalendarDayState;
     if (date < input.ledgerStart) state = "out_of_window";
-    else if (date > input.today) state = "future";
-    else if (input.booked.has(day)) state = "booked";
+    else if (date > input.today) {
+      state = input.futureService?.has(day) ? "service" : input.futureBlocked?.has(day) ? "blocked" : "future";
+    } else if (input.booked.has(day)) state = "booked";
     else if (input.service.has(day)) state = "service";
+    else if (input.blocked?.has(day)) state = "blocked";
     else state = "available";
     days.push({ date, state });
   }
@@ -346,8 +386,14 @@ export type CarUtilizationDetail = {
   utilization: Utilization;
   /** In the window, not booked, not service. */
   idleDays: number;
-  /** Block days in the window that are not booked. 0 when no blocks are passed. */
+  /** Block days in the window that are not booked (both kinds). 0 when no blocks are passed. */
   serviceDays: number;
+  /** Of serviceDays, days held by a block of kind "service". */
+  serviceKindDays: number;
+  /** Of serviceDays, days held only by a block of kind "blocked". */
+  blockedKindDays: number;
+  /** True when any block touches a day of the displayed month (days after today included). */
+  hasBlocksInMonth: boolean;
   adrCents: number | null;
   adrLabel: string;
   adrBookedDays: number;
@@ -366,6 +412,19 @@ export function carUtilizationDetail(
   const service = serviceDaySet(blocks, window, booked);
   const utilization = makeUtilization(booked.size, window);
   const adr = averageDailyRate(trips, window);
+  // FE-156: split the counted block days by kind, and find block days over the whole month for the calendar.
+  const kindSets = calendarBlockDaySets(blocks, input.month, input.ledgerStart, booked);
+  const windowFirst = dayNumber(window.start);
+  const windowLast = dayNumber(window.end);
+  const inWindow = (day: number) => windowDays(window) > 0 && day >= windowFirst && day <= windowLast;
+  const blockedKindDays = [...kindSets.blocked].filter((day) => inWindow(day) && service.has(day)).length;
+  const serviceKindDays = service.size - blockedKindDays;
+  const monthSets = calendarBlockDaySets(
+    blocks,
+    input.month,
+    input.ledgerStart,
+    bookedDaySet(trips, { start: input.month + "-01", end: lastDayOfMonth(input.month) })
+  );
   return {
     month: input.month,
     windowStart: window.start,
@@ -374,11 +433,22 @@ export function carUtilizationDetail(
     utilization,
     idleDays: utilization.availableDays - booked.size - service.size,
     serviceDays: service.size,
+    serviceKindDays,
+    blockedKindDays,
+    hasBlocksInMonth: monthSets.service.size + monthSets.blocked.size > 0,
     adrCents: adr.cents,
     adrLabel: adr.label,
     adrBookedDays: adr.bookedDays,
     adrIncomeCents: adr.incomeCents,
-    days: calendarDays(input.month, { ledgerStart: input.ledgerStart, today: input.today, booked, service }),
+    days: calendarDays(input.month, {
+      ledgerStart: input.ledgerStart,
+      today: input.today,
+      booked,
+      service: new Set([...service].filter((day) => !kindSets.blocked.has(day))),
+      blocked: kindSets.blocked,
+      futureService: monthSets.service,
+      futureBlocked: monthSets.blocked,
+    }),
   };
 }
 

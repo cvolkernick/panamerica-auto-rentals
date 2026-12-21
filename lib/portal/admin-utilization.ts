@@ -31,6 +31,11 @@ export type AdminUtilizationJson = {
   };
   idleDays: number;
   serviceDays: number;
+  /** FE-156: counted block days split by kind (serviceKindDays + blockedKindDays = serviceDays). */
+  serviceKindDays: number;
+  blockedKindDays: number;
+  /** FE-156: any block touches the displayed month, days after today included. */
+  hasBlocksInMonth: boolean;
   reservedDays: number;
   adr: { cents: number | null; label: string; bookedDays: number };
   calendar: {
@@ -56,6 +61,9 @@ export function adminUtilizationJson(carId: number, detail: CarUtilizationCalend
     },
     idleDays: detail.idleDays,
     serviceDays: detail.serviceDays,
+    serviceKindDays: detail.serviceKindDays,
+    blockedKindDays: detail.blockedKindDays,
+    hasBlocksInMonth: detail.hasBlocksInMonth,
     reservedDays: detail.reservedDays,
     adr: { cents: detail.adrCents, label: detail.adrLabel, bookedDays: detail.adrBookedDays },
     calendar: {

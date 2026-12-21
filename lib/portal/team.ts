@@ -56,6 +56,7 @@
  *   write, no edit, no delete, no income, no car edits: all 403 before D1.
  */
 import { routeTeamCarPhoto, TEAM_CAR_PHOTO_REST, withCarPhoto, withCarPhotos } from "./car-photos";
+import { routeTeamCarBlocks, TEAM_CAR_BLOCKS_REST } from "./car-blocks";
 import { carJson, getCarById, listAllCars, uniqueField, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
@@ -682,6 +683,15 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     // Unreachable for the payout tokens (refused in authorize); this narrows the type.
     if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
     return routeTeamBusinessExpenses(request, env, db, rest, method, auth.scope, agent);
+  }
+
+  const carBlocksMatch = TEAM_CAR_BLOCKS_REST.exec(rest);
+  if (carBlocksMatch) {
+    if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
+    const blockCarId = parsePathId(carBlocksMatch[1]);
+    const blockId = carBlocksMatch[2] === undefined ? null : parsePathId(carBlocksMatch[2]);
+    if (blockCarId === null || (carBlocksMatch[2] !== undefined && blockId === null)) return notFound();
+    return routeTeamCarBlocks(request, db, blockCarId, blockId, method, auth.scope, agent);
   }
 
   const carPhotoMatch = TEAM_CAR_PHOTO_REST.exec(rest);

@@ -30,7 +30,9 @@ import {
   pooledUtilization,
   type CarUtilizationDetail,
   type IncomeTrip,
+  type UtilizationBlock,
 } from "./utilization";
+import type { OwnerCarBlock } from "./car-blocks";
 
 // ---------------------------------------------------------------------------------------------
 // Inputs (what the store loads, already scoped to the owner)
@@ -97,6 +99,8 @@ export type OwnerDataInput = {
   repayments?: FleetRepaymentInput[];
   /** FE-76: stored Wheelbase payments by booking id. Absent = trip-end rule for every trip. */
   payments?: ReadonlyMap<string, readonly PaymentInput[]>;
+  /** FE-156: car blocks (service / blocked days) for the owner's cars. Absent = no blocks. */
+  blocks?: readonly OwnerCarBlock[];
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -254,6 +258,7 @@ type CarContext = {
   incomeTrips: IncomeTrip[];
   trips: OwnerTripInput[];
   expenses: OwnerExpenseInput[];
+  blocks: UtilizationBlock[];
 };
 
 export type OwnerContext = {
@@ -303,10 +308,25 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       amountCents: expense.amountCents,
       note: expense.note,
     }));
+    // FE-156: this car's blocks, clipped to the owner's window (start inclusive, end exclusive).
+    const blocks: UtilizationBlock[] = [];
+    for (const block of input.blocks ?? []) {
+      if (block.carId !== car.id) continue;
+      const startDate = block.startDate < car.ledgerStart ? car.ledgerStart : block.startDate;
+      let endDate = block.endDate;
+      if (car.windowEnd && endDate >= car.windowEnd) {
+        endDate = new Date(Date.UTC(Number(car.windowEnd.slice(0, 4)), Number(car.windowEnd.slice(5, 7)) - 1, Number(car.windowEnd.slice(8, 10)) - 1))
+          .toISOString()
+          .slice(0, 10);
+      }
+      if (endDate < startDate) continue;
+      blocks.push({ startDate, endDate, kind: block.kind });
+    }
     return {
       car,
       trips,
       expenses,
+      blocks,
       statements: buildStatements({ trips: statementTrips, expenses: expenseInputs, payouts: [], lastMonth, currentMonth }),
       incomeTrips: trips.map((trip) => ({
         startDate: trip.startDate,
@@ -335,7 +355,7 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
 }
 
 /** Calendar day states for owners: the helper's states plus "reserved" for upcoming reservations. */
-export type OwnerDayState = "booked" | "service" | "available" | "future" | "out_of_window" | "reserved";
+export type OwnerDayState = "booked" | "service" | "blocked" | "available" | "future" | "out_of_window" | "reserved";
 
 function isoDay(date: string): number {
   const [y, m, d] = date.split("-").map(Number);
@@ -386,7 +406,7 @@ type CarMonth = {
 
 function carMonth(owner: OwnerContext, ctx: CarContext, month: string): CarMonth {
   const statement = statementForMonth(ctx.statements, month, owner.currentMonth);
-  const util = carUtilizationDetail(ctx.incomeTrips, [], { ledgerStart: ctx.car.ledgerStart, month, today: owner.today });
+  const util = carUtilizationDetail(ctx.incomeTrips, ctx.blocks, { ledgerStart: ctx.car.ledgerStart, month, today: owner.today });
   const platformIncome: Record<PlatformKey, number> = { turo: 0, direct: 0, other: 0 };
   for (const trip of statement.trips) {
     if (trip.countsAsIncome) platformIncome[platformGroup(trip.platform).key] += trip.incomeCents;

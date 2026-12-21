@@ -12,6 +12,7 @@
  */
 import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import type { PortalD1 } from "./d1";
+import { utilizationBlocksForCars } from "./car-blocks";
 import { isMissingSchema } from "./receipts";
 import { isMissingPayoutOwnerColumn } from "./car-history";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
@@ -296,8 +297,14 @@ export async function loadOwnerData(db: PortalD1, ownerId: number): Promise<Owne
   }));
   // FE-76: stored Wheelbase payments, so owner analytics count by deposit month like the statement.
   const payments = await paymentInputsForTrips(db, trips);
+  // FE-156: service / blocked days for these cars (car_blocks, migration 0044; empty before it is applied).
+  const blocks = (await utilizationBlocksForCars(db, ids)).filter((block) =>
+    windows.some(
+      (w) => w.carId === block.carId && block.startDate < (w.end ?? "9999-12-31") && block.endDate >= w.start
+    )
+  );
   // Owner repayments (0022) are the owner's own entries; they count in the pooled balance.
   return repaymentRows
-    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments }
-    : { cars, trips, expenses, payouts, payments };
+    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments, blocks }
+    : { cars, trips, expenses, payouts, payments, blocks };
 }
