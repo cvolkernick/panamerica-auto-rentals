@@ -27,6 +27,8 @@ import {
   type MaintenanceStatus,
 } from "./maintenance";
 import { onOwnerMaintenanceApproved } from "./maintenance-approval-hooks";
+import type { PortalEnv } from "./env";
+import { notifyOwnerDeclined } from "./notifications/maintenance";
 import type {
   MaintenanceApprovalSettingsJson,
   OwnerApprovalStatus,
@@ -246,6 +248,14 @@ export async function loadSingleApproval(
   }
 }
 
+export type OwnerApprovalSyncResult = {
+  /** True only when this sync moved the item INTO pending_owner (new request or re-request after a decline). */
+  enteredPendingOwner: boolean;
+  thresholdCents: number | null;
+};
+
+const SYNC_NONE: OwnerApprovalSyncResult = { enteredPendingOwner: false, thresholdCents: null };
+
 export async function syncOwnerApprovalForItem(
   db: PortalD1,
   input: {
@@ -258,27 +268,28 @@ export async function syncOwnerApprovalForItem(
     actorUserId: number;
     now: string;
   }
-): Promise<void> {
+): Promise<OwnerApprovalSyncResult> {
   let existing: OwnerApprovalRow | null;
   let thresholdCents: number;
   try {
-    if (!(await ownerApprovalSchemaReady(db))) return;
+    if (!(await ownerApprovalSchemaReady(db))) return SYNC_NONE;
     thresholdCents = await getOwnerApprovalThresholdCents(db);
     existing = await loadSingleApproval(db, input.itemId);
   } catch (error) {
-    if (isMissingOwnerApprovalSchema(error)) return;
+    if (isMissingOwnerApprovalSchema(error)) return SYNC_NONE;
     throw error;
   }
 
   if (existing && (existing.status === "pending_admin_payment" || existing.status === "paid_ready")) {
-    return;
+    return SYNC_NONE;
   }
 
   if (!isOpenStatus(input.status)) {
-    return;
+    return SYNC_NONE;
   }
 
   const exceeds = input.estimateCents !== null && input.estimateCents > thresholdCents;
+  let enteredPendingOwner = false;
 
   if (exceeds && input.estimateCents !== null) {
     if (!existing) {
@@ -302,10 +313,10 @@ export async function syncOwnerApprovalForItem(
             input.now
           ),
       ]);
-      return;
+      enteredPendingOwner = true;
     }
 
-    if (existing.status === "pending_owner") {
+    if (existing && existing.status === "pending_owner") {
       if (
         Number(existing.estimate_cents_at_request) !== input.estimateCents ||
         Number(existing.threshold_cents_at_request) !== thresholdCents
@@ -317,10 +328,10 @@ export async function syncOwnerApprovalForItem(
           .bind(input.estimateCents, thresholdCents, input.now, input.itemId)
           .run();
       }
-      return;
+      return SYNC_NONE;
     }
 
-    if (existing.status === "owner_declined" && input.estimateCents !== input.previousEstimateCents) {
+    if (existing && existing.status === "owner_declined" && input.estimateCents !== input.previousEstimateCents) {
       await runBatch(db, [
         db
           .prepare(
@@ -341,8 +352,8 @@ export async function syncOwnerApprovalForItem(
             input.now
           ),
       ]);
+      enteredPendingOwner = true;
     }
-    return;
   }
 
   if (existing && existing.status === "pending_owner") {
@@ -351,6 +362,7 @@ export async function syncOwnerApprovalForItem(
       .bind(input.itemId)
       .run();
   }
+  return { enteredPendingOwner, thresholdCents };
 }
 
 export async function routeAdminMaintenanceSettings(
@@ -456,7 +468,8 @@ export async function routeOwnerMaintenanceApprovals(
   db: PortalD1,
   path: string,
   method: string,
-  ownerId: number
+  ownerId: number,
+  env: PortalEnv | null = null
 ): Promise<Response | null> {
   if (path === OWNER_APPROVALS_PREFIX) {
     if (method !== "GET" && method !== "HEAD") {
@@ -587,6 +600,8 @@ export async function routeOwnerMaintenanceApprovals(
       )
       .bind(itemId, Number(row.car_id), ownerId, estimateCents, thresholdCents, parsed.reason, now),
   ]);
+
+  await notifyOwnerDeclined(db, env, itemId, parsed.reason);
 
   const updated = await db
     .prepare(OWNER_QUEUE_SELECT + " WHERE i.id = ? AND c.owner_id = ?")

@@ -580,7 +580,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   const method = request.method.toUpperCase();
 
   if (isTeamMaintenancePath(path)) {
-    const maintenance = await routeTeamMaintenance(request, db, path, method, agent);
+    const maintenance = await routeTeamMaintenance(request, db, path, method, agent, env);
     return maintenance ?? notFound();
   }
 

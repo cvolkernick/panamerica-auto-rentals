@@ -66,4 +66,12 @@ export type PortalEnv = DriveEnv & {
   RECEIPTS_BACKEND?: string;
   /** With RECEIPTS_BACKEND=dual: which copy is read first, r2 (default) or drive. */
   RECEIPTS_READ_FROM?: string;
+  /**
+   * Outbound portal email notifications (lib/portal/notifications). When RESEND_API_KEY and
+   * EMAIL_FROM are both set, notifications go out through the Resend HTTP API. Otherwise sending
+   * is a logged no-op and portal requests behave exactly as before. EMAIL_REPLY_TO is optional.
+   */
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
+  EMAIL_REPLY_TO?: string;
 };

@@ -266,7 +266,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id);
   if (ownerAnalytics) return ownerAnalytics;
 
-  const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, auth.owner.id);
+  const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, auth.owner.id, env);
   if (ownerMaintenanceApprovals) return ownerMaintenanceApprovals;
 
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
@@ -407,7 +407,7 @@ async function routeAdmin(
   const maintenanceSettings = await routeAdminMaintenanceSettings(request, db, path, method, actorId);
   if (maintenanceSettings) return maintenanceSettings;
 
-  const maintenance = await routeAdminMaintenance(request, db, path, method, actorId);
+  const maintenance = await routeAdminMaintenance(request, db, path, method, actorId, env);
   if (maintenance) return maintenance;
 
   if (path === "/api/portal/admin/connector-capabilities") {

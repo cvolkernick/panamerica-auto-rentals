@@ -384,7 +384,7 @@ export async function routeManager(
     return routeManagerMaintenance(request, db, path, method, {
       accountId,
       managerId: Number(manager.id),
-    });
+    }, env);
   }
   // FE-25: submit, list, withdraw, and the payout-due read. Every other write stays 405.
   if (isManagerExpensePath(path)) {
