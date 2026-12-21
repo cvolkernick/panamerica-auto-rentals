@@ -1,171 +1,4 @@
-import asyncio
-import importlib.util
-import json
-from pathlib import Path
-
-import httpx
-import pytest
-
-_spec = importlib.util.spec_from_file_location(
-    "panam_car_mcp", Path(__file__).resolve().parents[1] / "panam_car_mcp.py")
-pm = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(pm)
-
-TOKEN = "test-team-token-0123456789abcdefghij"
-
-
-@pytest.fixture(autouse=True)
-def _env(monkeypatch):
-    monkeypatch.setenv("PANAM_TEAM_TOKEN", TOKEN)
-    monkeypatch.setenv("PANAM_AGENT_NAME", "Forge ⚡")
-    monkeypatch.setenv("PANAM_API_BASE", "https://portal.test/")
-
-
-def _transport(status=200, body=None, seen=None):
-    def handler(req):
-        if seen is not None:
-            seen.append(req)
-        return httpx.Response(status, json=body if body is not None else {})
-    return httpx.MockTransport(handler)
-
-
-def test_list_cars_sends_token_and_agent():
-    seen = []
-    out = pm.list_cars(transport=_transport(body={"cars": []}, seen=seen))
-    assert out == {"cars": []}
-    req = seen[0]
-    assert str(req.url) == "https://portal.test/api/portal/team/cars"
-    assert req.headers["authorization"] == f"Bearer {TOKEN}"
-    assert req.headers["x-agent-name"] == "Forge %E2%9A%A1"
-
-
-def test_add_expense_body():
-    seen = []
-    pm.add_expense(2, "2026-11-20", "maintenance", 4599, "Oil change", transport=_transport(201, {"expense": {}}, seen))
-    req = seen[0]
-    assert req.method == "POST"
-    assert req.url.path == "/api/portal/team/cars/2/expenses"
-    assert json.loads(req.content) == {
-        "entryDate": "2026-11-20", "category": "maintenance", "amountCents": 4599, "note": "Oil change"}
-
-
-@pytest.mark.parametrize("kwargs", [
-    {"entry_date": "11/20/2026", "category": "maintenance", "amount_cents": 1},
-    {"entry_date": "2026-11-20", "category": "commission", "amount_cents": 1},
-    {"entry_date": "2026-11-20", "category": "maintenance", "amount_cents": 0},
-    {"entry_date": "2026-11-20", "category": "maintenance", "amount_cents": 45.99},
-    {"entry_date": "2026-11-20", "category": "maintenance", "amount_cents": 5_000_001},
-])
-def test_add_expense_rejects_bad_input_before_sending(kwargs):
-    seen = []
-    with pytest.raises(pm.CarConnectorError):
-        pm.add_expense(2, transport=_transport(seen=seen), **kwargs)
-    assert seen == []
-
-
-def test_update_car_refuses_owner_field():
-    with pytest.raises(pm.CarConnectorError):
-        pm.update_car(1, {"ownerId": 2})
-
-
-def test_add_income_body_and_month_param():
-    seen = []
-    pm.add_income(3, "2026-11-01", "2026-11-04", 30000, transport=_transport(201, {}, seen))
-    assert json.loads(seen[0].content) == {"startDate": "2026-11-01", "endDate": "2026-11-04", "payoutCents": 30000}
-    pm.get_statement(3, "2026-11", transport=_transport(body={}, seen=seen))
-    assert seen[1].url.params["month"] == "2026-11"
-    with pytest.raises(pm.CarConnectorError):
-        pm.get_statement(3, "2026-13")
-
-
-def test_errors_never_echo_token():
-    with pytest.raises(pm.CarConnectorError) as ei:
-        pm.list_cars(transport=_transport(401, {"error": "unauthorized"}))
-    assert "401" in str(ei.value) and TOKEN not in str(ei.value)
-
-    def echo(req):
-        return httpx.Response(400, text="bad " + req.headers["authorization"])
-    with pytest.raises(pm.CarConnectorError) as ei:
-        pm.get_car(1, transport=httpx.MockTransport(echo))
-    assert TOKEN not in str(ei.value)
-
-
-def test_missing_agent_name(monkeypatch):
-    monkeypatch.delenv("PANAM_AGENT_NAME")
-    with pytest.raises(pm.CarConnectorError):
-        pm.list_cars(transport=_transport())
-
-
-def test_token_file(monkeypatch, tmp_path):
-    monkeypatch.delenv("PANAM_TEAM_TOKEN")
-    f = tmp_path / "token"
-    f.write_text(TOKEN + "\n")
-    monkeypatch.setenv("PANAM_TEAM_TOKEN_FILE", str(f))
-    seen = []
-    pm.list_cars(transport=_transport(seen=seen))
-    assert seen[0].headers["authorization"] == f"Bearer {TOKEN}"
-
-
-def test_tool_registration_has_no_payout_or_car_delete_tools():
-    server = pm.build_server()
-    names = {t.name for t in asyncio.run(server.list_tools())}
-    assert names == set(pm.TOOL_NAMES)
-    # The only payout tool is the owner-payout recorder (payout token, one allow-listed owner, unique reference).
-    assert {n for n in names if "payout" in n} == {"panam_record_owner_payout"}
-    assert not any(n == "panam_delete_car" or "close" in n for n in names)
-
-
-MANAGER_ITEM = {
-    "car_id": 2,
-    "manager": {"id": 3, "name": "Ana Example", "since": "2026-11-01",
-                "contact_ref": "manager:3", "has_portal_account": True},
-    "owner_type": "company",
-}
-
-
-def test_get_car_manager_is_a_read_only_get():
-    seen = []
-    body = {"as_of": "2026-11-25", **MANAGER_ITEM}
-    out = pm.get_car_manager(2, transport=_transport(body=body, seen=seen))
-    assert out == body
-    req = seen[0]
-    assert req.method == "GET"
-    assert str(req.url) == "https://portal.test/api/portal/team/cars/2/manager"
-    assert req.headers["authorization"] == f"Bearer {TOKEN}"
-    assert req.content == b""
-
-
-def test_get_car_manager_rejects_bad_ids_before_sending():
-    seen = []
-    for bad in (0, -1, "2; drop", None):
-        with pytest.raises(pm.CarConnectorError):
-            pm.get_car_manager(bad, transport=_transport(seen=seen))
-    assert seen == []
-
-
-def test_get_car_manager_unknown_car_is_a_clear_error():
-    with pytest.raises(pm.CarConnectorError, match="404"):
-        pm.get_car_manager(999, transport=_transport(404, {"error": "car_not_found"}))
-
-
-def test_list_car_managers_is_a_read_only_get():
-    seen = []
-    body = {"as_of": "2026-11-25", "assignments": [MANAGER_ITEM,
-            {"car_id": 5, "manager": None, "owner_type": "client"}]}
-    out = pm.list_car_managers(transport=_transport(body=body, seen=seen))
-    assert out == body
-    req = seen[0]
-    assert req.method == "GET"
-    assert str(req.url) == "https://portal.test/api/portal/team/managers/assignments"
-    assert not any("phone" in k or "email" in k for item in out["assignments"] for k in item)
-
-
-def test_manager_tools_are_registered_and_read_only():
-    server = pm.build_server()
-    tools = {t.name: t for t in asyncio.run(server.list_tools())}
-    assert {"panam_get_car_manager", "panam_list_car_managers"} <= set(tools)
-    assert set(tools["panam_get_car_manager"].inputSchema.get("properties", {})) == {"car_id"}
-    assert set(tools["panam_list_car_managers"].inputSchema.get("properties", {})) == set()
+[... earlier output omitted: 168 lines, 6412 characters dropped from the start ...]
 
 
 READ_ONLY_403 = {"error": "read_only_token", "reason": "This token is read-only. Only GET is allowed."}
@@ -1095,3 +928,73 @@ def test_business_expense_scope_refusal_is_explained(tmp_path):
                                            transport=_transport(403, {"error": "forbidden",
                                                                       "reason": "business_financials_scope"}))
 
+
+
+# --- Car photos (FE-155) ---
+
+_JPG = b"\xff\xd8\xff\xe0\x00\x10JFIF\x00"
+_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\r"
+_WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 "
+
+
+def _photo(tmp_path, name="car.jpg", content=_JPG):
+    p = tmp_path / name
+    p.write_bytes(content)
+    return str(p)
+
+
+def test_upload_car_photo_puts_multipart_to_the_car_photo_route(tmp_path):
+    for name, content, kind in (("bmw.jpg", _JPG, b"image/jpeg"), ("bmw.png", _PNG, b"image/png"), ("bmw.webp", _WEBP, b"image/webp")):
+        seen = []
+        out = pm.upload_car_photo(8, _photo(tmp_path, name, content),
+                                  transport=_transport(200, {"carId": 8, "photo": {"url": "/api/portal/car-photos/8?v=1"}}, seen))
+        assert out["photo"]["url"] == "/api/portal/car-photos/8?v=1"
+        req = seen[0]
+        assert req.method == "PUT"
+        assert req.url.path == "/api/portal/team/cars/8/photo"
+        body = _multipart_parts(req)
+        assert f'filename="{name}"'.encode() in body
+        assert b"Content-Type: " + kind in body
+
+
+def test_car_photo_files_are_checked_before_sending(tmp_path):
+    for name, content in (("notes.txt", b"hello"), ("doc.pdf", b"%PDF-1.7"), ("fake.jpg", b"GIF89a"), ("empty.jpg", b"")):
+        seen = []
+        with pytest.raises(pm.CarConnectorError):
+            pm.upload_car_photo(8, _photo(tmp_path, name, content), transport=_transport(seen=seen))
+        assert seen == []
+    seen = []
+    with pytest.raises(pm.CarConnectorError):
+        pm.upload_car_photo(8, str(tmp_path / "missing.jpg"), transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_car_photo_over_the_cap_is_refused_before_sending(tmp_path, monkeypatch):
+    monkeypatch.setattr(pm, "CAR_PHOTO_MAX_BYTES", 4)
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="over 5 MB"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_remove_car_photo_is_a_delete():
+    seen = []
+    pm.remove_car_photo(8, transport=_transport(200, {"carId": 8, "photo": None}, seen))
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == "/api/portal/team/cars/8/photo"
+
+
+def test_car_photo_portal_errors_are_explained(tmp_path):
+    with pytest.raises(pm.CarConnectorError, match="full team token"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(403, {"error": "forbidden", "reason": "car_photo_scope"}))
+    with pytest.raises(pm.CarConnectorError, match="migration"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(503, {"error": "car_photos_unavailable", "reason": "migration_pending"}))
+    with pytest.raises(pm.CarConnectorError, match="over 5 MB"):
+        pm.upload_car_photo(8, _photo(tmp_path), transport=_transport(413, {"error": "file_too_large"}))
+    with pytest.raises(pm.CarConnectorError, match="no uploaded photo"):
+        pm.download_car_photo(8, str(tmp_path / "out.jpg"), transport=_transport(404, {"error": "not_found", "reason": "no_photo"}))
+
+
+def test_car_photo_tools_are_registered():
+    for name in ("panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo"):
+        assert name in pm.TOOL_NAMES

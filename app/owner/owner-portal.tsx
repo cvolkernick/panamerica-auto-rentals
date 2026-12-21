@@ -36,7 +36,7 @@ function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCar
   ] as const;
   return (
     <article id={`car-${car.id}`} className="@container w-full min-w-0 scroll-mt-6 overflow-hidden rounded-xl bg-navy-mid ring-1 ring-white/10">
-      <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" />
+      <PortalCarPhoto year={car.year} make={car.make} model={car.model} size="card" photo={car.photo} />
       <div className="p-6">
       <p className="font-heading text-xs tracking-[0.28em] text-gold uppercase">
         {car.year}

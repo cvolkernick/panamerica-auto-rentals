@@ -22,6 +22,9 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_attach_business_expense_receipt(business_expense_id, receipt_path)` | `PUT /business-expenses/:id/receipt` (full token) | write |
 | `panam_remove_business_expense_receipt(business_expense_id)` | `DELETE /business-expenses/:id/receipt` (full token) | write |
 | `panam_download_business_expense_receipt(business_expense_id, save_to)` | `GET /business-expenses/:id/receipt` (full or read token) | read |
+| `panam_upload_car_photo(car_id, photo_path)` | `PUT /cars/:id/photo` (full token; JPEG, PNG or WebP, <=5 MB; upload or replace) | write |
+| `panam_remove_car_photo(car_id)` | `DELETE /cars/:id/photo` (full token) | write |
+| `panam_download_car_photo(car_id, save_to)` | `GET /cars/:id/photo` (full, read or expense token) | read |
 | `panam_update_expense(car_id, expense_id, ...)` | `PATCH /cars/:id/expenses/:eid` | write |
 | `panam_delete_expense(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid` (connector-created rows only) | write |
 | `panam_list_income(car_id, month?)` | `GET /cars/:id/income` | read |
