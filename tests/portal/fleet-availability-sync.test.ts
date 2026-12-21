@@ -34,7 +34,7 @@ import {
   wheelbaseRequest,
 } from "./fleet-availability-email-fixtures";
 
-const TRACKED = ["corolla-2022", "corolla-2024", "r1s-2023", "model-3-2022", "rio-2016", "soul-2014"];
+const TRACKED = ["corolla-2022", "corolla-2024", "r1s-2023", "model-3-2022", "rio-2016", "soul-2014", "bmw-330i-xdrive-2019"];
 const PARTNER = [
   "wrangler-2025",
   "k4-2025",
@@ -59,11 +59,11 @@ function vehicleOf(slug: string) {
 }
 
 describe("tracked cars", () => {
-  test("the 6 Panamerica /fleet cars are tracked; the 9 SafeWheels partner cars and hidden cars are not", () => {
+  test("the 7 Panamerica /fleet cars are tracked; the 9 SafeWheels partner cars and hidden cars are not", () => {
     assert.deepEqual([...trackedAvailabilitySlugs()].sort(), [...TRACKED].sort());
     const partners = fleetPageVehicles().filter((v) => v.partner).map((v) => v.slug);
     assert.deepEqual(partners.sort(), [...PARTNER].sort());
-    assert.equal(fleetPageVehicles().length, 15);
+    assert.equal(fleetPageVehicles().length, 16);
   });
 });
 

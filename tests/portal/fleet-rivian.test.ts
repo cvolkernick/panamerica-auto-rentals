@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -8,6 +8,7 @@ import {
   depositLabel,
   fleetPageVehicles,
   fleetVehicles,
+  vehicleName,
   wheelbaseBookingUrl,
   type FleetVehicle,
 } from "../../data/fleet";
@@ -93,6 +94,7 @@ test("other fleet cards stay unchanged, including both Tesla Model 3s", () => {
     "model-3-2020": { listed: false, labels: [] },
     "rio-2016": { listed: true, labels: ["Book Direct", "Book on Mobi", "Book on Upcar"] },
     "soul-2014": { listed: true, labels: ["Book Direct", "Book on Ride"] },
+    "bmw-330i-xdrive-2019": { listed: false, labels: [] },
     "wrangler-2025": { listed: true, labels: ["Book on Turo"] },
     "k4-2025": { listed: true, labels: ["Book on Turo"] },
     "sentra-2025": { listed: true, labels: ["Book on Turo"] },
@@ -209,4 +211,22 @@ test("2014 Kia Soul card is available with Book Direct and Ride, and shows no pr
   assert.equal(buttons[1]?.kind, "link");
   if (buttons[1]?.kind !== "link") return;
   assert.equal(buttons[1].href, ride);
+});
+
+test("2019 BMW 330i xDrive is on /fleet as Currently unavailable with no booking buttons", () => {
+  const bmw = vehicle("bmw-330i-xdrive-2019");
+  assert.equal(vehicleName(bmw), "2019 BMW 330i xDrive");
+  assert.equal(bmw.descriptor, "Sedan · 5 seats · gas AWD");
+  assert.equal(bmw.photo, "/fleet/bmw-330i-xdrive-2019.jpg");
+  assert.equal(bmw.partner, null);
+  assert.equal(bmw.listed, false);
+  assert.equal(bmw.hiddenFromFleet, undefined);
+  assert.deepEqual(bmw.links, {});
+  assert.deepEqual(bookingButtons(bmw), []);
+  assert.equal(fleetPageVehicles().some((car) => car.slug === "bmw-330i-xdrive-2019"), true);
+  assert.equal(existsSync("public/fleet/bmw-330i-xdrive-2019.jpg"), true);
+  // The retired "330xi" spelling never appears in the catalog or the /fleet page source.
+  for (const car of fleetVehicles) {
+    assert.doesNotMatch([car.slug, car.model, car.trim ?? "", car.photo, car.photoAlt].join(" "), /330xi/i);
+  }
 });
