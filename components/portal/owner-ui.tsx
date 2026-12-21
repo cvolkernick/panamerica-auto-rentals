@@ -254,6 +254,7 @@ export const DAY_STATE_LABEL: Record<string, string> = {
   future: "Ahead",
   out_of_window: "Not in your ledger",
   service: "Service",
+  blocked: "Blocked",
 };
 
 export const DAY_STATE_CLASS: Record<string, string> = {
@@ -263,6 +264,7 @@ export const DAY_STATE_CLASS: Record<string, string> = {
   future: "bg-transparent text-white/35 ring-1 ring-white/10",
   out_of_window: "bg-transparent text-white/20",
   service: "bg-red/70 text-white",
+  blocked: "bg-[#f5a524]/70 text-navy",
 };
 
 export function CalendarLegend({ states }: { states: string[] }) {

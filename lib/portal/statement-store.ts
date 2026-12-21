@@ -1,3 +1,4 @@
+import { utilizationBlocksForCar } from "./car-blocks";
 import { listAllCars, type CarRow } from "./db";
 import type { PortalD1 } from "./d1";
 import {
@@ -252,8 +253,8 @@ export async function carUtilizationFor(
 
 /**
  * Admin car page bundle for one month: utilization, idle and service days, ADR, and calendar days.
- * Reads trips only. There is no block table yet, so service days are 0 unless a caller passes
- * `blocks` (tests do). No route calls this yet. `today` is Eastern, injectable for tests.
+ * Reads trips only. Service days come from the `blocks` a caller passes (tests do).
+ * `today` is Eastern, injectable for tests.
  */
 type UtilizationTripRow = {
   start_date: string;
@@ -311,7 +312,7 @@ export async function carUtilizationCalendarFor(
   carId: number,
   month: string,
   today: string = todayEastern(),
-  blocks: readonly UtilizationBlock[] = []
+  blocks?: readonly UtilizationBlock[]
 ): Promise<CarUtilizationCalendar> {
   const ledgerStart = await carLedgerStart(db, carId);
   const { end } = monthBounds(month);
@@ -323,7 +324,9 @@ export async function carUtilizationCalendarFor(
     .bind(carId, end, ledgerStart)
     .all<UtilizationTripRow>();
   const trips = result.results.map(incomeTripFromRow);
-  return withReservedDays(carUtilizationDetail(trips, blocks, { ledgerStart, month, today }), trips);
+  // FE-156: with no explicit blocks, load the car's car_blocks (migration 0044; none before it is applied).
+  const carBlocks = blocks ?? (await utilizationBlocksForCar(db, carId));
+  return withReservedDays(carUtilizationDetail(trips, carBlocks, { ledgerStart, month, today }), trips);
 }
 
 /** The per-car statement carries no payout lines: payouts live on the owner's fleet summary. */

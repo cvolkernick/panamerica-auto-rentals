@@ -2,6 +2,8 @@
 
 import { useEffect, useState } from "react";
 
+import { CarBlocksAdmin } from "@/components/portal/car-blocks-admin";
+
 import { portalRequest } from "@/components/portal/api";
 import { PortalField, PortalNotice, portalInputClass } from "@/components/portal/ui";
 import { Input } from "@/components/ui/input";
@@ -40,6 +42,11 @@ const DAY_STATES: Record<
     label: "Service",
     cell: "bg-red/20 font-semibold text-[#ff8a94]",
     swatch: "bg-red",
+  },
+  blocked: {
+    label: "Blocked",
+    cell: "bg-[#f5a524]/20 font-semibold text-[#f5c26b] [background-image:repeating-linear-gradient(135deg,transparent_0_5px,rgba(245,165,36,0.25)_5px_8px)]",
+    swatch: "bg-[#f5a524]/70",
   },
   reserved: {
     label: "Reserved",
@@ -92,6 +99,7 @@ export function CarUtilization({
   onMonthChange: (month: string) => void;
 }) {
   const [loaded, setLoaded] = useState<{ key: string; data: AdminUtilizationJson | null } | null>(null);
+  const [reloadToken, setReloadToken] = useState(0);
   const monthReady = MONTH.test(month);
   const key = `${carId}:${month}`;
 
@@ -108,7 +116,7 @@ export function CarUtilization({
     return () => {
       cancelled = true;
     };
-  }, [carId, month]);
+  }, [carId, month, reloadToken]);
 
   const current = loaded?.key === key ? loaded : null;
   const data = current?.data ?? null;
@@ -160,7 +168,9 @@ export function CarUtilization({
               }
               meta={
                 data.utilization.availableDays > 0
-                  ? `${plural(data.idleDays, "idle day")}, ${plural(data.serviceDays, "service day")}`
+                  ? `${plural(data.idleDays, "idle day")}, ${plural(data.serviceKindDays ?? data.serviceDays, "service day")}${
+                      data.blockedKindDays ? `, ${plural(data.blockedKindDays, "blocked day")}` : ""
+                    }`
                   : "Nothing to count"
               }
               accent="bg-[#4f7cff]"
@@ -183,7 +193,7 @@ export function CarUtilization({
             <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-3">
               <h3 className="font-heading text-xs tracking-[0.16em] text-gold uppercase">{monthLabel} calendar</h3>
               <ul className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-white/70" aria-label="Calendar key">
-                {(["booked", "available", "service", "reserved", "future"] as const).map((state) => (
+                {(["booked", "available", "service", "blocked", "reserved", "future"] as const).map((state) => (
                   <li key={state} className="flex items-center gap-2">
                     <span aria-hidden className={`inline-block size-3 rounded-[3px] ${DAY_STATES[state].swatch}`} />
                     {DAY_STATES[state].label}
@@ -222,7 +232,7 @@ export function CarUtilization({
               })}
             </div>
             <p className="mt-4 text-xs leading-relaxed text-white/55">
-              {data.serviceDays === 0 ? "No service days are tracked yet. " : ""}
+              {data.hasBlocksInMonth || data.serviceDays > 0 ? "" : "No service or blocked days in this month. "}
               {data.utilization.availableDays === 0
                 ? "No days are counted for this month."
                 : data.windowEnd < data.calendar.days[data.calendar.days.length - 1].date
@@ -232,6 +242,12 @@ export function CarUtilization({
           </div>
         </>
       ) : null}
+      <CarBlocksAdmin
+        carId={carId}
+        month={monthReady ? month : null}
+        onChanged={() => setReloadToken((value) => value + 1)}
+        onShowMonth={onMonthChange}
+      />
     </section>
   );
 }

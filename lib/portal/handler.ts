@@ -57,6 +57,7 @@ import { routeOwnerRepayments } from "./owner-repayments";
 import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
+import { ADMIN_CAR_BLOCKS_PATH, routeAdminCarBlocks } from "./car-blocks";
 import { routeAdminBusinessFinancials } from "./business-financials";
 import { RENTER_CHARGES_ADMIN_PREFIX, routeRenterCharges } from "./renter-charges";
 import { routeOwnerAnalytics } from "./owner-analytics-routes";
@@ -448,6 +449,14 @@ async function routeAdmin(
       includePlate: true,
     });
     return charges ?? notFound();
+  }
+
+  const adminCarBlocks = ADMIN_CAR_BLOCKS_PATH.exec(path);
+  if (adminCarBlocks) {
+    const blockCarId = parsePathId(adminCarBlocks[1]);
+    const blockId = adminCarBlocks[2] === undefined ? null : parsePathId(adminCarBlocks[2]);
+    if (blockCarId === null || (adminCarBlocks[2] !== undefined && blockId === null)) return notFound();
+    return routeAdminCarBlocks(request, db, blockCarId, blockId, method, actorId);
   }
 
   const utilization = await routeAdminUtilization(request, db, path, method);

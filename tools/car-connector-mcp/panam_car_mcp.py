@@ -318,6 +318,17 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         )
     if resp.status_code == 404 and _error_reason(resp) == "no_photo":
         raise CarConnectorError(f"Portal {method} {path}: that car has no uploaded photo.")
+    if resp.status_code == 503 and _error_code(resp) == "car_blocks_unavailable":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: the portal database migration for car blocks is not applied yet. "
+            "Nothing was saved. Ask engineering."
+        )
+    if resp.status_code == 403 and _error_reason(resp) == "car_block_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: changing car blocks needs the full team token. Nothing was changed."
+        )
+    if resp.status_code == 404 and _error_reason(resp) == "block_not_found":
+        raise CarConnectorError(f"Portal {method} {path}: that car has no block with that block_id.")
     if resp.status_code == 404 and _error_reason(resp) == "no_receipt":
         raise CarConnectorError(f"Portal {method} {path}: no receipt is attached to that expense.")
     if resp.status_code == 404 and path in ("/cars", "/whoami"):
@@ -1133,6 +1144,57 @@ def log_renter_charge_attempt(charge_id: int, card_brand: str, card_last4: str, 
     return request("POST", f"/renter-charges/{_id('charge_id', charge_id)}/attempts", body=body, transport=transport)
 
 
+# ---- Car blocks: service days and calendar blocking (FE-156) ------------------------------------
+
+CAR_BLOCK_KINDS = ("service", "blocked")
+_BLOCK_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _block_date(name: str, value: Any) -> str:
+    if not isinstance(value, str) or not _BLOCK_DATE.match(value):
+        raise CarConnectorError(f"{name} must be a date as YYYY-MM-DD")
+    try:
+        _dt.date.fromisoformat(value)
+    except ValueError:
+        raise CarConnectorError(f"{name} must be a real date as YYYY-MM-DD") from None
+    return value
+
+
+def list_car_blocks(car_id: int, from_date: str | None = None, to_date: str | None = None, transport=None):
+    """List a car's service / blocked date ranges (full, read or expense token)."""
+    params: dict[str, str] = {}
+    if from_date not in (None, ""):
+        params["from"] = _block_date("from_date", from_date)
+    if to_date not in (None, ""):
+        params["to"] = _block_date("to_date", to_date)
+    return request("GET", f"/cars/{_id('car_id', car_id)}/blocks", params=params or None, transport=transport)
+
+
+def create_car_block(car_id: int, start_date: str, end_date: str | None = None, kind: str = "service",
+                     reason: str | None = None, note: str | None = None, maintenance_item_id: int | None = None,
+                     transport=None):
+    """Add a service or blocked date range to a car (full team token). end_date defaults to start_date."""
+    start = _block_date("start_date", start_date)
+    end = start if end_date in (None, "") else _block_date("end_date", end_date)
+    if end < start:
+        raise CarConnectorError("end_date cannot be before start_date")
+    if kind not in CAR_BLOCK_KINDS:
+        raise CarConnectorError("kind must be service or blocked")
+    body: dict[str, Any] = {"startDate": start, "endDate": end, "kind": kind}
+    if reason not in (None, ""):
+        body["reason"] = reason
+    if note not in (None, ""):
+        body["note"] = note
+    if maintenance_item_id is not None:
+        body["maintenanceItemId"] = _id("maintenance_item_id", maintenance_item_id)
+    return request("POST", f"/cars/{_id('car_id', car_id)}/blocks", body=body, transport=transport)
+
+
+def delete_car_block(car_id: int, block_id: int, transport=None):
+    """Remove one service or blocked date range from a car (full team token)."""
+    return request("DELETE", f"/cars/{_id('car_id', car_id)}/blocks/{_id('block_id', block_id)}", transport=transport)
+
+
 TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
@@ -1140,6 +1202,7 @@ TOOL_NAMES = (
     "panam_add_business_expense", "panam_attach_business_expense_receipt",
     "panam_remove_business_expense_receipt", "panam_download_business_expense_receipt",
     "panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo",
+    "panam_list_car_blocks", "panam_create_car_block", "panam_delete_car_block",
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
@@ -1223,6 +1286,29 @@ def build_server():
     def panam_download_car_photo(car_id: int, save_to: str) -> dict:
         """Save a car's uploaded photo to a new local file path (full, read or expense token)."""
         return download_car_photo(car_id, save_to)
+
+    @mcp.tool()
+    def panam_list_car_blocks(car_id: int, from_date: str | None = None, to_date: str | None = None) -> dict:
+        """List a car's service and blocked date ranges (full, read or expense token). Optional from_date / to_date
+        (YYYY-MM-DD) keep only blocks that overlap that range. Returns { carId, blocks: [{ id, carId, startDate,
+        endDate, kind, reason, note, maintenanceItemId, source, agentName, createdAt }], blocksAvailable }."""
+        return list_car_blocks(car_id, from_date, to_date)
+
+    @mcp.tool()
+    def panam_create_car_block(car_id: int, start_date: str, end_date: str | None = None, kind: str = "service",
+                               reason: str | None = None, note: str | None = None,
+                               maintenance_item_id: int | None = None) -> dict:
+        """Full team token only: mark days on a car as service or blocked. Dates are YYYY-MM-DD, inclusive; leave
+        end_date empty for a single day. kind is "service" (in for service / maintenance) or "blocked". Optional
+        reason, note, and maintenance_item_id (a maintenance item of the same car). The days show on the admin car
+        utilization calendar and the owner utilization views. Returns { carId, block, writeLogId }."""
+        return create_car_block(car_id, start_date, end_date, kind, reason, note, maintenance_item_id)
+
+    @mcp.tool()
+    def panam_delete_car_block(car_id: int, block_id: int) -> dict:
+        """Full team token only: remove one service or blocked date range (block_id from panam_list_car_blocks).
+        Returns { carId, deleted, writeLogId }."""
+        return delete_car_block(car_id, block_id)
 
     @mcp.tool()
     def panam_remove_expense_receipt(car_id: int, expense_id: int) -> dict:

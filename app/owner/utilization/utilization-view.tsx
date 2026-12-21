@@ -16,8 +16,8 @@ import type { OwnerUtilizationJson } from "@/lib/portal/owner-analytics-json";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
 /**
- * Owner utilization (mockup 02). Service days are not tracked in v1 (Chris 12/6 #7: car_blocks on
- * hold), so the mockup's Service days tile shows idle days instead and no day is ever "service".
+ * Owner utilization (mockup 02). The mockup's Service days tile shows idle days. Since FE-156 (Chris un-held
+ * car_blocks on Dec 21, 2026) days covered by a car block show as "service" or "blocked" in the heatmap.
  * The current month counts through today; days after today are neutral, or "reserved" when a
  * booking already covers them (Chris 12/6 #8).
  */
@@ -36,7 +36,7 @@ export function OwnerUtilizationView({ data }: { data: OwnerUtilizationJson }) {
   const cars = new Map(data.vehicles.map((v) => [v.carId, v]));
   const dayCount = data.heatmap[0]?.days.length ?? 0;
   const states = Array.from(new Set(data.heatmap.flatMap((row) => row.days.map((d) => d.state))));
-  const legend = ["booked", "available", "reserved", "future", "out_of_window"].filter((s) => states.includes(s));
+  const legend = ["booked", "available", "service", "blocked", "reserved", "future", "out_of_window"].filter((s) => states.includes(s));
   return (
     <div data-owner-utilization className="mt-6">
       {data.open ? <OpenMonthBanner month={data.month} /> : null}

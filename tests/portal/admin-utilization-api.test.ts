@@ -83,7 +83,7 @@ describe("admin car utilization endpoint: response shape", () => {
     assert.equal(res.status, 200);
     const data = res.data as Record<string, unknown>;
     assert.deepEqual(Object.keys(data).sort(), [
-      "adr", "calendar", "carId", "idleDays", "month", "reservedDays", "serviceDays", "today", "utilization", "windowEnd", "windowStart",
+      "adr", "blockedKindDays", "calendar", "carId", "hasBlocksInMonth", "idleDays", "month", "reservedDays", "serviceDays", "serviceKindDays", "today", "utilization", "windowEnd", "windowStart",
     ]);
     assert.deepEqual(Object.keys(data.utilization as object).sort(), ["availableDays", "bookedDays", "label", "ratio"]);
     assert.deepEqual(Object.keys(data.adr as object).sort(), ["bookedDays", "cents", "label"]);

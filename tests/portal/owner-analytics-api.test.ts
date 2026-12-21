@@ -166,7 +166,8 @@ describe("owner analytics API: numbers reconcile with the statement rules", () =
       return original(sql);
     }) as typeof db.prepare;
     await call(as(fx, OWNER_A), "GET", FLEET("overview"));
-    assert.ok(queries <= 10, `owner overview used ${queries} queries`);
+    // FE-156: +1 batched query loads car_blocks for all of the owner's cars (still constant per request).
+    assert.ok(queries <= 11, `owner overview used ${queries} queries`);
   });
 });
 

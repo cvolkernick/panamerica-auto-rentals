@@ -79,6 +79,9 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_upload_car_photo", access: "write", summary: "Full token: upload or replace a car's photo (JPEG, PNG or WebP, up to 5 MB). Shown on the portal car cards and pages." },
   { name: "panam_remove_car_photo", access: "write", summary: "Full token: remove a car's uploaded photo. The car shows its static fleet-page photo again." },
   { name: "panam_download_car_photo", access: "read", summary: "Save a car's uploaded photo to a new local file (full, read or expense token)." },
+  { name: "panam_list_car_blocks", access: "read", summary: "List a car's service and blocked date ranges (full, read or expense token)." },
+  { name: "panam_create_car_block", access: "write", summary: "Full token: mark days on a car as service or blocked, optionally linked to a maintenance item. Shown on the utilization calendars." },
+  { name: "panam_delete_car_block", access: "write", summary: "Full token: remove one service or blocked date range from a car." },
   {
     name: "panam_propose_expense_batch",
     access: "write",

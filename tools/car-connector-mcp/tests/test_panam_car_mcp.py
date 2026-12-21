@@ -1165,3 +1165,63 @@ def test_car_photo_portal_errors_are_explained(tmp_path):
 def test_car_photo_tools_are_registered():
     for name in ("panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo"):
         assert name in pm.TOOL_NAMES
+
+
+
+# ---- Car blocks (FE-156) ---------------------------------------------------------------------------
+
+
+def test_list_car_blocks_gets_the_blocks_route_with_optional_range():
+    seen = []
+    out = pm.list_car_blocks(6, transport=_transport(body={"carId": 6, "blocks": []}, seen=seen))
+    assert out == {"carId": 6, "blocks": []}
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/cars/6/blocks"
+    pm.list_car_blocks(6, "2027-01-01", "2027-01-31", transport=_transport(body={"blocks": []}, seen=seen))
+    assert seen[1].url.params["from"] == "2027-01-01"
+    assert seen[1].url.params["to"] == "2027-01-31"
+    with pytest.raises(pm.CarConnectorError, match="from_date"):
+        pm.list_car_blocks(6, "01/18/2027", transport=_transport(seen=seen))
+
+
+def test_create_car_block_posts_single_day_service_with_maintenance_item():
+    seen = []
+    pm.create_car_block(6, "2027-01-18", kind="service", reason="Rivian Service", maintenance_item_id=13,
+                        transport=_transport(201, {"carId": 6, "block": {"id": 1}}, seen))
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/cars/6/blocks"
+    assert json.loads(req.content) == {
+        "startDate": "2027-01-18", "endDate": "2027-01-18", "kind": "service",
+        "reason": "Rivian Service", "maintenanceItemId": 13,
+    }
+
+
+def test_create_car_block_validates_before_sending():
+    seen = []
+    for kwargs in ({"end_date": "2027-01-17"}, {"kind": "repair"}, {"start_date": "2027-02-30"}, {"maintenance_item_id": 0}):
+        args = {"car_id": 6, "start_date": "2027-01-18", **kwargs}
+        with pytest.raises(pm.CarConnectorError):
+            pm.create_car_block(transport=_transport(seen=seen), **args)
+    assert seen == []
+
+
+def test_delete_car_block_is_a_delete():
+    seen = []
+    pm.delete_car_block(6, 3, transport=_transport(200, {"carId": 6}, seen))
+    assert seen[0].method == "DELETE"
+    assert seen[0].url.path == "/api/portal/team/cars/6/blocks/3"
+
+
+def test_car_block_portal_errors_are_explained():
+    with pytest.raises(pm.CarConnectorError, match="migration for car blocks"):
+        pm.create_car_block(6, "2027-01-18", transport=_transport(503, {"error": "car_blocks_unavailable", "reason": "migration_pending"}))
+    with pytest.raises(pm.CarConnectorError, match="full team token"):
+        pm.create_car_block(6, "2027-01-18", transport=_transport(403, {"error": "forbidden", "reason": "car_block_scope"}))
+    with pytest.raises(pm.CarConnectorError, match="no block with that block_id"):
+        pm.delete_car_block(6, 99, transport=_transport(404, {"error": "not_found", "reason": "block_not_found"}))
+
+
+def test_car_block_tools_are_registered():
+    for name in ("panam_list_car_blocks", "panam_create_car_block", "panam_delete_car_block"):
+        assert name in pm.TOOL_NAMES

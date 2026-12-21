@@ -108,7 +108,7 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
   const secondMix = [...data.platformMix].sort((a, b) => b.incomeCents - a.incomeCents)[1];
   const rankNote = k.rank ? (k.rank.position === 1 ? "Highest of your fleet" : `#${k.rank.position} of ${k.rank.of} in your fleet`) : undefined;
   const states = Array.from(new Set(data.calendar.days.map((d) => d.state)));
-  const legend = ["booked", "available", "reserved", "future", "out_of_window"].filter((st) => states.includes(st));
+  const legend = ["booked", "available", "service", "blocked", "reserved", "future", "out_of_window"].filter((st) => states.includes(st));
   const revenueDelta = moneyDeltaText(k.revenueDelta);
   return (
     <div data-owner-vehicle className="mt-6">
