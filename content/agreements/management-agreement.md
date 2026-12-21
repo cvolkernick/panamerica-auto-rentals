@@ -52,7 +52,7 @@ Owner pays, in full and on time:
 - Insurance premiums, including the premiums for Owner's Off-Trip Insurance, or the cost of Company-arranged coverage if Owner elects it in Exhibit A (Section 9)
 - All maintenance and repair costs (no cap)
 - The cost of the comprehensive Off-Trip Insurance coverage required by Section 9.2 (theft, vandalism, weather and other acts of nature)
-- Hardwired GPS tracker and kill-switch costs (full pass-through: hardware, installation, monthly telematics/GPS service fees, and removal upon termination if requested, billed as an owner expense on Owner's monthly statement; Section 10)
+- Hardwired GPS tracker and kill-switch costs (full pass-through: hardware, installation, monthly telematics/GPS service fees, and removal upon termination if requested, billed as an owner expense on Owner's statement; Section 10)
 
 ## 5. Management Fee and trip-length tiers
 
@@ -76,7 +76,7 @@ Company gives Owner a login to the Owner Portal. The Owner Portal shows Owner on
 Company provides a written monthly statement by the 10th of the following month, available in the Owner Portal and by email on request. The statement shows each Trip's Trip Earnings, Trip Length and tier, the Management Fee, any deductions, and each party's share. Each statement is itemized: it shows each deduction as a separate line item with a link to the related receipt or invoice, and shows Excess Mileage Fees as a separate line paid 100% to Owner (Section 5.10).
 Deductions are limited to costs that are Owner's responsibility under this Agreement: maintenance and repair costs (Section 7) and, if elected in Exhibit A, the cost of Company-arranged Off-Trip Insurance (Section 9.4).
 Owner may dispute any item on a statement by written notice to Company (email is sufficient) within 30 days after the statement is provided. Company responds in writing, and any correction is reflected on the next statement or paid with the next payout. A dispute does not delay payment of amounts that are not in dispute.
-The Owner's net share is paid monthly, by the 15th of the following month.
+The Owner's net share is paid twice monthly, on the 1st and the 15th of each month.
 Owner keeps the Owner Portal login private and does not share it.
 
 ## 7. Maintenance standards and authorization
@@ -118,7 +118,7 @@ Renters are allowed 200 miles per day. Excess Mileage Fees collected from renter
 ## 10. Telematics / GPS
 
 If the Vehicle is equipped with GPS or telematics, Company may use location data for fleet operations only (dispatch, turnover, recovery). Company does not share live location data with third parties except as needed for operations or required by law.
-Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch. All associated costs are a full pass-through to Owner, billed as an owner expense on Owner's monthly statement (Sections 4 and 6): hardware, installation, ongoing monthly telematics/GPS service fees, and removal upon any termination of services or return of the Vehicle. Because Owner pays for the hardware, the hardware is Owner's property.
+Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch. All associated costs are a full pass-through to Owner, billed as an owner expense on Owner's statement (Sections 4 and 6): hardware, installation, ongoing monthly telematics/GPS service fees, and removal upon any termination of services or return of the Vehicle. Because Owner pays for the hardware, the hardware is Owner's property.
 
 ## 11. Owner representations
 

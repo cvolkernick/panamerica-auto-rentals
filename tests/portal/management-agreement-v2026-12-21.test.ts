@@ -22,13 +22,13 @@ const agreementMd = readFileSync("content/agreements/management-agreement.md", "
 const exhibitMd = readFileSync("content/agreements/exhibit-a-vehicle-schedule.md", "utf8");
 
 const GPS_SECTION_4 =
-  "Hardwired GPS tracker and kill-switch costs (full pass-through: hardware, installation, monthly telematics/GPS service fees, and removal upon termination if requested, billed as an owner expense on Owner's monthly statement; Section 10)";
+  "Hardwired GPS tracker and kill-switch costs (full pass-through: hardware, installation, monthly telematics/GPS service fees, and removal upon termination if requested, billed as an owner expense on Owner's statement; Section 10)";
 const GPS_SECTION_10 =
-  "Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch. All associated costs are a full pass-through to Owner, billed as an owner expense on Owner's monthly statement (Sections 4 and 6): hardware, installation, ongoing monthly telematics/GPS service fees, and removal upon any termination of services or return of the Vehicle. Because Owner pays for the hardware, the hardware is Owner's property.";
+  "Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch. All associated costs are a full pass-through to Owner, billed as an owner expense on Owner's statement (Sections 4 and 6): hardware, installation, ongoing monthly telematics/GPS service fees, and removal upon any termination of services or return of the Vehicle. Because Owner pays for the hardware, the hardware is Owner's property.";
 const GPS_EXHIBIT_A = [
   "Hardwired GPS tracker and kill switch installed: ☐ Yes (full pass-through to Owner; hardware is Owner's property)",
   "Hardware + installation cost (Owner expense): $__________",
-  "Monthly telematics/GPS service fee (billed on Owner's monthly statement): $__________/month",
+  "Monthly telematics/GPS service fee (billed on Owner's statement): $__________/month",
   "Removal upon termination of services or return of Vehicle: Owner expense",
 ];
 
@@ -69,6 +69,16 @@ test("v2026-12-21 carries the full pass-through GPS tracker and kill-switch lang
   assert.ok(agreementMd.includes(GPS_SECTION_4));
   assert.ok(agreementMd.includes(GPS_SECTION_10));
   for (const line of GPS_EXHIBIT_A) assert.ok(exhibitMd.includes(line), line);
+});
+
+test("v2026-12-21 pays Owner twice monthly, on the 1st and the 15th", () => {
+  assert.match(agreementMd, /^The Owner's net share is paid twice monthly, on the 1st and the 15th of each month\.$/m);
+  assert.match(exhibitMd, /^Payout schedule: twice monthly, on the 1st and the 15th of each month \(Agreement Section 6\)\.$/m);
+  for (const text of [agreementMd, exhibitMd]) {
+    assert.doesNotMatch(text, /paid monthly, by the 15th of the following month/);
+    assert.doesNotMatch(text, /Payout schedule: monthly/);
+    assert.doesNotMatch(text, /Owner's monthly statement/);
+  }
 });
 
 test("page copy names v2026-12-21 and no older blank version is left in the repo", () => {
@@ -122,6 +132,9 @@ test("owner-final PDFs match the v2026-12-21 web text", { skip: !pdfTextAvailabl
     assert.doesNotMatch(text, /2026-11-19/);
     assert.doesNotMatch(text, /\$500/);
   }
+  assert.match(agreement, /The Owner's net share is paid twice monthly, on the 1st and the 15th of each month\./);
+  assert.match(exhibit, /Payout schedule: twice monthly, on the 1st and the 15th of each month \(Agreement Section 6\)\./);
+  assert.doesNotMatch(agreement, /paid monthly, by the 15th of the following month/);
   assert.ok(agreement.includes(GPS_SECTION_4));
   assert.ok(agreement.includes(GPS_SECTION_10));
   for (const line of GPS_EXHIBIT_A) assert.ok(exhibit.includes(line), line);

@@ -92,12 +92,12 @@ Owner pays the deductible that applies under the plan elected.
 
 Hardwired GPS tracker and kill switch installed: ☐ Yes (full pass-through to Owner; hardware is Owner's property)
 Hardware + installation cost (Owner expense): $__________
-Monthly telematics/GPS service fee (billed on Owner's monthly statement): $__________/month
+Monthly telematics/GPS service fee (billed on Owner's statement): $__________/month
 Removal upon termination of services or return of Vehicle: Owner expense
 
 ### Payouts (Agreement Section 6)
 
-Payout schedule: monthly, by the 15th of the following month.
+Payout schedule: twice monthly, on the 1st and the 15th of each month (Agreement Section 6).
 
 ### Term
 
