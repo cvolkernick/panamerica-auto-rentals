@@ -32,6 +32,9 @@
  * - Fleet availability (fleet-availability-sync.ts, migration 0039): POST /fleet-availability/emails ingests Turo and
  *   Wheelbase booking/change/cancellation emails into fleet_availability_bookings (full token only); GET
  *   /fleet-availability/bookings lists stored rows (full or read token). No renter data is stored or returned.
+ * - Owner profiles (team-owner-profiles.ts): GET /owners, GET /owners/:id, PATCH /owners/:id { name }. Full token
+ *   only; read and expense tokens get 403 owner_profile_scope. Returns id, name, email (read-only) and createdAt;
+ *   only name is editable. Payout routes under /owners/:id/ stay payout-token only.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -68,6 +71,7 @@ import { ledgerStartGuard } from "./ledger-start";
 import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-store";
 import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
+import { handleTeamOwnerProfiles, isOwnerProfilePath } from "./team-owner-profiles";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
@@ -320,6 +324,18 @@ async function authorize(
             scope === "ops_payout"
               ? "The ops payout token can read an owner's fleet statement and record that owner's payout. Nothing else."
               : "The payout token can read one owner's fleet statement and record that owner's payout. Nothing else.",
+        },
+        403
+      );
+    }
+  } else if (isOwnerProfilePath(rest)) {
+    // Owner profile routes: full team token only. Payout tokens were already refused above (payout_token_scope).
+    if (scope !== "full") {
+      return json(
+        {
+          error: "forbidden",
+          reason: "owner_profile_scope",
+          detail: "Owner profiles need the full team token. Nothing was read or saved.",
         },
         403
       );
@@ -586,6 +602,11 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     return maintenance ?? notFound();
   }
 
+  if (isOwnerProfilePath(rest)) {
+    // Unreachable for any token but full (refused in authorize); checked again so a future edit cannot widen it.
+    if (auth.scope !== "full") return notFound();
+    return handleTeamOwnerProfiles(request, db, rest, method);
+  }
   if (isOwnerPath(rest)) return handleTeamOwnerRoute(request, db, rest, agent, auth.scope === "ops_payout");
   if (isTeamRenterChargePath(rest)) {
     const charges = await routeRenterCharges(request, db, rest.slice(RENTER_CHARGES_TEAM_REST.length), method, agent, {
