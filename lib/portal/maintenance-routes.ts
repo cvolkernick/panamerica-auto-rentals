@@ -8,7 +8,9 @@
  */
 import type { D1Prepared, PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
+import type { PortalEnv } from "./env";
 import { todayEastern } from "./ledger";
+import { notifyOwnerApprovalRequested, notifyPaidReadyForService } from "./notifications/maintenance";
 import { ledgerStartGuard } from "./ledger-start";
 import {
   MAINTENANCE_DOCUMENT_KINDS,
@@ -218,12 +220,13 @@ export async function routeAdminMaintenance(
   db: PortalD1,
   path: string,
   method: string,
-  actorId: number
+  actorId: number,
+  env: PortalEnv | null = null
 ): Promise<Response | null> {
   const match = matchMaintenancePath(ADMIN, path);
   if (!match) return null;
   return guard(db, () =>
-    dispatch(request, db, method, match, { type: "admin", userId: actorId }, null)
+    dispatch(request, db, method, match, { type: "admin", userId: actorId }, null, env)
   );
 }
 
@@ -232,7 +235,8 @@ export async function routeManagerMaintenance(
   db: PortalD1,
   path: string,
   method: string,
-  actor: { accountId: number; managerId: number }
+  actor: { accountId: number; managerId: number },
+  env: PortalEnv | null = null
 ): Promise<Response> {
   const match = matchMaintenancePath(MANAGER, path);
   if (!match) return json({ error: "not_found" }, 404);
@@ -244,7 +248,8 @@ export async function routeManagerMaintenance(
       method,
       match,
       { type: "manager", userId: actor.accountId, managerId: actor.managerId },
-      cars
+      cars,
+      env
     )
   );
 }
@@ -254,7 +259,8 @@ export async function routeTeamMaintenance(
   db: PortalD1,
   path: string,
   method: string,
-  agentName: string
+  agentName: string,
+  env: PortalEnv | null = null
 ): Promise<Response | null> {
   const match = matchMaintenancePath(TEAM, path);
   if (!match) return null;
@@ -268,7 +274,7 @@ export async function routeTeamMaintenance(
     agentName,
     tokenScope: "full",
   };
-  return guard(db, () => dispatch(request, db, method, match, actor, null));
+  return guard(db, () => dispatch(request, db, method, match, actor, null, env));
 }
 
 type PathMatch =
@@ -309,7 +315,8 @@ async function dispatch(
   method: string,
   match: PathMatch,
   actor: MaintenanceActor,
-  managerCars: Set<number> | null
+  managerCars: Set<number> | null,
+  env: PortalEnv | null = null
 ): Promise<Response> {
   if (match.kind === "list") {
     if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
@@ -317,7 +324,7 @@ async function dispatch(
   }
   if (match.kind === "car") {
     if (method === "GET" || method === "HEAD") return listItems(db, new URL(request.url), actor, managerCars, match.carId);
-    if (method === "POST") return createItem(request, db, match.carId, actor, managerCars);
+    if (method === "POST") return createItem(request, db, match.carId, actor, managerCars, env);
     return methodNotAllowed("GET, POST");
   }
   if (match.kind === "notes") {
@@ -344,10 +351,10 @@ async function dispatch(
   if (match.kind === "mark-paid-ready") {
     if (actor.type !== "admin") return json({ error: "not_found" }, 404);
     if (method !== "POST") return methodNotAllowed("POST");
-    return markPaidReady(db, match.itemId, actor);
+    return markPaidReady(db, match.itemId, actor, env);
   }
   if (method === "GET" || method === "HEAD") return getItem(db, match.itemId, actor, managerCars);
-  if (method === "PATCH") return patchItem(request, db, match.itemId, actor, managerCars);
+  if (method === "PATCH") return patchItem(request, db, match.itemId, actor, managerCars, env);
   return methodNotAllowed("GET, PATCH");
 }
 
@@ -455,7 +462,8 @@ async function createItem(
   db: PortalD1,
   carId: number,
   actor: MaintenanceActor,
-  managerCars: Set<number> | null
+  managerCars: Set<number> | null,
+  env: PortalEnv | null = null
 ): Promise<Response> {
   if (managerCars && !managerCars.has(carId)) return json({ error: "not_found" }, 404);
   if (!managerCars) {
@@ -486,7 +494,7 @@ async function createItem(
   if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
   const results = await runBatch(db, [insertItemStatement(db, carId, parsed.value, built.event), insertEventAfterCreate(db, built.event)]);
   const id = Number((results[0] as { meta?: { last_row_id?: number } } | undefined)?.meta?.last_row_id ?? 0);
-  await syncOwnerApprovalForItem(db, {
+  const sync = await syncOwnerApprovalForItem(db, {
     itemId: id,
     carId,
     status: parsed.value.status,
@@ -496,6 +504,7 @@ async function createItem(
     actorUserId: actor.userId,
     now: built.event.at,
   });
+  if (sync.enteredPendingOwner) await notifyOwnerApprovalRequested(db, env, id, sync.thresholdCents);
   const [row, approval] = await Promise.all([loadItem(db, id), loadSingleApproval(db, id)]);
   if (!row) return json({ error: "server_error" }, 500);
   return json({ item: itemJson(row, today, 0, approval) }, 201);
@@ -506,7 +515,8 @@ async function patchItem(
   db: PortalD1,
   itemId: number,
   actor: MaintenanceActor,
-  managerCars: Set<number> | null
+  managerCars: Set<number> | null,
+  env: PortalEnv | null = null
 ): Promise<Response> {
   const row = await loadItem(db, itemId);
   if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
@@ -553,7 +563,7 @@ async function patchItem(
     const again = await loadItem(db, itemId);
     return again ? stale(again) : json({ error: "not_found" }, 404);
   }
-  await syncOwnerApprovalForItem(db, {
+  const sync = await syncOwnerApprovalForItem(db, {
     itemId,
     carId: Number(row.car_id),
     status: next.status,
@@ -563,6 +573,7 @@ async function patchItem(
     actorUserId: actor.userId,
     now: built.event.at,
   });
+  if (sync.enteredPendingOwner) await notifyOwnerApprovalRequested(db, env, itemId, sync.thresholdCents);
   const [saved, approval] = await Promise.all([loadItem(db, itemId), loadSingleApproval(db, itemId)]);
   if (!saved) return json({ error: "server_error" }, 500);
   return json({ item: itemJson(saved, today, 0, approval) });
@@ -571,7 +582,8 @@ async function patchItem(
 async function markPaidReady(
   db: PortalD1,
   itemId: number,
-  actor: Extract<MaintenanceActor, { type: "admin" }>
+  actor: Extract<MaintenanceActor, { type: "admin" }>,
+  env: PortalEnv | null = null
 ): Promise<Response> {
   const row = await loadItem(db, itemId);
   if (!row) return json({ error: "not_found" }, 404);
@@ -583,6 +595,7 @@ async function markPaidReady(
     actor.userId
   );
   if (!confirmed.ok) return confirmed.response;
+  await notifyPaidReadyForService(db, env, itemId);
   const today = todayEastern();
   const [saved, approval] = await Promise.all([loadItem(db, itemId), loadSingleApproval(db, itemId)]);
   if (!saved) return json({ error: "server_error" }, 500);
