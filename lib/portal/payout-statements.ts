@@ -23,7 +23,10 @@ import {
   extraMileageCentsOf,
   feeRateBps,
   isPromoMonth,
+  linePromo,
   managementFeeCents,
+  promoWindow,
+  type PromoOptions,
   nextMonth,
   tripLengthDays,
   tripStatementDate,
@@ -162,11 +165,14 @@ function passThroughCents(trip: StatementTripInput): number {
 export function expandPaymentTrips(
   trips: readonly StatementTripInput[],
   paymentsByBooking: ReadonlyMap<string, readonly PaymentInput[]>,
-  options: { today: string; floor?: string; cutover?: string; promoFirstMonth?: string | null }
+  options: { today: string; floor?: string; cutover?: string; promoFirstMonth?: string | null; promoStartDate?: string | null }
 ): StatementTripInput[] {
   const cutover = options.cutover ?? WHEELBASE_PAYMENT_CUTOVER;
   const floorMonth = monthOf(maxString(cutover, options.floor ?? cutover));
-  const promoFirstMonth = options.promoFirstMonth ?? null;
+  const promo: PromoOptions = {
+    promoFirstMonth: options.promoFirstMonth ?? null,
+    promoStartDate: options.promoStartDate ?? null,
+  };
   const out: StatementTripInput[] = [];
   for (const raw of trips) {
     const { trip, payments } = withoutReimbursements(raw, paymentsByBooking.get(raw.externalTripId));
@@ -174,7 +180,7 @@ export function expandPaymentTrips(
       out.push(trip);
       continue;
     }
-    out.push(...paymentLines(trip, payments, floorMonth, options.today, promoFirstMonth));
+    out.push(...paymentLines(trip, payments, floorMonth, options.today, promo));
   }
   return out;
 }
@@ -205,8 +211,12 @@ function paymentLines(
   stored: readonly PaymentInput[],
   floorMonth: string,
   today: string,
-  promoFirstMonth: string | null = null
+  promoInput: PromoOptions | string | null = null
 ): PaymentTripLine[] {
+  const promoOptions: PromoOptions =
+    typeof promoInput === "string" || promoInput === null ? { promoFirstMonth: promoInput } : promoInput;
+  const promoFirstMonth = promoOptions.promoFirstMonth ?? null;
+  const rolling = promoWindow(promoOptions.promoStartDate) !== null;
   const payments = orderPayments(stored);
   const tripPayoutCents = trip.incomeCents + passThroughCents(trip);
   // Tax is split in proportion to each payment over max(trip payout, stored-payments total). With a partial
@@ -229,7 +239,11 @@ function paymentLines(
     const extraMileageCents = extraShares[index] ?? 0;
     const month = payment.depositDate ? maxString(monthOf(payment.depositDate), floorMonth) : null;
     const promo = month !== null && isPromoMonth(month, promoFirstMonth);
-    const bps = feeRateBps(payment.tripDays ?? currentDays, promo);
+    const tierDays = payment.tripDays ?? currentDays;
+    // 0046: the rolling window is a property of the trip's days, not the deposit month. Each payment is charged
+    // on the trip length known when it was imported, prorated by that length's trip days inside the window.
+    const rollingPromo = rolling ? linePromo(trip, tierDays, null, promoOptions) : null;
+    const bps = rollingPromo ? rollingPromo.displayBps : feeRateBps(tierDays, promo);
     const statementDate = payment.depositDate
       ? payment.depositDate < (floorMonth + "-01")
         ? floorMonth + "-01"
@@ -242,7 +256,8 @@ function paymentLines(
       incomeCents,
       extraMileageCents,
       bps,
-      feeCents: managementFeeCents(feeBase, bps),
+      tierDays,
+      feeCents: rollingPromo ? rollingPromo.fee(feeBase) : managementFeeCents(feeBase, bps),
       month,
       beforeFloor: payment.depositDate !== null && monthOf(payment.depositDate) < floorMonth,
       carveOut,
@@ -265,8 +280,25 @@ function paymentLines(
     const promoFeeBase = deposited.filter((row) => row.promo).reduce((sum, row) => sum + feeBaseOf(row), 0);
     const standardFeeBase = deposited.filter((row) => !row.promo).reduce((sum, row) => sum + feeBaseOf(row), 0);
     const charged = deposited.reduce((sum, row) => sum + row.feeCents, 0);
-    const finalFeeCents =
-      managementFeeCents(promoFeeBase, finalPromoBps) + managementFeeCents(standardFeeBase, finalStandardBps);
+    let finalFeeCents: number;
+    if (rolling) {
+      // Rolling window: settle at the final trip length's day split. Fee bases are grouped by extra-mileage
+      // cutover, and each group is settled group by group so no penny is created or lost: the first group gets
+      // its own prorated fee, the last group gets the prorated fee of both groups minus the first group's.
+      const finalPromo = linePromo(trip, currentDays, null, promoOptions);
+      const groups = new Map<boolean, number>();
+      for (const row of deposited) groups.set(row.carveOut, (groups.get(row.carveOut) ?? 0) + feeBaseOf(row));
+      const bases = [...groups.values()];
+      if (bases.length <= 1) {
+        finalFeeCents = finalPromo.fee(bases[0] ?? 0);
+      } else {
+        const first = finalPromo.fee(bases[0]);
+        finalFeeCents = first + (finalPromo.fee(bases[0] + bases[1]) - first);
+      }
+    } else {
+      finalFeeCents =
+        managementFeeCents(promoFeeBase, finalPromoBps) + managementFeeCents(standardFeeBase, finalStandardBps);
+    }
     trueUpCents = finalFeeCents - charged;
     const lastDeposit = deposited.reduce((m, row) => maxString(m, row.month as string), floorMonth);
     trueUpMonth = maxString(maxString(monthOf(trip.endDate as string), lastDeposit), floorMonth);
@@ -302,10 +334,16 @@ function paymentLines(
     rows.reduce((sum, row) => sum + row.incomeCents, 0)
   );
   const pending = rows.filter((row) => row.month === null);
-  const trueUpDisplayBps =
-    allDepositedPromo || (trueUpMonth !== null && isPromoMonth(trueUpMonth, promoFirstMonth))
+  const finalRolling = rolling ? linePromo(trip, currentDays, null, promoOptions) : null;
+  const trueUpDisplayBps = finalRolling
+    ? finalRolling.displayBps
+    : allDepositedPromo || (trueUpMonth !== null && isPromoMonth(trueUpMonth, promoFirstMonth))
       ? finalPromoBps
       : finalStandardBps;
+  const rollingMarks =
+    finalRolling && finalRolling.promoDays > 0
+      ? { promoDays: finalRolling.promoDays, promoTripDays: currentDays }
+      : {};
   const earlierRates = [...new Set(deposited.map((row) => row.bps))].filter((bps) => bps !== trueUpDisplayBps);
   const sortedMonths = [...months.keys()].sort();
   const endMonth = trip.endDate ? monthOf(trip.endDate) : null;
@@ -340,9 +378,12 @@ function paymentLines(
         ? trueUpDisplayBps
         : entry.rates.length > 0
           ? entry.rates[entry.rates.length - 1]
-          : isPromoMonth(month, promoFirstMonth)
-            ? finalPromoBps
-            : finalStandardBps,
+          : finalRolling
+            ? finalRolling.displayBps
+            : isPromoMonth(month, promoFirstMonth)
+              ? finalPromoBps
+              : finalStandardBps,
+      ...rollingMarks,
       hasPending: pending.length > 0,
       pendingPayoutCents: pending.reduce((sum, row) => sum + row.payment.payoutCents, 0),
       payment: {

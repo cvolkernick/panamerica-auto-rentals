@@ -115,6 +115,7 @@ function ownerStatementTrip(trip: Statement["statement"]["trips"][number]) {
     feeCents: trip.feeCents,
     // Chris 12/9: owners see the tier each trip was charged at (the Rate column), but not the tier table.
     feeRateBps: trip.feeRateBps,
+    ...(trip.promoDays !== undefined ? { promoDays: trip.promoDays, promoTripDays: trip.promoTripDays } : {}),
     ...(trip.payment
       ? {
           payment: {
@@ -156,6 +157,8 @@ export function ownerStatementView(data: Statement) {
     ledgerStartDate: data.ledgerStartDate,
     promoFirstMonth: data.promoFirstMonth,
     promoApplied: data.promoApplied,
+    promoStartDate: data.promoStartDate,
+    promoWindow: data.promoWindow,
     utilization: data.utilization,
     rules: {
       attribution: data.rules.attribution,
@@ -194,6 +197,8 @@ export function ownerFleetStatementView(data: Fleet) {
     currentMonth: data.currentMonth,
     promoFirstMonth: data.promoFirstMonth,
     promoApplied: data.promoApplied,
+    promoStartDate: data.promoStartDate,
+    promoWindow: data.promoWindow,
     cars: data.cars.map((row) => ({
       carId: row.carId,
       year: row.year,

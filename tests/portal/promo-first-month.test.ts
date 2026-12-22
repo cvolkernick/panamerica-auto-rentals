@@ -5,7 +5,6 @@ import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { currentMonthEastern } from "../../lib/portal/ledger";
 import { expandPaymentTrips, type PaymentInput } from "../../lib/portal/payout-statements";
 import {
   buildStatements,
@@ -297,17 +296,16 @@ describe("Wheelbase payment lines & fee true-ups with promo (payout-statements.t
 });
 
 describe("Admin Owner API validation & defaults", () => {
-  test("POST defaults to current calendar month, accepts explicit YYYY-MM or null/blank, rejects invalid", async () => {
+  test("POST defaults to null (no promo) when omitted, accepts explicit YYYY-MM or null/blank, rejects invalid", async () => {
     const env = devEnv(PANAMERICA);
-    const current = currentMonthEastern();
 
-    // Default when omitted -> current calendar month
+    // Default when omitted -> null (no promo): the calendar-month default was dropped with the rolling 30-day promo
     const defRes = await call(env, "POST", "/api/portal/admin/owners", {
       name: "Default Promo Owner",
       email: "default.promo@example.com",
     });
     assert.equal(defRes.status, 201);
-    assert.equal((defRes.data as { owner: { promoFirstMonth: string | null } }).owner.promoFirstMonth, current);
+    assert.equal((defRes.data as { owner: { promoFirstMonth: string | null } }).owner.promoFirstMonth, null);
 
     // Explicit null -> null
     const nullRes = await call(env, "POST", "/api/portal/admin/owners", {

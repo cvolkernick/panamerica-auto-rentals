@@ -31,7 +31,7 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_list_owners()` | `GET /owners` (full token; profile fields: id, name, email, createdAt) | read |
 | `panam_get_owner(owner_id)` | `GET /owners/:id` (full token) | read |
 | `panam_update_owner(owner_id, name)` | `PATCH /owners/:id` (full token; only `name` is editable) | write |
-| `panam_create_owner(name, email, promo_first_month?)` | `POST /owners` (full token; promo omitted, `null` or `""` = no promo; duplicate email 409) | write |
+| `panam_create_owner(name, email, promo_first_month?, promo_start_date?)` | `POST /owners` (full token; promo omitted, `null` or `""` = no promo; duplicate email 409) | write |
 | `panam_create_car(owner_id, year, make, model, color, license_plate, vin)` | `POST /cars` (full token; returns the new car `id`; duplicate VIN 409) | write |
 | `panam_update_expense(car_id, expense_id, ...)` | `PATCH /cars/:id/expenses/:eid` | write |
 | `panam_delete_expense(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid` (connector-created rows only) | write |

@@ -21,7 +21,10 @@ import {
   portalInputClass,
 } from "@/components/portal/ui";
 import { carAdminHref } from "@/lib/portal/car-path";
-import { currentMonthEastern, formatMonthLabel } from "@/lib/portal/ledger";
+import { formatMonthLabel } from "@/lib/portal/ledger";
+import { addDays } from "@/lib/portal/statement";
+
+
 import { sessionRoleFlags, type PortalRoleFlags } from "@/lib/portal/destinations";
 import type { StorageStatusJson } from "@/lib/portal/receipts-usage";
 import type { AdminAccountJson, CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
@@ -43,7 +46,16 @@ type Gate =
   | { kind: "error" }
   | { kind: "ready" };
 
-type OwnerForm = { name: string; email: string; storedAdmin: string; promoFirstMonth: string };
+type OwnerForm = {
+  name: string;
+  email: string;
+  storedAdmin: string;
+  promoStartDate: string;
+  /** Legacy 0045 first-month promo (YYYY-MM), kept as stored unless cleared here. */
+  promoFirstMonth: string;
+  /** The legacy month as stored when Edit was opened ("" for a new owner). */
+  legacyPromoFirstMonth: string;
+};
 type CarForm = {
   ownerId: string;
   year: string;
@@ -58,7 +70,9 @@ const emptyOwner = (): OwnerForm => ({
   name: "",
   email: "",
   storedAdmin: "0",
-  promoFirstMonth: currentMonthEastern(),
+  promoStartDate: "",
+  promoFirstMonth: "",
+  legacyPromoFirstMonth: "",
 });
 const emptyCar = (): CarForm => ({
   ownerId: "",
@@ -160,13 +174,19 @@ export function AdminPortal() {
 
   async function saveOwner(event: FormEvent) {
     event.preventDefault();
-    const promoTrimmed = ownerForm.promoFirstMonth.trim();
-    const body = {
+    const startTrimmed = ownerForm.promoStartDate.trim();
+    const legacyTrimmed = ownerForm.promoFirstMonth.trim();
+    const body: Record<string, unknown> = {
       name: ownerForm.name,
       email: ownerForm.email,
       storedAdmin: ownerForm.storedAdmin,
-      promoFirstMonth: promoTrimmed === "" ? null : promoTrimmed,
+      // Blank by default: no promo unless a start date is chosen (never today's date or the current month).
+      promoStartDate: startTrimmed === "" ? null : startTrimmed,
     };
+    // New owners never get a legacy calendar-month promo. On edit, the legacy month is sent only when changed
+    // (for example cleared), so saving an owner never alters it by accident.
+    if (!ownerId) body.promoFirstMonth = null;
+    else if (legacyTrimmed !== ownerForm.legacyPromoFirstMonth) body.promoFirstMonth = legacyTrimmed === "" ? null : legacyTrimmed;
     const parsed = ownerId ? parseOwnerPatch(body) : parseOwnerCreate(body);
     if (!parsed.ok) {
       setOwnerErrors(parsed.fields);
@@ -477,25 +497,45 @@ export function AdminPortal() {
             </select>
           </PortalField>
           <PortalField
-            id="owner-promo-month"
-            label="First-month 50% fee promo (YYYY-MM, optional)"
-            error={ownerErrors.promoFirstMonth}
+            id="owner-promo-start"
+            label="50% off first 30 days — start date (optional)"
+            error={ownerErrors.promoStartDate}
           >
             <p className="mb-1.5 text-xs text-white/60">
-              One-time 50% off management fees (10% / 7.5% / 5%) across all of this owner&apos;s cars for that calendar month. Leave blank for standard rates.
+              One-time 50% off management fees (10% / 7.5% / 5%) on trip days in the 30 days starting on this date,
+              across all of this owner&apos;s cars. A trip that crosses the start date or day 30 is prorated by day.
+              Leave blank for no promo. Set it to the day the car is ready to rent if onboarding is delayed.
             </p>
             <Input
-              id="owner-promo-month"
-              placeholder="YYYY-MM (leave blank for none)"
-              value={ownerForm.promoFirstMonth}
-              onChange={(event) =>
-                setOwnerForm({ ...ownerForm, promoFirstMonth: event.target.value })
-              }
+              id="owner-promo-start"
+              type="date"
+              value={ownerForm.promoStartDate}
+              onChange={(event) => setOwnerForm({ ...ownerForm, promoStartDate: event.target.value })}
               className={portalInputClass}
-              aria-invalid={ownerErrors.promoFirstMonth ? true : undefined}
-              aria-describedby={ownerErrors.promoFirstMonth ? "owner-promo-month-error" : undefined}
+              aria-invalid={ownerErrors.promoStartDate ? true : undefined}
+              aria-describedby={ownerErrors.promoStartDate ? "owner-promo-start-error" : undefined}
             />
           </PortalField>
+          {ownerId && ownerForm.legacyPromoFirstMonth ? (
+            <PortalField
+              id="owner-promo-month"
+              label="Legacy first-month promo (YYYY-MM)"
+              error={ownerErrors.promoFirstMonth}
+            >
+              <p className="mb-1.5 text-xs text-white/60">
+                This owner has the earlier calendar-month promo. It still applies while the 30-day start date above is
+                blank. Clear it to remove it.
+              </p>
+              <Input
+                id="owner-promo-month"
+                placeholder="YYYY-MM (leave blank for none)"
+                value={ownerForm.promoFirstMonth}
+                onChange={(event) => setOwnerForm({ ...ownerForm, promoFirstMonth: event.target.value })}
+                className={portalInputClass}
+                aria-invalid={ownerErrors.promoFirstMonth ? true : undefined}
+              />
+            </PortalField>
+          ) : null}
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             <Button type="submit" className={primaryButton} disabled={saving}>
               {ownerId ? "Save owner" : "Add owner"}
@@ -528,9 +568,13 @@ export function AdminPortal() {
                   {roleLabel(owner)}
                   {owner.isAdmin && !owner.storedAdmin ? " (also set on the server)" : ""}
                 </p>
-                {owner.promoFirstMonth ? (
+                {owner.promoStartDate ? (
                   <p className="mt-2 text-sm leading-relaxed text-gold">
-                    50% first-month fee promo: {formatMonthLabel(owner.promoFirstMonth)} ({owner.promoFirstMonth})
+                    50% off first 30 days: {owner.promoStartDate} to {addDays(owner.promoStartDate, 29)}
+                  </p>
+                ) : owner.promoFirstMonth ? (
+                  <p className="mt-2 text-sm leading-relaxed text-gold">
+                    Legacy 50% first-month fee promo: {formatMonthLabel(owner.promoFirstMonth)} ({owner.promoFirstMonth})
                   </p>
                 ) : null}
                 <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2">
@@ -544,7 +588,9 @@ export function AdminPortal() {
                         name: owner.name,
                         email: owner.email,
                         storedAdmin: owner.storedAdmin ? "1" : "0",
+                        promoStartDate: owner.promoStartDate ?? "",
                         promoFirstMonth: owner.promoFirstMonth ?? "",
+                        legacyPromoFirstMonth: owner.promoFirstMonth ?? "",
                       });
                       setOwnerErrors({});
                     }}

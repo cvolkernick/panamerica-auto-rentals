@@ -103,6 +103,8 @@ export type OwnerDataInput = {
   blocks?: readonly OwnerCarBlock[];
   /** Owner's one-time 50% first-month promo calendar month (YYYY-MM), or null. */
   promoFirstMonth?: string | null;
+  /** 0046 rolling 30-day promo start date (YYYY-MM-DD), or null. Governs when set. */
+  promoStartDate?: string | null;
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -302,6 +304,7 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
           today,
           floor: car.ledgerStart,
           promoFirstMonth: input.promoFirstMonth ?? null,
+          promoStartDate: input.promoStartDate ?? null,
         }).filter((trip) => {
           const date = tripStatementDate(trip);
           return date >= car.ledgerStart && (!car.windowEnd || date < car.windowEnd);
@@ -340,6 +343,7 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
         lastMonth,
         currentMonth,
         promoFirstMonth: input.promoFirstMonth ?? null,
+          promoStartDate: input.promoStartDate ?? null,
       }),
       incomeTrips: trips.map((trip) => ({
         startDate: trip.startDate,

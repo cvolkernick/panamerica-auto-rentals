@@ -1,10 +1,12 @@
 import { utilizationBlocksForCar } from "./car-blocks";
-import { getOwnerPromoFirstMonth, listAllCars, type CarRow } from "./db";
+import { getOwnerPromo, listAllCars, type CarRow, type OwnerPromoSettings } from "./db";
 import type { PortalD1 } from "./d1";
 import {
   buildStatements,
   FEE_TIERS,
   isPromoMonth,
+  monthOverlapsPromoWindow,
+  promoWindow,
   PROMO_FEE_TIERS,
   statementForMonth,
   type MonthStatement,
@@ -155,9 +157,13 @@ export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: numb
 async function statementInputs(
   db: PortalD1,
   carId: number,
-  promoFirstMonth: string | null = null,
+  promoInput: OwnerPromoSettings | string | null = null,
   today: string = todayEastern()
 ) {
+  const promo: OwnerPromoSettings =
+    typeof promoInput === "string" || promoInput === null
+      ? { promoFirstMonth: promoInput, promoStartDate: null }
+      : promoInput;
   const ledgerStart = await carLedgerStart(db, carId);
   const startMonth = ledgerStart.slice(0, 7);
   // Owner view: a past owner's statements stop at the end of their window (A1b). Open = no cap.
@@ -206,7 +212,8 @@ async function statementInputs(
   const expandedTrips = expandPaymentTrips(tripInputs, await paymentInputsForTrips(db, tripInputs), {
     today,
     floor: ledgerStart,
-    promoFirstMonth,
+    promoFirstMonth: promo.promoFirstMonth,
+    promoStartDate: promo.promoStartDate,
   }).filter((trip) => {
     const date = tripStatementDate(trip);
     return date >= ledgerStart && date < viewEnd;
@@ -376,9 +383,9 @@ function historyRow(statement: MonthStatement) {
  * One car's statements, oldest first. Built without payouts: a car's running balance is its
  * own net only. Payouts are owner-level and are subtracted in the fleet summary.
  */
-async function promoMonthForCar(db: PortalD1, car: CarRow): Promise<string | null> {
+async function promoMonthForCar(db: PortalD1, car: CarRow): Promise<OwnerPromoSettings> {
   const ownerId = ownerViewOwnerId(db) ?? Number(car.owner_id);
-  return getOwnerPromoFirstMonth(db, ownerId);
+  return getOwnerPromo(db, ownerId);
 }
 
 async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
@@ -392,7 +399,8 @@ async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth:
     payouts: [],
     lastMonth,
     currentMonth,
-    promoFirstMonth,
+    promoFirstMonth: promoFirstMonth.promoFirstMonth,
+    promoStartDate: promoFirstMonth.promoStartDate,
   });
   // FE-76: a car month locked at the amount paid (income minus fee) stays there; the difference moves on.
   const locks = (await listLocks(db, "car", Number(car.id))).filter((lock) => lock.month >= ledgerStart.slice(0, 7));
@@ -409,11 +417,12 @@ async function carMonths(db: PortalD1, car: CarRow, month: string, currentMonth:
         lastMonth,
         currentMonth,
         adjustments,
-        promoFirstMonth,
+        promoFirstMonth: promoFirstMonth.promoFirstMonth,
+    promoStartDate: promoFirstMonth.promoStartDate,
       });
     }
   }
-  return { ledgerStart, promoFirstMonth, statements, statement: statementForMonth(statements, month, currentMonth) };
+  return { ledgerStart, promo: promoFirstMonth, statements, statement: statementForMonth(statements, month, currentMonth) };
 }
 
 /** FE-76: a car's per-month income minus fee, before any month lock (for the lock admin action). */
@@ -426,7 +435,8 @@ export async function carUnlockedMonthNets(db: PortalD1, car: CarRow, currentMon
     payouts: [],
     lastMonth: currentMonth,
     currentMonth,
-    promoFirstMonth,
+    promoFirstMonth: promoFirstMonth.promoFirstMonth,
+    promoStartDate: promoFirstMonth.promoStartDate,
   }).map((row) => ({ month: row.month, cents: row.incomeCents - row.managementFeeCents }));
 }
 
@@ -473,12 +483,36 @@ export async function carStatementTotals(db: PortalD1, car: CarRow, throughMonth
   return { ledgerStart, months, incomeCents, expenseCents, feeCents, netCents: incomeCents - expenseCents - feeCents };
 }
 
+export type PromoWindowJson = { startDate: string; lastDate: string };
+
+/**
+ * Statement promo callout fields. When the rolling 30-day start date (0046) is set it governs: promoApplied
+ * means this statement month overlaps [start, start + 30 days), and promoWindow gives the window's first and
+ * last day. Otherwise the legacy first-month rule (0045) applies unchanged and promoWindow is null.
+ */
+export function promoView(
+  month: string,
+  promo: OwnerPromoSettings
+): { promoStartDate: string | null; promoWindow: PromoWindowJson | null; promoApplied: boolean } {
+  const window = promoWindow(promo.promoStartDate);
+  if (window) {
+    return {
+      promoStartDate: window.startDate,
+      promoWindow: { startDate: window.startDate, lastDate: window.lastDate },
+      promoApplied: monthOverlapsPromoWindow(month, window.startDate),
+    };
+  }
+  return { promoStartDate: null, promoWindow: null, promoApplied: isPromoMonth(month, promo.promoFirstMonth) };
+}
+
 /** One car only. Callers check admin access or owner_id before calling. */
 export async function carStatement(db: PortalD1, car: CarRow, month: string, currentMonth: string) {
-  const { ledgerStart, promoFirstMonth, statements, statement } = await carMonths(db, car, month, currentMonth);
+  const { ledgerStart, promo, statements, statement } = await carMonths(db, car, month, currentMonth);
   const utilization = await carUtilizationFor(db, Number(car.id), month);
-  const promoApplied = isPromoMonth(month, promoFirstMonth);
-  const activeTiers = promoApplied ? PROMO_FEE_TIERS : FEE_TIERS;
+  const view = promoView(month, promo);
+  const { promoApplied } = view;
+  // Rolling window months can mix promo, prorated and standard trips, so they keep the standard tier table.
+  const activeTiers = promoApplied && !view.promoWindow ? PROMO_FEE_TIERS : FEE_TIERS;
   return {
     car: {
       id: Number(car.id),
@@ -490,8 +524,8 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     month,
     currentMonth,
     ledgerStartDate: ledgerStart,
-    promoFirstMonth,
-    promoApplied,
+    promoFirstMonth: promo.promoFirstMonth,
+    ...view,
     utilization,
     feeTiers: activeTiers.map((tier) => ({
       label: tier.label,
@@ -502,7 +536,9 @@ export async function carStatement(db: PortalD1, car: CarRow, month: string, cur
     rules: {
       attribution:
         "A trip counts entirely in the month it ends. Direct bookings from November 1, 2026 count in the month each payment was deposited. Expenses count in the month they are dated.",
-      fee: promoApplied
+      fee: view.promoWindow
+        ? `The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. 50% first-30-days owner promo: trip days from ${view.promoWindow.startDate} through ${view.promoWindow.lastDate} are charged 50% off standard rates across all of this owner's cars; trips that cross the start or the end of that window are prorated by day. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base.`
+        : promoApplied
         ? "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. First-month owner promo applied for this month: management fees are 50% off standard rates. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base."
         : "The management fee is figured per trip on its counted income, before expenses, and is booked as the last expense of the month. From January 1, 2027, extra mileage is 100% owner income and is left out of the management-fee base.",
       start: `Money counts from ${ledgerStart}. Earlier trips and expenses stay on file but do not count, so the first month opens at $0.00.`,
@@ -596,9 +632,11 @@ export function ownerPayoutJson(row: PayoutRow): StatementPayoutInput & { create
  */
 export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string, currentMonth: string, ownerId?: number) {
   const effectiveOwnerId = ownerId ?? ownerViewOwnerId(db) ?? (cars[0] ? Number(cars[0].owner_id) : undefined);
-  const promoFirstMonth =
-    effectiveOwnerId !== undefined ? await getOwnerPromoFirstMonth(db, effectiveOwnerId) : null;
-  const promoApplied = isPromoMonth(month, promoFirstMonth);
+  const promo: OwnerPromoSettings =
+    effectiveOwnerId !== undefined
+      ? await getOwnerPromo(db, effectiveOwnerId)
+      : { promoFirstMonth: null, promoStartDate: null };
+  const view = promoView(month, promo);
   const utilizations = await Promise.all(cars.map((car) => carUtilizationFor(db, Number(car.id), month)));
   const [perCar, payouts] = await Promise.all([
     Promise.all(
@@ -628,8 +666,8 @@ export async function fleetStatement(db: PortalD1, cars: CarRow[], month: string
   });
   return {
     currentMonth,
-    promoFirstMonth,
-    promoApplied,
+    promoFirstMonth: promo.promoFirstMonth,
+    ...view,
     ...summary,
     cars: summary.cars.map((row, index) => ({ ...row, utilization: utilizations[index] })),
     utilization: {
