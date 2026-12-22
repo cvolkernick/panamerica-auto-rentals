@@ -749,7 +749,7 @@ describe("manager view authz", () => {
     assert.equal(car.ownerId, f.dealer);
     assert.deepEqual(
       Object.keys(car).sort(),
-      ["color", "current", "id", "licensePlate", "make", "model", "months", "ownerId", "vin", "windows", "year"]
+      ["color", "current", "id", "insuranceStatus", "insuranceType", "licensePlate", "make", "model", "months", "ownerId", "vin", "windows", "year"]
     );
   });
 

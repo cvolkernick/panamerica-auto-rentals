@@ -44,6 +44,7 @@ const OVERVIEW_ALLOWLIST = [
   "snapshot.adrCents", "snapshot.payout", "snapshot.payout.status", "snapshot.payout.paidCents",
   "snapshot.payout.lastPaidDate", "snapshot.payout.amountDueCents",
   "vehicles", "vehicles[].carId", "vehicles[].year", "vehicles[].make", "vehicles[].model", "vehicles[].licensePlate",
+  "vehicles[].insuranceStatus", "vehicles[].insuranceType",
   "vehicles[].trips", "vehicles[].bookedDays", "vehicles[].availableDays", "vehicles[].utilizationPercentLabel",
   "vehicles[].adrCents", "vehicles[].revenueCents", "vehicles[].loggedExpenseCents", "vehicles[].feeCents",
   "vehicles[].ownerNetCents",

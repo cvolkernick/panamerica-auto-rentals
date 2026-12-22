@@ -364,12 +364,42 @@ def get_car(car_id: int, transport=None):
     return request("GET", f"/cars/{_id('car_id', car_id)}", transport=transport)
 
 
+INSURANCE_STATUSES = ("active", "pending", "inactive")
+INSURANCE_TYPES = ("liability_only", "full_coverage")
+
+
+def _insurance(name: str, value: Any, allowed: tuple) -> str | None:
+    """Insurance value: one of `allowed`, or "" / "not_set" / "none" to clear (sent as null). None = not passed."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise CarConnectorError(f"{name} must be text: one of {', '.join(allowed)}, or '' to clear")
+    text = value.strip().lower().replace(" ", "_").replace("-", "_")
+    if text in ("", "not_set", "none", "null", "clear"):
+        return ""
+    aliases = {"uninsured": "inactive", "liability": "liability_only", "full": "full_coverage",
+               "liability_and_collision": "full_coverage", "liability_collision": "full_coverage"}
+    text = aliases.get(text, text)
+    if text not in allowed:
+        raise CarConnectorError(f"{name} must be one of {', '.join(allowed)}, or '' to clear")
+    return text
+
+
 def update_car(car_id: int, fields: dict, transport=None):
-    allowed = {"year", "make", "model", "color", "licensePlate", "vin"}
+    allowed = {"year", "make", "model", "color", "licensePlate", "vin", "insuranceStatus", "insuranceType"}
     extra = set(fields) - allowed
     if extra:
         raise CarConnectorError(f"cannot set {sorted(extra)}; allowed: {sorted(allowed)}")
+    fields = dict(fields)
+    insurance = {}
+    for key, name, values in (("insuranceStatus", "insurance_status", INSURANCE_STATUSES),
+                             ("insuranceType", "insurance_type", INSURANCE_TYPES)):
+        if key in fields and fields[key] is not None:
+            checked = _insurance(name, fields[key], values)
+            insurance[key] = None if checked == "" else checked
+        fields.pop(key, None)
     body = _clean(fields)
+    body.update(insurance)
     if not body:
         raise CarConnectorError("nothing to update")
     return request("PATCH", f"/cars/{_id('car_id', car_id)}", body=body, transport=transport)
@@ -1266,7 +1296,7 @@ def create_owner(name: str, email: str, promo_first_month=_UNSET, transport=None
 
 
 def create_car(owner_id: int, year, make: str, model: str, color: str, license_plate: str, vin: str,
-               transport=None):
+               transport=None, insurance_status: str | None = None, insurance_type: str | None = None):
     """Create a car for an existing owner (full team token), same rules as the Admin UI's Add Car."""
     oid = _id("owner_id", owner_id)
     if isinstance(year, bool) or not isinstance(year, (int, str)):
@@ -1289,6 +1319,12 @@ def create_car(owner_id: int, year, make: str, model: str, color: str, license_p
     if not re.match(r"^[A-HJ-NPR-Z0-9]{17}$", clean_vin):
         raise CarConnectorError("vin must be 17 characters and cannot contain I, O, or Q")
     body["vin"] = clean_vin
+    status = _insurance("insurance_status", insurance_status, INSURANCE_STATUSES)
+    kind = _insurance("insurance_type", insurance_type, INSURANCE_TYPES)
+    if status:
+        body["insuranceStatus"] = status
+    if kind:
+        body["insuranceType"] = kind
     return request("POST", "/cars", body=body, transport=transport)
 
 
@@ -1325,21 +1361,33 @@ def build_server():
 
     @mcp.tool()
     def panam_list_cars() -> dict:
-        """All fleet cars: id, year, make, model, color, licensePlate, vin, ownerId (no owner name or email)."""
+        """All fleet cars: id, year, make, model, color, licensePlate, vin, ownerId (no owner name or email), plus
+        insuranceStatus (active, pending, inactive = uninsured, or null when not set) and insuranceType
+        (liability_only, full_coverage = liability & collision, or null when not set)."""
         return list_cars()
 
     @mcp.tool()
     def panam_get_car(car_id: int) -> dict:
-        """One car by id."""
+        """One car by id, including insuranceStatus (active / pending / inactive) and insuranceType
+        (liability_only / full_coverage); null means not set."""
         return get_car(car_id)
 
     @mcp.tool()
     def panam_update_car(car_id: int, year: int | None = None, make: str | None = None,
                          model: str | None = None, color: str | None = None,
-                         license_plate: str | None = None, vin: str | None = None) -> dict:
-        """Edit car details. Only the fields you pass change. Cannot move a car to another owner or delete it."""
-        return update_car(car_id, {"year": year, "make": make, "model": model, "color": color,
-                                   "licensePlate": license_plate, "vin": vin})
+                         license_plate: str | None = None, vin: str | None = None,
+                         insurance_status: str | None = None, insurance_type: str | None = None) -> dict:
+        """Edit car details. Only the fields you pass change. Cannot move a car to another owner or delete it.
+
+        insurance_status: "active", "pending" or "inactive" (uninsured). insurance_type: "liability_only" or
+        "full_coverage" (liability & collision). Pass "" to clear either one back to not set. Full team token."""
+        fields: dict = {"year": year, "make": make, "model": model, "color": color,
+                        "licensePlate": license_plate, "vin": vin}
+        if insurance_status is not None:
+            fields["insuranceStatus"] = insurance_status
+        if insurance_type is not None:
+            fields["insuranceType"] = insurance_type
+        return update_car(car_id, fields)
 
     @mcp.tool()
     def panam_list_expenses(car_id: int, month: str | None = None) -> dict:
@@ -1777,13 +1825,16 @@ def build_server():
 
     @mcp.tool()
     def panam_create_car(owner_id: int, year: int, make: str, model: str, color: str, license_plate: str,
-                         vin: str) -> dict:
+                         vin: str, insurance_status: str | None = None, insurance_type: str | None = None) -> dict:
         """Full team token only: create a car for an existing owner (owner_id), same rules as the Admin UI's Add Car.
         year is 1980 through next year; make, model and color 1-40 characters; license_plate letters, numbers, spaces
         or hyphens (12 max, upper-cased); vin 17 characters without I, O or Q (409 conflict if it already exists).
         Unknown owner_id is a 400 validation error. Returns 201 { car: { id, ownerId, year, make, model, color,
-        licensePlate, vin, createdAt, updatedAt }, writeLogId }. Then use panam_upload_car_photo(car id, path)."""
-        return create_car(owner_id, year, make, model, color, license_plate, vin)
+        licensePlate, vin, createdAt, updatedAt, insuranceStatus, insuranceType }, writeLogId }. Optional
+        insurance_status (active, pending, inactive) and insurance_type (liability_only, full_coverage) default to
+        not set. Then use panam_upload_car_photo(car id, path)."""
+        return create_car(owner_id, year, make, model, color, license_plate, vin,
+                          insurance_status=insurance_status, insurance_type=insurance_type)
 
     return mcp
 
