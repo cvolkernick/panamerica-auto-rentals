@@ -6,7 +6,7 @@
  * agent's name in X-Agent-Name. Every write lands in team_write_log with that name.
  *
  * Scope, on purpose:
- * - Cars: list, read, edit details. No create, no delete, no owner reassignment.
+ * - Cars: list, read, edit details, create (POST /cars, full token, team-create.ts). No delete, no owner reassignment.
  * - Expenses: list, add, edit. Delete only rows the connector itself created.
  * - Income: list all trips; add, edit, and delete only manual (connector) income.
  *   Imported Turo/Wheelbase trips are read-only here; they change by re-import.
@@ -32,6 +32,7 @@
  * - Fleet availability (fleet-availability-sync.ts, migration 0039): POST /fleet-availability/emails ingests Turo and
  *   Wheelbase booking/change/cancellation emails into fleet_availability_bookings (full token only); GET
  *   /fleet-availability/bookings lists stored rows (full or read token). No renter data is stored or returned.
+ * - Owner create (team-create.ts): POST /owners { name, email, promoFirstMonth? }. Full token only.
  * - Owner profiles (team-owner-profiles.ts): GET /owners, GET /owners/:id, PATCH /owners/:id { name }. Full token
  *   only; read and expense tokens get 403 owner_profile_scope. Returns id, name, email (read-only) and createdAt;
  *   only name is editable. Payout routes under /owners/:id/ stay payout-token only.
@@ -72,6 +73,7 @@ import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-
 import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
 import { handleTeamOwnerProfiles, isOwnerProfilePath } from "./team-owner-profiles";
+import { createTeamCar } from "./team-create";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
@@ -678,7 +680,12 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   }
 
   if (rest === "/cars") {
-    if (method !== "GET") return methodNotAllowed("GET");
+    if (method === "POST") {
+      // Unreachable for any token but full (read: read_only_token, expense: expense_token_scope, payout: payout_token_scope).
+      if (auth.scope !== "full") return notFound();
+      return createTeamCar(request, db, agent);
+    }
+    if (method !== "GET") return methodNotAllowed("GET, POST");
     const cars = await listAllCars(db);
     return json({ cars: await withCarPhotos(db, cars.map(teamCarJson)) });
   }
