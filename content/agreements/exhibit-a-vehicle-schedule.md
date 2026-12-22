@@ -1,8 +1,8 @@
 # Exhibit A: Vehicle Schedule
 
-Version: Final v2026-12-21 (supersedes Final v2026-12-19)
+Version: Final v2026-12-22 (supersedes Final v2026-12-21)
 Attach one completed copy per vehicle to the Panamerica Fleet Management Agreement.
-Agreement: Panamerica Fleet Management Agreement, Final v2026-12-21
+Agreement: Panamerica Fleet Management Agreement, Final v2026-12-22
 Company: Panamerica Auto, LLC (Florida LLC, L26000295877)
 Plan: Fleet Management
 
@@ -51,6 +51,12 @@ If Owner is not the titleholder, titleholder's authorization for Owner to enroll
 Copy of titleholder's written authorization attached (if Owner is not the titleholder): ☐ Yes ☐ N/A
 Lienholder holding the title (if any; may be N/A if owned outright): ______________________
 Copy of title and current registration received: ☐ Yes
+
+### Tesla (complete only if the Vehicle is a Tesla; Agreement Section 18.4)
+
+Physical Tesla key card(s) delivered to Company (number, at least one): ______
+Primary owner Tesla account access given to Company for rental management and Rental Platform charging linking: ☐ Yes
+Tesla account remains in Owner's name: ☐ Yes
 
 ### Loan
 
