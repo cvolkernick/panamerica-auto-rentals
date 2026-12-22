@@ -38,15 +38,16 @@ test("agreement page shows the full agreement and Exhibit A text", () => {
   assert.match(page, /agreementMarkdown\("exhibit-a-vehicle-schedule"\)/);
 });
 
-test("v2026-12-21 is the active blank version and keeps the carried-over terms", () => {
+test("v2026-12-22 is the active blank version and keeps the carried-over terms", () => {
   for (const text of [agreementMd, exhibitMd]) {
-    assert.match(text, /^Version: Final v2026-12-21 \(supersedes Final v2026-12-19\)$/m);
+    assert.match(text, /^Version: Final v2026-12-22 \(supersedes Final v2026-12-21\)$/m);
     assert.doesNotMatch(text, /2026-11-19/);
+    assert.doesNotMatch(text, /2026-12-19/);
     assert.doesNotMatch(text, /\$500/);
-    // v2026-12-19 may appear only in the "supersedes" note of the new version line.
+    // v2026-12-21 may appear only in the "supersedes" note of the new version line.
     for (const line of text.split("\n")) {
-      if (line.includes("2026-12-19")) {
-        assert.equal(line, "Version: Final v2026-12-21 (supersedes Final v2026-12-19)");
+      if (line.includes("2026-12-21")) {
+        assert.equal(line, "Version: Final v2026-12-22 (supersedes Final v2026-12-21)");
       }
     }
   }
@@ -58,20 +59,20 @@ test("v2026-12-21 is the active blank version and keeps the carried-over terms",
   );
   assert.match(agreementMd, /\(regular notice termination\) is contingent on honoring all outstanding bookings/);
   assert.match(agreementMd, /does not apply to an immediate termination or to a termination for breach/);
-  assert.match(exhibitMd, /Agreement: Panamerica Fleet Management Agreement, Final v2026-12-21/);
+  assert.match(exhibitMd, /Agreement: Panamerica Fleet Management Agreement, Final v2026-12-22/);
   assert.match(exhibitMd, /Titleholder name \(as shown on the title\):/);
   assert.match(exhibitMd, /titleholder's authorization for Owner to enroll the Vehicle/);
   assert.match(exhibitMd, /may be N\/A if owned outright/);
   assert.match(exhibitMd, /this does not apply to immediate or breach termination/);
 });
 
-test("v2026-12-21 carries the full pass-through GPS tracker and kill-switch language", () => {
+test("v2026-12-22 carries the full pass-through GPS tracker and kill-switch language", () => {
   assert.ok(agreementMd.includes(GPS_SECTION_4));
   assert.ok(agreementMd.includes(GPS_SECTION_10));
   for (const line of GPS_EXHIBIT_A) assert.ok(exhibitMd.includes(line), line);
 });
 
-test("v2026-12-21 pays Owner twice monthly, on the 1st and the 15th", () => {
+test("v2026-12-22 pays Owner twice monthly, on the 1st and the 15th", () => {
   assert.match(agreementMd, /^The Owner's net share is paid twice monthly, on the 1st and the 15th of each month\.$/m);
   assert.match(exhibitMd, /^Payout schedule: twice monthly, on the 1st and the 15th of each month \(Agreement Section 6\)\.$/m);
   for (const text of [agreementMd, exhibitMd]) {
@@ -81,10 +82,11 @@ test("v2026-12-21 pays Owner twice monthly, on the 1st and the 15th", () => {
   }
 });
 
-test("page copy names v2026-12-21 and no older blank version is left in the repo", () => {
+test("page copy names v2026-12-22 and no older blank version is left in the repo", () => {
   const data = readFileSync("data/agreements.json", "utf8");
-  assert.match(data, /Final v2026-12-21/);
+  assert.match(data, /Final v2026-12-22/);
   assert.doesNotMatch(data, /2026-12-19/);
+  assert.doesNotMatch(data, /2026-12-21/);
   const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n");
   const stale = tracked.filter((f) =>
     /(agreement|exhibit)/i.test(f) && /2026-(11|12-0?[1-9]|12-1[0-9])\b/.test(f),
@@ -100,7 +102,7 @@ test("page copy names v2026-12-21 and no older blank version is left in the repo
   ]);
 });
 
-test("v2026-12-21 Markdown parses into headings, lists and tables without literal Markdown marks", () => {
+test("v2026-12-22 Markdown parses into headings, lists and tables without literal Markdown marks", () => {
   const main = parseAgreementMarkdown(agreementMd);
   const exhibit = parseAgreementMarkdown(exhibitMd);
   assert.equal(main.filter((b) => b.kind === "table").length, 1);
@@ -124,12 +126,13 @@ test("v2026-12-21 Markdown parses into headings, lists and tables without litera
   assert.ok(gps, "Section 4 GPS bullet renders as a list item");
 });
 
-test("owner-final PDFs match the v2026-12-21 web text", { skip: !pdfTextAvailable }, () => {
+test("owner-final PDFs match the v2026-12-22 web text", { skip: !pdfTextAvailable }, () => {
   const agreement = pdfText("public/plans/management-agreement.pdf");
   const exhibit = pdfText("public/plans/exhibit-a-vehicle-schedule.pdf");
   for (const text of [agreement, exhibit]) {
-    assert.match(text, /Final v2026-12-21/);
+    assert.match(text, /Final v2026-12-22/);
     assert.doesNotMatch(text, /2026-11-19/);
+    assert.doesNotMatch(text, /2026-12-19/);
     assert.doesNotMatch(text, /\$500/);
   }
   assert.match(agreement, /The Owner's net share is paid twice monthly, on the 1st and the 15th of each month\./);
@@ -163,4 +166,44 @@ test("owner-final PDFs match the v2026-12-21 web text", { skip: !pdfTextAvailabl
       assert.ok(pdf.includes(clean), clean.slice(0, 80));
     }
   }
+});
+
+const TESLA_18_4 = [
+  "18.4 Tesla Vehicles. If the Vehicle is a Tesla, this Section 18.4 also applies.",
+  "(a) Key card. A Tesla key card is a key for purposes of this Section 18. At enrollment, Owner delivers to Company at least one working physical Tesla key card for the Vehicle, and records the number delivered in Exhibit A. Owner keeps each key card delivered to Company active and working for the whole term of this Agreement. If a key card delivered to Company is lost, damaged, deactivated, or stops working, Owner replaces it, or coordinates its replacement with Company, promptly after learning of it. The cost of a replacement key card is handled under Section 18.2.",
+  "(b) Primary Tesla account access. Owner remains the legal owner of the Tesla account for the Vehicle. Because driver-only access does not allow linking the Vehicle to Turo for charging billing and invoicing, at enrollment Owner provides Company with access to the primary owner Tesla account for the Vehicle (and completes any primary-account verification or linking step required by Tesla or the Rental Platform) so that Company can manage rentals of the Vehicle and link it to Company's hosting account on the Rental Platform for accurate Trip charging and Supercharger billing and invoicing. If any Trip Supercharger or EV charging fees are billed to Owner's payment method instead of Company's, they are reimbursed to Owner from the Rental Platform's charging recoveries.",
+  "(c) Limits on use. Company uses Tesla account access only to manage rentals of the Vehicle under this Agreement and to handle charging billing and invoicing for Trips. Company does not change the ownership of the Tesla account. Company may set or update the account's Supercharging payment method to Company's payment method during the term so Trip Supercharger charges bill directly to Company and Company collects guest reimbursements directly through the Rental Platform connection. Company does not change other payment methods or account settings except as needed for the linking in Section 18.4(b) or with Owner's agreement. This access gives Company no ownership interest in the Vehicle or the Tesla account (Section 11).",
+  "(d) Keeping access in place. During the term, Owner does not remove Company's access or unlink the Vehicle without Company's agreement, except where needed for safety or security, in which case Owner tells Company promptly and restores access promptly. If Company's access is lost or the link stops working, Owner restores it, or coordinates restoring it with Company, promptly after learning of it.",
+  "(e) On termination. When this Agreement ends, Company stops using the Tesla account access and removes any Company payment method from the account after the Vehicle's last Trip settles. Owner may remove Company's access and unlink the Vehicle after the Vehicle's last Trip ends. Section 18.3 applies to the Tesla key card(s) delivered to Company.",
+];
+const TESLA_EXHIBIT_A = [
+  "### Tesla (complete only if the Vehicle is a Tesla; Agreement Section 18.4)",
+  "Physical Tesla key card(s) delivered to Company (number, at least one): ______",
+  "Primary owner Tesla account access given to Company for rental management and Rental Platform charging linking: ☐ Yes",
+  "Tesla account remains in Owner's name: ☐ Yes",
+];
+
+test("v2026-12-22 adds Section 18.4 Tesla Vehicles after 18.3, before Section 19, with no renumbering", () => {
+  const lines = agreementMd.split("\n");
+  const i183 = lines.findIndex((l) => l.startsWith("18.3 On termination,"));
+  assert.ok(i183 > 0);
+  assert.deepEqual(lines.slice(i183 + 1, i183 + 1 + TESLA_18_4.length), TESLA_18_4);
+  assert.equal(lines[i183 + 1 + TESLA_18_4.length], "");
+  assert.equal(lines[i183 + 2 + TESLA_18_4.length], "## 19. Title documents");
+  assert.equal(lines.filter((l) => l.startsWith("18.4 ")).length, 1);
+  assert.ok(lines.includes("## 18. Keys and access"));
+  assert.ok(lines.includes("## 20. Accident, damage, and repair downtime"));
+  assert.ok(lines.includes("## 21. Dispute resolution and venue"));
+});
+
+test("v2026-12-22 adds the Exhibit A Tesla subsection right after Keys and title", () => {
+  const lines = exhibitMd.split("\n");
+  const keys = lines.indexOf("### Keys and title");
+  const loan = lines.indexOf("### Loan");
+  const tesla = lines.indexOf(TESLA_EXHIBIT_A[0]);
+  assert.ok(keys > 0 && tesla > keys && loan > tesla, "Tesla sits between Keys and title and Loan");
+  assert.equal(lines.filter((l) => l === TESLA_EXHIBIT_A[0]).length, 1);
+  for (const line of TESLA_EXHIBIT_A) assert.ok(exhibitMd.includes(line), line);
+  const blocks = parseAgreementMarkdown(exhibitMd);
+  assert.ok(blocks.some((b) => b.kind === "h3" && b.text === TESLA_EXHIBIT_A[0].slice(4)));
 });
