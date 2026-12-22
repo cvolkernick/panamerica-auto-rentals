@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { CarInsuranceBadge, CarInsuranceFields } from "@/components/portal/car-insurance-badge";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { CarPhotoAdmin } from "@/components/portal/car-photo-admin";
 import {
@@ -51,6 +52,8 @@ type CarForm = {
   color: string;
   licensePlate: string;
   vin: string;
+  insuranceStatus: string;
+  insuranceType: string;
 };
 
 function formFrom(car: CarJson): CarForm {
@@ -62,6 +65,8 @@ function formFrom(car: CarJson): CarForm {
     color: car.color,
     licensePlate: car.licensePlate,
     vin: car.vin,
+    insuranceStatus: car.insuranceStatus ?? "",
+    insuranceType: car.insuranceType ?? "",
   };
 }
 
@@ -302,6 +307,12 @@ export function CarAdmin() {
             <Detail label="Color" value={car.color} />
             <Detail label="Plate" value={plateLabel} />
             <Detail label="VIN" value={car.vin} />
+            <div className="min-w-0" data-car-insurance-detail>
+              <dt className="font-heading text-xs tracking-[0.16em] text-white/55 uppercase">Insurance</dt>
+              <dd className="mt-1">
+                <CarInsuranceBadge insuranceStatus={car.insuranceStatus} insuranceType={car.insuranceType} />
+              </dd>
+            </div>
             <Detail label="Added" value={car.createdAt} />
             <Detail label="Updated" value={car.updatedAt} />
           </dl>
@@ -418,6 +429,14 @@ export function CarAdmin() {
               aria-describedby={errors.vin ? "edit-car-vin-error" : undefined}
             />
           </PortalField>
+          <CarInsuranceFields
+            idPrefix="edit-car"
+            status={form.insuranceStatus}
+            type={form.insuranceType}
+            errors={errors}
+            selectClassName={`${portalInputClass} w-full min-w-0 rounded-lg border border-input bg-transparent px-2.5`}
+            onChange={(next) => setForm({ ...form, ...next })}
+          />
           <div>
             <Button type="submit" className={primaryButton} disabled={saving}>
               Save car

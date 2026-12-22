@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { MaintenanceManagerSummary } from "@/components/portal/maintenance/maintenance-manager-summary";
@@ -33,6 +34,8 @@ type ManagedCar = {
   color: string;
   licensePlate: string;
   vin: string;
+  insuranceStatus?: string | null;
+  insuranceType?: string | null;
   windows: Window[];
   current: boolean;
   months: string[];
@@ -395,6 +398,9 @@ export function ManagerPortal() {
               </h2>
               <p className="mt-2 text-sm text-white/70 wrap-anywhere">
                 {car.color} · {car.licensePlate} · VIN {car.vin}
+              </p>
+              <p className="mt-3">
+                <CarInsuranceBadge insuranceStatus={car.insuranceStatus} insuranceType={car.insuranceType} />
               </p>
               <p className="mt-2 text-sm text-white/60">Your dates: {car.windows.map(windowLabel).join(", ")}</p>
               <CarStatement car={car} />

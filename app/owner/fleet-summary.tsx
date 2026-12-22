@@ -3,6 +3,7 @@
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import { PortalField, PortalNotice, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -225,6 +226,9 @@ export function FleetSummary({
                       {row.year} {row.make} {row.model}
                     </p>
                     <p className="text-xs text-white/55">Plate {row.licensePlate}</p>
+                    <p className="mt-1.5">
+                      <CarInsuranceBadge insuranceStatus={row.insuranceStatus} insuranceType={row.insuranceType} />
+                    </p>
                     <dl className="mt-3 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-sm text-white tabular-nums">
                       <dt className="text-white/70">Gross</dt>
                       <dd className="text-right">{formatUsdFromCents(row.grossCents)}</dd>
@@ -306,6 +310,9 @@ export function FleetSummary({
                             </>
                           )}
                           <span className="block text-xs text-white/55">Plate {row.licensePlate}</span>
+                          <span className="mt-1 block">
+                            <CarInsuranceBadge insuranceStatus={row.insuranceStatus} insuranceType={row.insuranceType} />
+                          </span>
                         </td>
                         <td className="px-3 py-2 text-right">
                           {formatUsdFromCents(row.grossCents)}

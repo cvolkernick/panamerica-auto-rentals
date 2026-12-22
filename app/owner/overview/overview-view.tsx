@@ -10,6 +10,7 @@ import {
   longDay,
   Tile,
 } from "@/components/portal/owner-ui";
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import type { OwnerOverviewJson } from "@/lib/portal/owner-analytics-json";
 import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
@@ -171,6 +172,9 @@ function Vehicles({ data }: { data: OwnerOverviewJson }) {
                     {v.year} {v.make} {v.model}
                   </Link>
                   <span className="block text-xs text-white/45">{v.licensePlate}</span>
+                  <span className="mt-1 block">
+                    <CarInsuranceBadge insuranceStatus={v.insuranceStatus} insuranceType={v.insuranceType} />
+                  </span>
                 </th>
                 <td className="px-3 py-2.5 text-right">{v.trips}</td>
                 <td className="px-3 py-2.5 text-right">{v.bookedDays} / {v.availableDays}</td>

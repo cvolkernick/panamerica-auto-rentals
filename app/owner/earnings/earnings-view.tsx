@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import type { ReactNode } from "react";
 
 import {
@@ -149,6 +150,9 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
                       {v.year} {v.make} {v.model}
                     </Link>
                     <span className="block text-xs text-white/45">{v.licensePlate}</span>
+                    <span className="mt-1 block">
+                      <CarInsuranceBadge insuranceStatus={v.insuranceStatus} insuranceType={v.insuranceType} />
+                    </span>
                   </th>
                   <td className="px-3 py-2.5 text-right">{v.trips}</td>
                   <td className="px-3 py-2.5 text-right">{v.bookedDays}</td>

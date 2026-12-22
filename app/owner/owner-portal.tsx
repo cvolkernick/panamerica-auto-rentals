@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { OwnerAppShell } from "@/components/portal/owner-app-shell";
 import {
@@ -44,6 +45,9 @@ function CarFacts({ car, onSaved }: { car: OwnerCarJson; onSaved: (car: OwnerCar
       <h2 className="mt-2 text-2xl font-bold break-words text-white">
         {car.make} {car.model}
       </h2>
+      <p className="mt-3">
+        <CarInsuranceBadge insuranceStatus={car.insuranceStatus} insuranceType={car.insuranceType} />
+      </p>
       <dl className="mt-6 divide-y divide-white/10">
         {facts.map(([term, value]) => (
           <div

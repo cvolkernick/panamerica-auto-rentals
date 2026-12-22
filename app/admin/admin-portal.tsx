@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { CarInsuranceBadge, CarInsuranceFields } from "@/components/portal/car-insurance-badge";
 import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { InviteLinkPanel, useInviteLinks } from "@/components/portal/invite-link";
 import { AdminNav, PendingApprovalsCallout } from "@/components/portal/admin-nav";
@@ -64,6 +65,8 @@ type CarForm = {
   color: string;
   licensePlate: string;
   vin: string;
+  insuranceStatus: string;
+  insuranceType: string;
 };
 
 const emptyOwner = (): OwnerForm => ({
@@ -82,6 +85,8 @@ const emptyCar = (): CarForm => ({
   color: "",
   licensePlate: "",
   vin: "",
+  insuranceStatus: "",
+  insuranceType: "",
 });
 
 function fieldsFrom(error: PortalErrorJson | null): Record<string, string> {
@@ -710,6 +715,14 @@ export function AdminPortal() {
               aria-describedby={carErrors.vin ? "car-vin-error" : undefined}
             />
           </PortalField>
+          <CarInsuranceFields
+            idPrefix="car"
+            status={carForm.insuranceStatus}
+            type={carForm.insuranceType}
+            errors={carErrors}
+            selectClassName={selectClass}
+            onChange={(next) => setCarForm({ ...carForm, ...next })}
+          />
           <div className="flex flex-wrap gap-x-4 gap-y-2">
             <Button type="submit" className={primaryButton} disabled={saving}>
               {carId ? "Save car" : "Add car"}
@@ -763,6 +776,9 @@ export function AdminPortal() {
                 <p className="mt-2 min-w-0 text-sm leading-relaxed wrap-anywhere text-white/70">
                   VIN {car.vin}
                 </p>
+                <p className="mt-3">
+                  <CarInsuranceBadge insuranceStatus={car.insuranceStatus} insuranceType={car.insuranceType} />
+                </p>
                 <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2">
                   <Button variant="outline" className={secondaryButton} asChild>
                     <a href={href}>Ledger</a>
@@ -781,6 +797,8 @@ export function AdminPortal() {
                         color: car.color,
                         licensePlate: car.licensePlate,
                         vin: car.vin,
+                        insuranceStatus: car.insuranceStatus ?? "",
+                        insuranceType: car.insuranceType ?? "",
                       });
                       setCarErrors({});
                     }}
