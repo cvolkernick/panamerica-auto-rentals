@@ -14,6 +14,7 @@
  *   GET /api/portal/manager/cars/:id/statement?month trips, earnings, expenses inside the windows
  *   GET /api/portal/manager/cars/:id/ledger?month    car ledger rows inside the windows (no payouts)
  */
+import { withCarInsurance, withOneCarInsurance } from "./car-insurance";
 import { withCarPhotos } from "./car-photos";
 import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import { archiveResponse, listCarSnapshots, parseArchiveFormat, snapshotVerified } from "./car-archive";
@@ -424,7 +425,7 @@ export async function routeManager(
       if (row) cars.push(managerCarJson(row, windows));
     }
     cars.sort((a, b) => (a.current === b.current ? a.id - b.id : a.current ? -1 : 1));
-    return json({ cars: await withCarPhotos(db, cars) });
+    return json({ cars: await withCarInsurance(db, await withCarPhotos(db, cars)) });
   }
 
   const carMatch = path.match(/^\/api\/portal\/manager\/cars\/([1-9]\d*)(?:\/(statement|ledger|archive))?$/);
@@ -437,7 +438,7 @@ export async function routeManager(
   const car = await managerCar(db, carId);
   if (!car) return notFound();
 
-  if (!carMatch[2]) return json({ car: managerCarJson(car, windows) });
+  if (!carMatch[2]) return json({ car: await withOneCarInsurance(db, managerCarJson(car, windows)) });
 
   if (carMatch[2] === "archive") return managerCarArchive(request, db, car, windows, managerId);
 

@@ -38,12 +38,13 @@ export const CONNECTOR_EXPENSE_CATEGORIES = [
 ] as const;
 
 export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
-  { name: "panam_list_cars", access: "read", summary: "List fleet cars: year, make, model, color, plate, VIN, owner id." },
-  { name: "panam_get_car", access: "read", summary: "Read one car by id." },
+  { name: "panam_list_cars", access: "read", summary: "List fleet cars: year, make, model, color, plate, VIN, owner id, insurance status and type." },
+  { name: "panam_get_car", access: "read", summary: "Read one car by id, including insurance status and type." },
   {
     name: "panam_update_car",
     access: "write",
-    summary: "Edit year, make, model, color, plate, or VIN. Cannot change the owner.",
+    summary:
+      "Edit year, make, model, color, plate, VIN, insurance status (active, pending, inactive) or insurance type (liability_only, full_coverage); an empty string clears insurance. Cannot change the owner.",
   },
   { name: "panam_list_expenses", access: "read", summary: "List a car's expenses, optionally for one month." },
   {
@@ -86,7 +87,7 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_get_owner", access: "read", summary: "Full token: read one owner's profile by id." },
   { name: "panam_update_owner", access: "write", summary: "Full token: rename an owner. Only the name can change; email, roles and payout data cannot." },
   { name: "panam_create_owner", access: "write", summary: "Full token: create an owner (name, email, optional promoStartDate, optional legacy promoFirstMonth), same rules as Admin Add Owner. Never an admin; no password or invite." },
-  { name: "panam_create_car", access: "write", summary: "Full token: create a car for an existing owner, same rules as Admin Add Car. Returns the new car id for a follow-up photo upload." },
+  { name: "panam_create_car", access: "write", summary: "Full token: create a car for an existing owner, same rules as Admin Add Car, optionally with insurance status and type. Returns the new car id for a follow-up photo upload." },
   {
     name: "panam_propose_expense_batch",
     access: "write",

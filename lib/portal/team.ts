@@ -59,6 +59,14 @@
  *   expense batch and commit an admin-approved one (team-expense-batches.ts). No direct expense
  *   write, no edit, no delete, no income, no car edits: all 403 before D1.
  */
+import {
+  insuranceColumnsReady,
+  setCarInsurance,
+  setsInsuranceValue,
+  withCarInsurance,
+  withOneCarInsurance,
+  type InsurancePatch,
+} from "./car-insurance";
 import { routeTeamCarPhoto, TEAM_CAR_PHOTO_REST, withCarPhoto, withCarPhotos } from "./car-photos";
 import { routeTeamCarBlocks, TEAM_CAR_BLOCKS_REST } from "./car-blocks";
 import { carJson, getCarById, listAllCars, uniqueField, type CarRow } from "./db";
@@ -687,7 +695,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     }
     if (method !== "GET") return methodNotAllowed("GET, POST");
     const cars = await listAllCars(db);
-    return json({ cars: await withCarPhotos(db, cars.map(teamCarJson)) });
+    return json({ cars: await withCarInsurance(db, await withCarPhotos(db, cars.map(teamCarJson))) });
   }
 
   if (rest === "/managers/assignments") {
@@ -750,7 +758,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (match[3] && entityId === null) return notFound();
 
   if (!section) {
-    if (method === "GET") return json({ car: await withCarPhoto(db, teamCarJson(car)) });
+    if (method === "GET") return json({ car: await withOneCarInsurance(db, await withCarPhoto(db, teamCarJson(car))) });
     if (method === "PATCH") return patchCar(request, db, car, agent);
     return methodNotAllowed("GET, PATCH");
   }
@@ -905,6 +913,14 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   return json({ income: incomeJson(updated), writeLogId: ids[1] });
 }
 
+/** 0047 insurance fields present in a parsed car patch (absent keys are left out). */
+function insuranceOf(value: InsurancePatch): InsurancePatch {
+  const out: InsurancePatch = {};
+  if ("insuranceStatus" in value) out.insuranceStatus = value.insuranceStatus ?? null;
+  if ("insuranceType" in value) out.insuranceType = value.insuranceType ?? null;
+  return out;
+}
+
 async function patchCar(request: Request, db: PortalD1, car: CarRow, agent: string): Promise<Response> {
   const body = await readJson(request);
   if (!body.ok) return body.response;
@@ -913,6 +929,10 @@ async function patchCar(request: Request, db: PortalD1, car: CarRow, agent: stri
   }
   const parsed = parseCarPatch(body.value);
   if (!parsed.ok) return validationError(parsed.fields);
+  // 0047: refuse before changing anything when a non-null insurance value is sent and 0047 is not applied.
+  if (setsInsuranceValue(insuranceOf(parsed.value)) && !(await insuranceColumnsReady(db))) {
+    return json({ error: "conflict", reason: "migration_pending" }, 409);
+  }
   const next = {
     year: parsed.value.year ?? Number(car.year),
     make: parsed.value.make ?? car.make,
@@ -921,7 +941,7 @@ async function patchCar(request: Request, db: PortalD1, car: CarRow, agent: stri
     licensePlate: parsed.value.licensePlate ?? car.license_plate,
     vin: parsed.value.vin ?? car.vin,
   };
-  const before = teamCarJson(car);
+  const before = await withOneCarInsurance(db, teamCarJson(car));
   let ids: number[];
   try {
     ids = await runLogged(
@@ -933,7 +953,7 @@ async function patchCar(request: Request, db: PortalD1, car: CarRow, agent: stri
         carId: Number(car.id),
         entityId: Number(car.id),
         before,
-        after: { ...before, ...next },
+        after: { ...before, ...next, ...insuranceOf(parsed.value) },
       })
     );
   } catch (error) {
@@ -942,9 +962,13 @@ async function patchCar(request: Request, db: PortalD1, car: CarRow, agent: stri
     }
     throw error;
   }
+  // 0047 insurance (FE-181): only the keys sent change; logged in the write log before/after above.
+  if ((await setCarInsurance(db, Number(car.id), insuranceOf(parsed.value))) === "migration_pending") {
+    return json({ error: "conflict", reason: "migration_pending" }, 409);
+  }
   const row = await getCarById(db, Number(car.id));
   if (!row) return notFound();
-  return json({ car: teamCarJson(row), writeLogId: ids[1] });
+  return json({ car: await withOneCarInsurance(db, teamCarJson(row)), writeLogId: ids[1] });
 }
 
 async function createExpense(

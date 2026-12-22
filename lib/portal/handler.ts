@@ -26,6 +26,14 @@ import {
   type LedgerRow,
   type OwnerRow,
 } from "./db";
+import {
+  insuranceColumnsReady,
+  setCarInsurance,
+  setsInsuranceValue,
+  withCarInsurance,
+  withOneCarInsurance,
+  type InsurancePatch,
+} from "./car-insurance";
 import { ADMIN_CAR_PHOTO_PATH, CAR_PHOTO_SERVE_PATH, routeAdminCarPhoto, serveCarPhoto, withCarPhoto, withCarPhotos } from "./car-photos";
 import { connectorCapabilitiesJson } from "./connector-capabilities";
 import type { PortalD1 } from "./d1";
@@ -165,6 +173,18 @@ async function ledgerConstraint(error: unknown, db: PortalD1, carId: number): Pr
   return null;
 }
 
+/** 0047 insurance fields present in a parsed car create/patch (absent keys are left out). */
+function insuranceOf(value: InsurancePatch): InsurancePatch {
+  const out: InsurancePatch = {};
+  if ("insuranceStatus" in value) out.insuranceStatus = value.insuranceStatus ?? null;
+  if ("insuranceType" in value) out.insuranceType = value.insuranceType ?? null;
+  return out;
+}
+
+function insurancePending(): Response {
+  return json({ error: "conflict", reason: "migration_pending" }, 409);
+}
+
 function carWriteFromRow(row: CarRow, patch: Partial<CarWrite>): CarWrite {
   return {
     ownerId: patch.ownerId ?? Number(row.owner_id),
@@ -261,7 +281,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
-    return json({ cars: await withCarPhotos(db, await listOwnerCars(ownerDb, auth.owner.id)) });
+    return json({ cars: await withCarInsurance(db, await withCarPhotos(db, await listOwnerCars(ownerDb, auth.owner.id))) });
   }
 
   // The owner's own public display name (migration 0026): shown on Marketplace cards. Self-service, no admin step.
@@ -296,7 +316,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     if (method === "GET") {
       const car = await ownerCarById(ownerDb, id, auth.owner.id);
       if (!car) return notFound();
-      return json({ car: await withCarPhoto(db, car) });
+      return json({ car: await withOneCarInsurance(db, await withCarPhoto(db, car)) });
     }
     const owned = await getOwnedCar(db, id, auth.owner.id);
     if (!owned) {
@@ -321,7 +341,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
       }
       return notFound();
     }
-    return json({ car: saved.car });
+    return json({ car: await withOneCarInsurance(db, saved.car) });
   }
 
   if (path.startsWith("/api/portal/admin")) {
@@ -609,7 +629,7 @@ async function routeAdmin(
   if (path === "/api/portal/admin/cars") {
     if (method === "GET") {
       const cars = await listAllCars(db);
-      return json({ cars: await withCarPhotos(db, cars.map(carJson)) });
+      return json({ cars: await withCarInsurance(db, await withCarPhotos(db, cars.map(carJson))) });
     }
     if (method === "POST") {
       const body = await readJson(request);
@@ -618,11 +638,14 @@ async function routeAdmin(
       if (!parsed.ok) return validationError(parsed.fields);
       const missing = await ensureOwner(db, parsed.value.ownerId);
       if (missing) return missing;
+      const insurance = insuranceOf(parsed.value);
+      if (setsInsuranceValue(insurance) && !(await insuranceColumnsReady(db))) return insurancePending();
       return withUnique(async () => {
         const id = await insertCar(db, parsed.value);
+        await setCarInsurance(db, id, insurance);
         const row = await getCarById(db, id);
         if (!row) return json({ error: "server_error" }, 500);
-        return json({ car: carJson(row) }, 201);
+        return json({ car: await withOneCarInsurance(db, carJson(row)) }, 201);
       });
     }
     return methodNotAllowed("GET, POST");
@@ -633,7 +656,7 @@ async function routeAdmin(
     if (method !== "GET") return methodNotAllowed("GET");
     const row = await getCarByPlateKey(db, byPlate[1]);
     if (!row) return json({ error: "car_not_found" }, 404);
-    return json({ car: await withCarPhoto(db, carJson(row)) });
+    return json({ car: await withOneCarInsurance(db, await withCarPhoto(db, carJson(row))) });
   }
 
   const carMatch = path.match(/^\/api\/portal\/admin\/cars\/([1-9]\d*)$/);
@@ -643,7 +666,7 @@ async function routeAdmin(
     if (method === "GET") {
       const row = await getCarById(db, id);
       if (!row) return notFound();
-      return json({ car: await withCarPhoto(db, carJson(row)) });
+      return json({ car: await withOneCarInsurance(db, await withCarPhoto(db, carJson(row))) });
     }
     if (method === "PATCH") {
       const existing = await getCarById(db, id);
@@ -660,11 +683,13 @@ async function routeAdmin(
       }
       const missing = await ensureOwner(db, next.ownerId);
       if (missing) return missing;
+      if (setsInsuranceValue(insuranceOf(parsed.value)) && !(await insuranceColumnsReady(db))) return insurancePending();
       return withUnique(async () => {
         await updateCar(db, id, next);
+        if ((await setCarInsurance(db, id, insuranceOf(parsed.value))) === "migration_pending") return insurancePending();
         const row = await getCarById(db, id);
         if (!row) return notFound();
-        return json({ car: await withCarPhoto(db, carJson(row)) });
+        return json({ car: await withOneCarInsurance(db, await withCarPhoto(db, carJson(row))) });
       });
     }
     if (method === "DELETE") {

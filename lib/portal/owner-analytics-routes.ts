@@ -10,6 +10,7 @@
  * loaded cars: an id that is missing, malformed, or another owner's answers the same 404.
  * GET only; every other method is 404, like the other owner routes.
  */
+import { withCarIdInsurance, type CarInsurance } from "./car-insurance";
 import type { PortalD1 } from "./d1";
 import { json, validationError } from "./http";
 import { currentMonthEastern, todayEastern } from "./ledger";
@@ -77,17 +78,26 @@ export async function routeOwnerAnalytics(
     const owner = buildOwnerContext(data, month, today);
     if (detail) {
       const view = buildVehicleDetail(owner, carId as number);
-      return view ? json(vehicleDetailJson(view)) : notFound();
+      if (!view) return notFound();
+      const detailJson = vehicleDetailJson(view);
+      const [car] = await withCarIdInsurance(db, [detailJson.car]);
+      return json({ ...detailJson, car } satisfies typeof detailJson & { car: CarInsurance });
     }
     switch (fleet?.[1]) {
-      case "overview":
-        return json(overviewJson(buildOverview(owner)));
-      case "earnings":
-        return json(earningsJson(buildEarnings(owner)));
+      case "overview": {
+        const body = overviewJson(buildOverview(owner));
+        return json({ ...body, vehicles: await withCarIdInsurance(db, body.vehicles) } satisfies typeof body & { vehicles: CarInsurance[] });
+      }
+      case "earnings": {
+        const body = earningsJson(buildEarnings(owner));
+        return json({ ...body, vehicles: await withCarIdInsurance(db, body.vehicles) } satisfies typeof body & { vehicles: CarInsurance[] });
+      }
       case "expenses":
         return json(expensesJson(buildExpenses(owner)));
-      default:
-        return json(utilizationJson(buildUtilization(owner)));
+      default: {
+        const body = utilizationJson(buildUtilization(owner));
+        return json({ ...body, vehicles: await withCarIdInsurance(db, body.vehicles) } satisfies typeof body & { vehicles: CarInsurance[] });
+      }
     }
   } catch (error) {
     if (error instanceof OwnerScopeViolation) {
