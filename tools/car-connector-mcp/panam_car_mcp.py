@@ -1224,8 +1224,7 @@ def update_owner(owner_id: int, name: str | None = None, transport=None):
 
 
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-# Sentinel: promo_first_month not passed, so the portal applies its default (the current Eastern month, as the
-# Admin UI's Add Owner form does). Pass None for no promo.
+# Sentinel: promo_first_month not passed, so the key is left out and the portal stores no promo (null).
 _UNSET = object()
 
 
@@ -1741,7 +1740,7 @@ def build_server():
         """Full team token only: create an owner, same rules as the Admin UI's Add Owner. name is trimmed (1-120
         characters); email is trimmed and lower-cased and must be unique (409 conflict if it already has a portal
         account). promo_first_month is the one-time 50% first-month management fee promo month (YYYY-MM). Leave it
-        unset to use the portal default (the current Eastern month, as the Admin UI prefills); pass "" for no promo.
+        unset (or pass "") for no promo: the portal stores null when promoFirstMonth is omitted.
         Cannot set admin roles or a password, and sends no invite. Returns 201
         { owner: { id, name, email, createdAt, promoFirstMonth } }."""
         if promo_first_month is None:

@@ -8,8 +8,9 @@
  * - Unknown body keys are refused with 400 (same rule as the PR #156 owner PATCH), so storedAdmin / isAdmin,
  *   roles, password or payout fields can never be set here. New owners are never admins and get no password.
  * - Owner responses carry profile fields only (id, name, email, createdAt, promoFirstMonth); car responses use the team car JSON (ownerId only, no owner name or email).
- * - promoFirstMonth omitted defaults to the current Eastern month, exactly like admin POST /admin/owners
- *   (the Admin UI prefills that month). Send null or "" for no promo.
+ * - promoFirstMonth omitted defaults to null (no promo), unlike admin POST /admin/owners, which defaults to the
+ *   current Eastern month (Chris, 2026-12-21: late-month onboarding would cut a new owner's discount short).
+ *   null or "" also means no promo.
  *
  * Scope: only the full team token reaches these routes. Read tokens get 403 read_only_token on POST; expense
  * tokens get 403 owner_profile_scope (owners) or expense_token_scope (cars); payout and ops payout tokens are
@@ -23,7 +24,6 @@
 import { carJson, getCarById, getOwnerById, insertCar, insertOwner, uniqueField, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
-import { currentMonthEastern } from "./ledger";
 import { runLogged, writeLogStatement } from "./team-store";
 import { parseCarCreate, parseOwnerCreate } from "./validate";
 
@@ -57,7 +57,7 @@ export async function createTeamOwner(request: Request, db: PortalD1): Promise<R
   if (!body.ok) return body.response;
   const extra = unknownKeys(body.value, OWNER_CREATE_KEYS, "Only name, email and promoFirstMonth can be set here.");
   if (extra) return extra;
-  const parsed = parseOwnerCreate(body.value, currentMonthEastern());
+  const parsed = parseOwnerCreate(body.value, null);
   if (!parsed.ok) return validationError(parsed.fields);
   let id: number;
   try {

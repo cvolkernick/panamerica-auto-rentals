@@ -5,7 +5,6 @@ import { beforeEach, describe, test } from "node:test";
 import type { PortalD1 } from "../../lib/portal/d1";
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
-import { currentMonthEastern } from "../../lib/portal/ledger";
 import { resetTeamRateLimit } from "../../lib/portal/team";
 import { createMemoryD1 } from "./memory-d1";
 import { devEnv, PANAMERICA, requireDb } from "./support";
@@ -107,11 +106,13 @@ describe("team create owner: POST /team/owners", () => {
     assert.doesNotMatch(res.text, /password|isAdmin|storedAdmin/i);
   });
 
-  test("promoFirstMonth: omitted defaults to the current Eastern month (admin default); null or blank means none", async () => {
+  test("promoFirstMonth: omitted defaults to null (no promo); null or blank means none; explicit YYYY-MM is stored", async () => {
     const env = await setup();
     const omitted = await team(env, FULL, "POST", "/owners", { name: "A One", email: "one@example.test" });
     assert.equal(omitted.status, 201, omitted.text);
-    assert.equal(omitted.data?.owner.promoFirstMonth, currentMonthEastern());
+    assert.equal(omitted.data?.owner.promoFirstMonth, null);
+    const stored = await requireDb(env).prepare(`SELECT promo_first_month FROM owners WHERE id = ?`).bind(omitted.data?.owner.id).first<{ promo_first_month: string | null }>();
+    assert.equal(stored?.promo_first_month ?? null, null);
     const nul = await team(env, FULL, "POST", "/owners", { name: "B Two", email: "two@example.test", promoFirstMonth: null });
     assert.equal(nul.status, 201, nul.text);
     assert.equal(nul.data?.owner.promoFirstMonth, null);

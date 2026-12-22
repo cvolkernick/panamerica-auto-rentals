@@ -1292,6 +1292,7 @@ def test_owner_profile_tools_are_registered_and_payout_tools_unchanged():
 
 
 def test_create_owner_posts_trimmed_fields_and_omits_promo_by_default():
+    # promoFirstMonth left out: the portal stores null (no promo).
     seen = []
     out = pm.create_owner("  Raeleigha   Barile ", " Raeleigha@Example.test ",
                           transport=_transport(201, {"owner": {"id": 9}}, seen=seen))
