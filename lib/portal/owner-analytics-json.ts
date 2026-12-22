@@ -1,3 +1,4 @@
+import type { CarInsurance } from "./car-insurance";
 /**
  * Explicit allowlist serializers for the owner analytics responses (Grok 12/6: new owner
  * endpoints use allowlists, not denylists). Every field an owner receives is named here, one by
@@ -91,7 +92,12 @@ export function overviewJson(model: Overview) {
   };
 }
 
-export type OwnerOverviewJson = ReturnType<typeof overviewJson>;
+export type OwnerOverviewJson = WithVehiclesInsurance<ReturnType<typeof overviewJson>>;
+/** 0047 insurance (FE-181) added by the analytics routes to each car the owner sees. */
+type WithVehiclesInsurance<T extends { vehicles: object[] }> = Omit<T, "vehicles"> & {
+  vehicles: (T["vehicles"][number] & CarInsurance)[];
+};
+
 
 // ---------------------------------------------------------------------------------------------
 // Earnings, expenses, utilization, vehicle detail (owner portal v1). Same rule: every field is
@@ -310,7 +316,8 @@ export function vehicleDetailJson(model: VehicleDetail) {
   };
 }
 
-export type OwnerEarningsJson = ReturnType<typeof earningsJson>;
+export type OwnerEarningsJson = WithVehiclesInsurance<ReturnType<typeof earningsJson>>;
 export type OwnerExpensesJson = ReturnType<typeof expensesJson>;
-export type OwnerUtilizationJson = ReturnType<typeof utilizationJson>;
-export type OwnerVehicleDetailJson = ReturnType<typeof vehicleDetailJson>;
+export type OwnerUtilizationJson = WithVehiclesInsurance<ReturnType<typeof utilizationJson>>;
+type VehicleDetailBase = ReturnType<typeof vehicleDetailJson>;
+export type OwnerVehicleDetailJson = Omit<VehicleDetailBase, "car"> & { car: VehicleDetailBase["car"] & CarInsurance };

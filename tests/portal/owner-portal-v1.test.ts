@@ -61,6 +61,7 @@ const EARNINGS_ALLOWLIST = new Set([
   "vehicles", "vehicles[].adrCents", "vehicles[].bookedDays", "vehicles[].carId", "vehicles[].feeCents",
   "vehicles[].licensePlate", "vehicles[].loggedExpenseCents", "vehicles[].make", "vehicles[].model",
   "vehicles[].ownerNetCents", "vehicles[].revenueCents", "vehicles[].trips", "vehicles[].year",
+  "vehicles[].insuranceStatus", "vehicles[].insuranceType",
 ]);
 const EXPENSES_ALLOWLIST = new Set([
   "categories", "categories[].cents", "categories[].key", "categories[].label", "categories[].percent",
@@ -81,11 +82,11 @@ const UTILIZATION_ALLOWLIST = new Set([
   "kpis.utilization.percentLabel", "kpis.utilization.ratio", "leadingPad", "month", "months", "open", "today",
   "vehicles", "vehicles[].adrCents", "vehicles[].availableDays", "vehicles[].bookedDays", "vehicles[].carId",
   "vehicles[].idleDays", "vehicles[].licensePlate", "vehicles[].make", "vehicles[].model", "vehicles[].percentLabel",
-  "vehicles[].ratio", "vehicles[].year", "window", "window.end", "window.start",
+  "vehicles[].ratio", "vehicles[].year", "vehicles[].insuranceStatus", "vehicles[].insuranceType", "window", "window.end", "window.start",
 ]);
 const DETAIL_ALLOWLIST = new Set([
   "calendar", "calendar.days", "calendar.days[].date", "calendar.days[].state", "calendar.leadingPad", "car",
-  "car.carId", "car.color", "car.licensePlate", "car.make", "car.model", "car.year", "currentMonth", "expenses",
+  "car.carId", "car.color", "car.licensePlate", "car.make", "car.model", "car.year", "car.insuranceStatus", "car.insuranceType", "currentMonth", "expenses",
   "expenses.items", "expenses.items[].amountCents", "expenses.items[].bucket", "expenses.items[].categoryLabel",
   "expenses.items[].date", "expenses.items[].description", "expenses.items[].id", "expenses.items[].kind",
   "expenses.items[].receipt", "expenses.items[].receipt.id", "expenses.items[].receipt.name",

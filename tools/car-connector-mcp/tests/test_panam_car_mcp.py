@@ -1401,3 +1401,62 @@ def test_create_owner_promo_start_date():
         with pytest.raises(pm.CarConnectorError):
             pm.create_owner("A B", "a@example.test", transport=_transport(201, seen=seen), promo_start_date=bad)
     assert len(seen) == 3
+
+
+# ---- Car insurance status (FE-181, migration 0047) ---------------------------------------------------
+
+def test_insurance_reads_pass_through_fields():
+    car = {"id": 2, "insuranceStatus": "active", "insuranceType": "full_coverage"}
+    assert pm.list_cars(transport=_transport(body={"cars": [car]}))["cars"][0] == car
+    assert pm.get_car(2, transport=_transport(body={"car": car}))["car"] == car
+
+
+def test_update_car_sends_insurance_fields():
+    seen = []
+    pm.update_car(2, {"insuranceStatus": "pending", "insuranceType": "liability_only"}, transport=_transport(seen=seen))
+    req = seen[0]
+    assert req.method == "PATCH"
+    assert req.url.path == "/api/portal/team/cars/2"
+    assert json.loads(req.content) == {"insuranceStatus": "pending", "insuranceType": "liability_only"}
+
+
+def test_update_car_clears_insurance_with_empty_string():
+    seen = []
+    pm.update_car(2, {"insuranceStatus": "", "color": "Blue"}, transport=_transport(seen=seen))
+    assert json.loads(seen[0].content) == {"color": "Blue", "insuranceStatus": None}
+    pm.update_car(2, {"insuranceType": "not_set"}, transport=_transport(seen=seen))
+    assert json.loads(seen[1].content) == {"insuranceType": None}
+
+
+def test_update_car_normalizes_insurance_aliases_and_rejects_unknown():
+    seen = []
+    pm.update_car(2, {"insuranceStatus": "Uninsured", "insuranceType": "Full Coverage"}, transport=_transport(seen=seen))
+    assert json.loads(seen[0].content) == {"insuranceStatus": "inactive", "insuranceType": "full_coverage"}
+    for fields in ({"insuranceStatus": "expired"}, {"insuranceType": "collision"}, {"insuranceStatus": 3}):
+        with pytest.raises(pm.CarConnectorError):
+            pm.update_car(2, fields, transport=_transport(seen=seen))
+    assert len(seen) == 1
+
+
+def test_create_car_optional_insurance():
+    seen = []
+    pm.create_car(transport=_transport(201, seen=seen), insurance_status="active", insurance_type="liability_only", **CAR)
+    body = json.loads(seen[0].content)
+    assert body["insuranceStatus"] == "active"
+    assert body["insuranceType"] == "liability_only"
+    pm.create_car(transport=_transport(201, seen=seen), **CAR)
+    assert "insuranceStatus" not in json.loads(seen[1].content)
+    with pytest.raises(pm.CarConnectorError):
+        pm.create_car(transport=_transport(201, seen=seen), insurance_status="bad", **CAR)
+    assert len(seen) == 2
+
+
+def test_insurance_tool_signatures():
+    import asyncio
+
+    tools = {t.name: t for t in asyncio.run(pm.build_server().list_tools())}
+    update = tools["panam_update_car"].inputSchema["properties"]
+    assert "insurance_status" in update and "insurance_type" in update
+    create = tools["panam_create_car"].inputSchema["properties"]
+    assert "insurance_status" in create and "insurance_type" in create
+    assert "insurance_status" not in tools["panam_create_car"].inputSchema.get("required", [])

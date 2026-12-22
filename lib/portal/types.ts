@@ -123,6 +123,10 @@ export type CarJson = {
   ownerEmail?: string;
   /** The uploaded car photo (FE-155), or null when the car shows its static fleet-page photo (or none). */
   photo?: { url: string; type: string; sizeBytes: number; sha256: string; version: number; updatedAt: string } | null;
+  /** 0047 insurance status (FE-181): active / pending / inactive (shown "Uninsured"), or null when not set. */
+  insuranceStatus?: import("./car-insurance").InsuranceStatus | null;
+  /** 0047 insurance type (FE-181): liability_only ("Liability Only") / full_coverage ("Liability & Collision"), or null. */
+  insuranceType?: import("./car-insurance").InsuranceType | null;
 };
 
 /**
@@ -170,9 +174,14 @@ export type CarStatementJson = Awaited<
   ReturnType<typeof import("./statement-store").carStatement>
 >;
 
-export type FleetStatementJson = Awaited<
-  ReturnType<typeof import("./statement-store").fleetStatement>
->;
+type FleetStatementBase = Awaited<ReturnType<typeof import("./statement-store").fleetStatement>>;
+/** Fleet statement; each car row also carries 0047 insurance (FE-181), added by the fleet statement routes. */
+export type FleetStatementJson = Omit<FleetStatementBase, "cars"> & {
+  cars: (FleetStatementBase["cars"][number] & {
+    insuranceStatus?: import("./car-insurance").InsuranceStatus | null;
+    insuranceType?: import("./car-insurance").InsuranceType | null;
+  })[];
+};
 
 export type StatementJson = CarStatementJson["statement"];
 

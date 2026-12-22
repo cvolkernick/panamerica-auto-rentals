@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 
 import {
   CalendarLegend,
@@ -66,6 +67,9 @@ export function OwnerUtilizationView({ data }: { data: OwnerUtilizationJson }) {
                   {v.year} {v.make} {v.model}
                 </Link>
                 <span className="block text-xs text-white/45">{v.licensePlate}</span>
+                <span className="mt-1 block">
+                  <CarInsuranceBadge insuranceStatus={v.insuranceStatus} insuranceType={v.insuranceType} />
+                </span>
               </div>
               <div
                 role="meter"

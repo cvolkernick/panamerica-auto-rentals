@@ -18,6 +18,7 @@ import type { OwnerOverviewJson, OwnerVehicleDetailJson } from "@/lib/portal/own
 import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
+import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import { MyCosts } from "@/components/portal/my-costs";
 
 import { MakeMeSell } from "./make-me-sell";
@@ -68,6 +69,9 @@ export function VehiclePicker({ data }: { data: OwnerOverviewJson }) {
             {v.make} {v.model}
           </p>
           <p className="text-xs text-white/50">{v.licensePlate}</p>
+          <p className="mt-2">
+            <CarInsuranceBadge insuranceStatus={v.insuranceStatus} insuranceType={v.insuranceType} />
+          </p>
           <dl className="mt-4 grid grid-cols-3 gap-2 text-xs">
             <div>
               <dt className="text-white/45">Utilization</dt>
@@ -120,6 +124,9 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
           <p className="mt-1 text-sm text-white/60">
             Plate {data.car.licensePlate}
             {data.car.color ? ` · ${data.car.color}` : ""}
+          </p>
+          <p className="mt-2">
+            <CarInsuranceBadge insuranceStatus={data.car.insuranceStatus} insuranceType={data.car.insuranceType} />
           </p>
         </div>
         <CalendarLegend states={legend} />

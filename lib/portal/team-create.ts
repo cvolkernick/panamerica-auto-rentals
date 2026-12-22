@@ -23,6 +23,13 @@
  * and block routes). An owner create cannot be logged without a migration (no owner action, car_id is a FK to
  * cars), same as the PR #156 rename, so no row is written and no schema changes.
  */
+import {
+  insuranceColumnsReady,
+  setCarInsurance,
+  setsInsuranceValue,
+  withOneCarInsurance,
+  type InsurancePatch,
+} from "./car-insurance";
 import { carJson, getCarById, getOwnerById, insertCar, insertOwner, promoStartDateOf, uniqueField, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
@@ -30,7 +37,17 @@ import { runLogged, writeLogStatement } from "./team-store";
 import { parseCarCreate, parseOwnerCreate } from "./validate";
 
 const OWNER_CREATE_KEYS = new Set(["name", "email", "promoFirstMonth", "promoStartDate"]);
-const CAR_CREATE_KEYS = new Set(["ownerId", "year", "make", "model", "color", "licensePlate", "vin"]);
+const CAR_CREATE_KEYS = new Set([
+  "ownerId",
+  "year",
+  "make",
+  "model",
+  "color",
+  "licensePlate",
+  "vin",
+  "insuranceStatus",
+  "insuranceType",
+]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -85,13 +102,20 @@ export async function createTeamCar(request: Request, db: PortalD1, agent: strin
   const extra = unknownKeys(
     body.value,
     CAR_CREATE_KEYS,
-    "Only ownerId, year, make, model, color, licensePlate and vin can be set here."
+    "Only ownerId, year, make, model, color, licensePlate, vin, insuranceStatus and insuranceType can be set here."
   );
   if (extra) return extra;
   const parsed = parseCarCreate(body.value);
   if (!parsed.ok) return validationError(parsed.fields);
   const owner = await getOwnerById(db, parsed.value.ownerId);
   if (!owner) return validationError({ ownerId: "Owner not found." });
+  // 0047 insurance (FE-181): optional, defaults to null. Refuse before inserting if 0047 is not applied yet.
+  const insurance: InsurancePatch = {};
+  if ("insuranceStatus" in parsed.value) insurance.insuranceStatus = parsed.value.insuranceStatus ?? null;
+  if ("insuranceType" in parsed.value) insurance.insuranceType = parsed.value.insuranceType ?? null;
+  if (setsInsuranceValue(insurance) && !(await insuranceColumnsReady(db))) {
+    return json({ error: "conflict", reason: "migration_pending" }, 409);
+  }
   let id: number;
   try {
     id = await insertCar(db, parsed.value);
@@ -101,9 +125,10 @@ export async function createTeamCar(request: Request, db: PortalD1, agent: strin
     }
     throw error;
   }
+  await setCarInsurance(db, id, insurance);
   const row = await getCarById(db, id);
   if (!row) return json({ error: "server_error" }, 500);
-  const car = carJson(row);
+  const car = await withOneCarInsurance(db, carJson(row));
   delete car.ownerEmail;
   delete car.ownerName;
   let writeLogId: number | null = null;

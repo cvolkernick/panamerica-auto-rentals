@@ -1,3 +1,4 @@
+import { withCarIdInsurance } from "./car-insurance";
 import { ownerCarArchive } from "./car-archive";
 import { getCarById, getOwnerById, listOwnedCars } from "./db";
 import { payoutAnchorCar, payoutLedgerStartErrors } from "./owner-payouts";
@@ -334,7 +335,9 @@ async function fleetResponse(
   if (!month.ok) return validationError(month.fields);
   const current = currentMonthEastern();
   const data = await fleetStatement(db, cars, month.value ?? current, current, ownerId);
-  return json(forOwner ? ownerFleetStatementView(data) : data);
+  // 0047 insurance (FE-181): attached after the owner allowlist so owners see it on the Fleet summary.
+  const view = forOwner ? ownerFleetStatementView(data) : data;
+  return json({ ...view, cars: await withCarIdInsurance(db, view.cars) });
 }
 
 /**

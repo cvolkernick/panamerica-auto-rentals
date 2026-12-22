@@ -12,7 +12,7 @@ serves it back only through the token-gated download tools or the signed-in port
 |------|----------|--------|
 | `panam_list_cars` | `GET /cars` | read |
 | `panam_get_car(car_id)` | `GET /cars/:id` | read |
-| `panam_update_car(car_id, year?, make?, model?, color?, license_plate?, vin?)` | `PATCH /cars/:id` | write |
+| `panam_update_car(car_id, year?, make?, model?, color?, license_plate?, vin?, insurance_status?, insurance_type?)` | `PATCH /cars/:id` | write |
 | `panam_list_expenses(car_id, month?)` | `GET /cars/:id/expenses` | read |
 | `panam_add_expense(car_id, entry_date, category, amount_cents, note?, receipt_path?)` | `POST /cars/:id/expenses` (multipart when receipt_path is set) | write |
 | `panam_attach_expense_receipt(car_id, expense_id, receipt_path)` | `PUT /cars/:id/expenses/:eid/receipt` (expense token: only when none) | write |
@@ -32,7 +32,7 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_get_owner(owner_id)` | `GET /owners/:id` (full token) | read |
 | `panam_update_owner(owner_id, name)` | `PATCH /owners/:id` (full token; only `name` is editable) | write |
 | `panam_create_owner(name, email, promo_first_month?, promo_start_date?)` | `POST /owners` (full token; promo omitted, `null` or `""` = no promo; duplicate email 409) | write |
-| `panam_create_car(owner_id, year, make, model, color, license_plate, vin)` | `POST /cars` (full token; returns the new car `id`; duplicate VIN 409) | write |
+| `panam_create_car(owner_id, year, make, model, color, license_plate, vin, insurance_status?, insurance_type?)` | `POST /cars` (full token; returns the new car `id`; duplicate VIN 409) | write |
 | `panam_update_expense(car_id, expense_id, ...)` | `PATCH /cars/:id/expenses/:eid` | write |
 | `panam_delete_expense(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid` (connector-created rows only) | write |
 | `panam_list_income(car_id, month?)` | `GET /cars/:id/income` | read |

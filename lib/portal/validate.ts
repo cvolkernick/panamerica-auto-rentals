@@ -1,4 +1,5 @@
 import { isExpenseCategory, type ExpenseCategory } from "./expenses";
+import { hasInsurancePatch, readInsurancePatch, type InsurancePatch } from "./car-insurance";
 import { isLedgerType, LEDGER_NOTE_MAX, type LedgerType } from "./ledger";
 
 export const MIN_CAR_YEAR = 1980;
@@ -30,7 +31,7 @@ export type CarWrite = {
   color: string;
   licensePlate: string;
   vin: string;
-};
+} & InsurancePatch;
 
 export type OwnerPatch = Partial<OwnerWrite>;
 export type CarPatch = Partial<CarWrite>;
@@ -296,6 +297,8 @@ export function parseCarCreate(
   const color = cleanText(body.color, "color", 1, 40, fields);
   const licensePlate = parsePlate(body.licensePlate, fields);
   const vin = parseVin(body.vin, fields);
+  // 0047 insurance (FE-181): optional; omitted, null or "" = not set.
+  const insurance = readInsurancePatch(body, fields);
   if (
     Object.keys(fields).length > 0 ||
     ownerId === undefined ||
@@ -310,7 +313,7 @@ export function parseCarCreate(
   }
   return {
     ok: true,
-    value: { ownerId, year, make, model, color, licensePlate, vin },
+    value: { ownerId, year, make, model, color, licensePlate, vin, ...insurance },
   };
 }
 
@@ -330,7 +333,9 @@ export function parseCarPatch(
     value.licensePlate = parsePlate(body.licensePlate, fields);
   }
   if ("vin" in body) value.vin = parseVin(body.vin, fields);
-  if (Object.keys(value).length === 0 && Object.keys(fields).length === 0) {
+  // 0047 insurance (FE-181): present keys are set (null / "" clears); absent keys stay unchanged.
+  Object.assign(value, readInsurancePatch(body, fields));
+  if (!hasInsurancePatch(value) && Object.keys(value).length === 0 && Object.keys(fields).length === 0) {
     fields.body = "Nothing to update.";
   }
   if (Object.keys(fields).length > 0) return fail(fields);
