@@ -138,6 +138,8 @@ function ownerWriteFromRow(row: OwnerRow, patch: Partial<OwnerWrite>): OwnerWrit
       patch.storedAdmin !== undefined ? patch.storedAdmin : Number(row.is_admin) === 1,
     promoFirstMonth:
       patch.promoFirstMonth !== undefined ? patch.promoFirstMonth : (row.promo_first_month ?? null),
+    promoStartDate:
+      patch.promoStartDate !== undefined ? patch.promoStartDate : (row.promo_start_date ?? null),
   };
 }
 
@@ -279,6 +281,7 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id, {
     promoFirstMonth: auth.owner.promoFirstMonth,
+    promoStartDate: auth.owner.promoStartDate ?? null,
   });
   if (ownerAnalytics) return ownerAnalytics;
 
@@ -513,7 +516,7 @@ async function routeAdmin(
     if (method === "POST") {
       const body = await readJson(request);
       if (!body.ok) return body.response;
-      const parsed = parseOwnerCreate(body.value, currentMonthEastern());
+      const parsed = parseOwnerCreate(body.value, null);
       if (!parsed.ok) return validationError(parsed.fields);
       return withUnique(async () => {
         const id = await insertOwner(db, parsed.value);

@@ -1,0 +1,17 @@
+-- Rolling 30-day 50% owner promo: owner-level start date (nullable YYYY-MM-DD).
+--
+-- owners.promo_start_date   Nullable YYYY-MM-DD. When set, management fees are 50% off standard trip-length
+--                           tiers (10% / 7.5% / 5% instead of 20% / 15% / 10%) for trip days inside
+--                           [promo_start_date, promo_start_date + 30 days), across all cars of this owner.
+--                           Trips that straddle the start or the day-30 cutoff are prorated by day.
+--                           NULL = not set: the legacy promo_first_month (0045) still applies if set,
+--                           otherwise standard rates. Existing owners stay NULL; zero retroactive rewrites.
+--
+-- Additive only: one nullable TEXT column, no row changes, no backfill. promo_first_month is kept.
+-- Apply once with wrangler d1 execute --remote --file, after a D1 backup and Time Travel bookmark.
+-- Readers and writers fall back cleanly before 0046 (promo_start_date reads as NULL, column is skipped).
+--
+-- Rollback: deploy the previous build first, then
+--   ALTER TABLE owners DROP COLUMN promo_start_date;
+-- or restore the pre-migration D1 Time Travel bookmark.
+ALTER TABLE owners ADD COLUMN promo_start_date TEXT;

@@ -19,6 +19,7 @@ export type OwnerWrite = {
   email: string;
   storedAdmin: boolean;
   promoFirstMonth?: string | null;
+  promoStartDate?: string | null;
 };
 
 export type CarWrite = {
@@ -199,6 +200,31 @@ function parsePromoFirstMonth(value: unknown, fields: FieldErrors): string | nul
   return trimmed;
 }
 
+const PROMO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/** 0046 promoStartDate: null, "" or blank = null; otherwise a real calendar date YYYY-MM-DD. */
+function parsePromoStartDate(value: unknown, fields: FieldErrors): string | null | undefined {
+  const message = "Use YYYY-MM-DD (for example 2027-01-05) or leave blank.";
+  if (value === null) return null;
+  if (typeof value !== "string") {
+    fields.promoStartDate = message;
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (trimmed === "") return null;
+  if (!PROMO_DATE_PATTERN.test(trimmed)) {
+    fields.promoStartDate = message;
+    return undefined;
+  }
+  const [y, m, d] = trimmed.split("-").map(Number);
+  const check = new Date(Date.UTC(y, m - 1, d));
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== m - 1 || check.getUTCDate() !== d) {
+    fields.promoStartDate = message;
+    return undefined;
+  }
+  return trimmed;
+}
+
 export function parseOwnerCreate(
   body: unknown,
   defaultPromoFirstMonth: string | null = null
@@ -215,15 +241,24 @@ export function parseOwnerCreate(
     "promoFirstMonth" in body && body.promoFirstMonth !== undefined
       ? parsePromoFirstMonth(body.promoFirstMonth, fields)
       : defaultPromoFirstMonth;
+  // 0046: omitted promoStartDate is always null (blank). No default date.
+  const promoStartDate =
+    "promoStartDate" in body && body.promoStartDate !== undefined
+      ? parsePromoStartDate(body.promoStartDate, fields)
+      : null;
   if (
     Object.keys(fields).length > 0 ||
     name === undefined ||
     email === undefined ||
-    promoFirstMonth === undefined
+    promoFirstMonth === undefined ||
+    promoStartDate === undefined
   ) {
     return fail(fields);
   }
-  return { ok: true, value: { name, email, storedAdmin: storedAdmin ?? false, promoFirstMonth } };
+  return {
+    ok: true,
+    value: { name, email, storedAdmin: storedAdmin ?? false, promoFirstMonth, promoStartDate },
+  };
 }
 
 export function parseOwnerPatch(body: unknown): ParseResult<OwnerPatch> {
@@ -237,6 +272,9 @@ export function parseOwnerPatch(body: unknown): ParseResult<OwnerPatch> {
   }
   if ("promoFirstMonth" in body) {
     value.promoFirstMonth = parsePromoFirstMonth(body.promoFirstMonth, fields);
+  }
+  if ("promoStartDate" in body) {
+    value.promoStartDate = parsePromoStartDate(body.promoStartDate, fields);
   }
   if (Object.keys(value).length === 0 && Object.keys(fields).length === 0) {
     fields.body = "Nothing to update.";

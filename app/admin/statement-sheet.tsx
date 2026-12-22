@@ -8,6 +8,15 @@ function pct(bps: number): string {
   return `${bps / 100}%`;
 }
 
+type PromoTrip = { promoDays?: number; promoTripDays?: number };
+
+/** 0046 rolling promo note for one trip line: full 50% off, or prorated by day. Null when no trip day is in the window. */
+function promoNote(trip: PromoTrip): string | null {
+  if (trip.promoDays === undefined || trip.promoTripDays === undefined || trip.promoDays <= 0) return null;
+  if (trip.promoDays >= trip.promoTripDays) return "50% off (first 30 days)";
+  return `prorated: ${trip.promoDays} of ${trip.promoTripDays} days at 50% off`;
+}
+
 function categoryLabel(category: string): string {
   return isExpenseCategory(category) ? EXPENSE_CATEGORY_LABELS[category] : category;
 }
@@ -48,6 +57,7 @@ export function StatementSheet({
   const extraMileageCents = s.extraMileageCents ?? 0;
   const rentalIncomeCents = s.incomeCents - extraMileageCents - adjustmentCents;
   const promoApplied = Boolean(data.promoApplied);
+  const promoWindow = data.promoWindow ?? null;
 
   return (
     <article className={frame} data-statement-sheet>
@@ -67,7 +77,26 @@ export function StatementSheet({
         </div>
       </header>
 
-      {promoApplied ? (
+      {promoApplied && promoWindow ? (
+        <div
+          className={
+            paper
+              ? "mt-5 rounded-md border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-950"
+              : "mt-5 rounded-lg border border-gold/40 bg-gold/10 px-4 py-3 text-sm text-white"
+          }
+          data-promo-30-days
+        >
+          <p className={`font-heading text-xs tracking-[0.16em] uppercase ${paper ? "text-emerald-900" : "text-gold"}`}>
+            50% off first 30 days · {promoWindow.startDate} to {promoWindow.lastDate}
+          </p>
+          <p className={`mt-1 text-xs leading-relaxed ${paper ? "text-emerald-900/90" : "text-white/85"}`}>
+            {owner ? "Your" : "This owner's"} one-time promo covers trip days from {promoWindow.startDate} through{" "}
+            {promoWindow.lastDate} on every car. Those days are charged 50% off standard rates; a trip that crosses the
+            start date or the last day is prorated by day. The Rate column shows each trip&apos;s rate.
+          </p>
+        </div>
+      ) : (
+      promoApplied ? (
         <div
           className={
             paper
@@ -85,7 +114,8 @@ export function StatementSheet({
               : `First-month owner promo is active for ${monthLabel}. Management fees across this owner's cars are 50% off standard tiers (10% under 7 days · 7.5% for 7 to 21 days · 5% over 21 days).`}
           </p>
         </div>
-      ) : null}
+      ) : null
+      )}
 
       <section className="mt-6">
         <h4 className={`font-heading text-xs tracking-[0.16em] uppercase ${muted}`}>
@@ -94,7 +124,7 @@ export function StatementSheet({
         {tripRows.length === 0 ? (
           <p className={`mt-2 text-sm ${muted}`}>No trips.</p>
         ) : byPayment ? (
-          <PaymentTable trips={tripRows} owner={owner} promoApplied={promoApplied} muted={muted} rule={rule} />
+          <PaymentTable trips={tripRows} owner={owner} promoApplied={promoApplied} promoWindow={promoWindow} muted={muted} rule={rule} />
         ) : (
           <table className="mt-2 w-full text-left text-sm">
             <thead className={muted}>
@@ -128,7 +158,9 @@ export function StatementSheet({
                   </td>
                   <td className="py-1.5 pr-2 text-right align-top">
                     {trip.countsAsIncome ? pct(trip.feeRateBps) : "—"}
-                    {trip.countsAsIncome && promoApplied ? (
+                    {trip.countsAsIncome && promoWindow ? (
+                      promoNote(trip) ? <span className={`block text-xs ${muted}`}>{promoNote(trip)}</span> : null
+                    ) : trip.countsAsIncome && promoApplied ? (
                       <span className={`block text-xs ${muted}`}>50% off ({pct(trip.feeRateBps * 2)} std)</span>
                     ) : null}
                   </td>
@@ -179,7 +211,9 @@ export function StatementSheet({
           <Line label="Expenses" value={signed(-s.expenseCents)} rule={rule} />
           <Line
             label={
-              promoApplied
+              promoApplied && promoWindow
+                ? "Panamerica management fee (50% first-30-days promo where it applies, on rental income before expenses)"
+                : promoApplied
                 ? "Panamerica management fee (50% first-month promo, on rental income before expenses)"
                 : "Panamerica management fee (on rental income, before expenses)"
             }
@@ -200,7 +234,8 @@ export function StatementSheet({
         <p>{data.rules.fee}</p>
         {owner ? null : (
           <p className="mt-1">
-            {promoApplied ? "Promo fee tiers (50% off standard): " : "Fee tiers by trip length: "}
+            {promoApplied && !promoWindow ? "Promo fee tiers (50% off standard): " : "Fee tiers by trip length: "}
+            {promoApplied && promoWindow ? "(trips in the 30-day promo window are 50% off these rates) " : ""}
             {data.feeTiers.map((tier) => `${tier.label} ${pct(tier.bps)}`).join(" · ")}.
           </p>
         )}
@@ -219,12 +254,14 @@ function PaymentTable({
   trips,
   owner,
   promoApplied,
+  promoWindow,
   muted,
   rule,
 }: {
   trips: SheetTrip[];
   owner: boolean;
   promoApplied: boolean;
+  promoWindow: { startDate: string; lastDate: string } | null;
   muted: string;
   rule: string;
 }) {
@@ -292,7 +329,9 @@ function PaymentTable({
                 </td>
                 <td className="py-1.5 pr-2 text-right align-top tabular-nums">
                   {counted ? pct(trip.feeRateBps) : "—"}
-                  {counted && promoApplied ? (
+                  {counted && promoWindow ? (
+                    promoNote(trip) ? <span className={`block text-xs ${muted}`}>{promoNote(trip)}</span> : null
+                  ) : counted && promoApplied ? (
                     <span className={`block text-xs ${muted}`}>50% off ({pct(trip.feeRateBps * 2)} std)</span>
                   ) : null}
                   {counted && p && p.previousRateBps ? (

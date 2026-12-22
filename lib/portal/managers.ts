@@ -20,7 +20,7 @@ import { normalizeLoginEmail } from "./email";
 import { carLedgerStart } from "./ledger-start";
 import { feeForTrip, tripStatementDate, tripStatementMonth, type StatementTripInput } from "./statement";
 import { todayEastern } from "./ledger";
-import { getCarOwnerPromoFirstMonth } from "./db";
+import { getCarOwnerPromo, type OwnerPromoSettings } from "./db";
 import { applyMonthLocks, expandPaymentTrips, type MonthAdjustment } from "./payout-statements";
 import { listLocks } from "./statement-locks";
 import { paymentInputsForTrips } from "./wheelbase-payments";
@@ -433,19 +433,24 @@ function signedShareCents(feeCents: number, shareBps: number): number {
  * income earn a fee, so only those earn a share. Each trip uses the rate in effect on its
  * start date. A trip before the first rate (cannot happen through the API) earns nothing.
  */
+function promoSettingsOf(value: OwnerPromoSettings | string | null | undefined): OwnerPromoSettings {
+  if (value && typeof value === "object") return value;
+  return { promoFirstMonth: typeof value === "string" ? value : null, promoStartDate: null };
+}
+
 export function buildManagerAccrual(input: {
   rates: { share_bps: number; effective_from: string }[];
   assignments: { id: number; car_id: number; start_date: string; end_date: string | null }[];
   tripsByCar: Map<number, StatementTripInput[]>;
-  promoFirstMonthByCar?: ReadonlyMap<number, string | null>;
+  promoFirstMonthByCar?: ReadonlyMap<number, OwnerPromoSettings | string | null>;
 }): ManagerAccrual {
   const trips: AccrualTrip[] = [];
   for (const assignment of input.assignments) {
     const carId = Number(assignment.car_id);
-    const promoFirstMonth = input.promoFirstMonthByCar?.get(carId) ?? null;
+    const promoFirstMonth = promoSettingsOf(input.promoFirstMonthByCar?.get(carId));
     for (const trip of input.tripsByCar.get(carId) ?? []) {
       if (!trip.countsAsIncome || !assignmentCovers(assignment, trip.startDate)) continue;
-      const fee = feeForTrip(trip, { promoFirstMonth });
+      const fee = feeForTrip(trip, promoFirstMonth);
       const deliveryCents = Math.max(0, trip.deliveryCents ?? 0);
       // A payment-based line can carry a negative fee true-up; it still counts.
       if ((trip.payment ? fee.feeCents === 0 : fee.feeCents <= 0) && deliveryCents <= 0) continue;
@@ -908,7 +913,7 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
   for (const carId of [...new Set(carIds)]) {
     const [floor, promoFirstMonth] = await Promise.all([
       carLedgerStart(db, carId),
-      getCarOwnerPromoFirstMonth(db, carId),
+      getCarOwnerPromo(db, carId),
     ]);
     const result = await db
       .prepare(
@@ -941,7 +946,7 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
     // FE-76: Wheelbase trips from the cutover accrue by deposit month (same lines as the owner statement).
     map.set(
       carId,
-      expandPaymentTrips(inputs, await paymentInputsForTrips(db, inputs), { today, floor, promoFirstMonth }).filter(
+      expandPaymentTrips(inputs, await paymentInputsForTrips(db, inputs), { today, floor, ...promoSettingsOf(promoFirstMonth) }).filter(
         (trip) => tripStatementDate(trip) >= floor
       )
     );
@@ -962,9 +967,9 @@ export async function managerAccrual(
   const carIds = [...new Set(assignments.map((row) => Number(row.car_id)))];
   const [tripsByCar, promoEntries] = await Promise.all([
     tripsForCars(db, carIds),
-    Promise.all(carIds.map(async (carId) => [carId, await getCarOwnerPromoFirstMonth(db, carId)] as const)),
+    Promise.all(carIds.map(async (carId) => [carId, await getCarOwnerPromo(db, carId)] as const)),
   ]);
-  const promoFirstMonthByCar = new Map<number, string | null>(promoEntries);
+  const promoFirstMonthByCar = new Map<number, OwnerPromoSettings>(promoEntries);
   const accrual = buildManagerAccrual({ rates, assignments, tripsByCar, promoFirstMonthByCar });
   if (managerId === undefined) return accrual;
   return withManagerLocks(accrual, await listLocks(db, "manager", managerId));

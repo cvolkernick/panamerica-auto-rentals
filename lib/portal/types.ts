@@ -12,6 +12,8 @@ export type OwnerJson = {
   storedAdmin: boolean;
   /** One-time 50% off first-month management fee promo calendar month (YYYY-MM), or null. */
   promoFirstMonth: string | null;
+  /** 0046: rolling 30-day 50% promo start date (YYYY-MM-DD), or null. When set, it governs instead of promoFirstMonth. */
+  promoStartDate: string | null;
   createdAt: string;
 };
 

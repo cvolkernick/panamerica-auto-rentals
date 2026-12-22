@@ -13,10 +13,26 @@ export type OwnerRow = {
   email: string;
   is_admin: number;
   promo_first_month?: string | null;
+  promo_start_date?: string | null;
   created_at: string;
 };
 
 const PROMO_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+export function isMissingPromoStartDateColumn(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return /no such column:\s*(?:[a-z_]+\.)?promo_start_date|has no column named promo_start_date/i.test(message);
+}
+
+const PROMO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Stored promo_start_date if it is a real YYYY-MM-DD date, else null. */
+export function promoStartDateOf(value: unknown): string | null {
+  if (typeof value !== "string" || !PROMO_DATE_RE.test(value)) return null;
+  const [y, m, d] = value.split("-").map(Number);
+  const check = new Date(Date.UTC(y, m - 1, d));
+  return check.getUTCFullYear() === y && check.getUTCMonth() === m - 1 && check.getUTCDate() === d ? value : null;
+}
 
 export function isMissingPromoFirstMonthColumn(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
@@ -61,6 +77,7 @@ const UPDATE_CAR_SQL = `UPDATE cars SET owner_id = ?, year = ?, make = ?, model 
 
 const OWNER_COLUMNS_BASE = "id, name, email, is_admin, created_at";
 const OWNER_COLUMNS = "id, name, email, is_admin, promo_first_month, created_at";
+const OWNER_COLUMNS_PROMO = "id, name, email, is_admin, promo_first_month, promo_start_date, created_at";
 
 export function adminEmailSet(env: PortalEnv): Set<string> {
   return new Set(
@@ -90,6 +107,7 @@ export function ownerJson(row: OwnerRow, env: PortalEnv): OwnerJson {
     storedAdmin,
     isAdmin: storedAdmin || adminEmailSet(env).has(email),
     promoFirstMonth,
+    promoStartDate: promoStartDateOf(row.promo_start_date),
     createdAt: row.created_at,
   };
 }
@@ -112,85 +130,119 @@ export function carJson(row: CarRow): CarJson {
   return car;
 }
 
+/**
+ * Owner rows with promo columns. Falls back to 0045 columns (promo_start_date absent) and then to the base
+ * columns (both promo columns absent), so a deploy before 0046 or 0045 reads promos as NULL.
+ */
+async function ownerRowsWithPromo<T extends OwnerRow>(
+  db: PortalD1,
+  sql: (columns: string) => string,
+  binds: unknown[],
+  mode: "first" | "all"
+): Promise<T | T[] | null> {
+  const sets = [OWNER_COLUMNS_PROMO, OWNER_COLUMNS, OWNER_COLUMNS_BASE];
+  for (let k = 0; k < sets.length; k++) {
+    const columns = sets[k];
+    try {
+      const stmt = db.prepare(sql(columns)).bind(...binds);
+      if (mode === "first") return await stmt.first<T>();
+      return (await stmt.all<T>()).results;
+    } catch (error) {
+      const missingStart = isMissingPromoStartDateColumn(error);
+      const missingMonth = isMissingPromoFirstMonthColumn(error);
+      if (k === 0 && missingMonth) {
+        k = 1; // before 0045 neither promo column exists: skip straight to the base columns
+        continue;
+      }
+      if (k === 0 && missingStart) continue;
+      if (k === 1 && missingMonth) continue;
+      throw error;
+    }
+  }
+  return mode === "first" ? null : [];
+}
+
 export async function getOwnerByEmail(
   db: PortalD1,
   email: string
 ): Promise<OwnerRow | null> {
   const normalized = email.trim().toLowerCase();
-  try {
-    return await db
-      .prepare(`SELECT ${OWNER_COLUMNS} FROM owners WHERE email = ?`)
-      .bind(normalized)
-      .first<OwnerRow>();
-  } catch (error) {
-    if (!isMissingPromoFirstMonthColumn(error)) throw error;
-    return db
-      .prepare(`SELECT ${OWNER_COLUMNS_BASE} FROM owners WHERE email = ?`)
-      .bind(normalized)
-      .first<OwnerRow>();
-  }
+  return (await ownerRowsWithPromo<OwnerRow>(db, (c) => `SELECT ${c} FROM owners WHERE email = ?`, [normalized], "first")) as OwnerRow | null;
 }
 
 export async function getOwnerById(db: PortalD1, id: number): Promise<OwnerRow | null> {
-  try {
-    return await db
-      .prepare(`SELECT ${OWNER_COLUMNS} FROM owners WHERE id = ?`)
-      .bind(id)
-      .first<OwnerRow>();
-  } catch (error) {
-    if (!isMissingPromoFirstMonthColumn(error)) throw error;
-    return db
-      .prepare(`SELECT ${OWNER_COLUMNS_BASE} FROM owners WHERE id = ?`)
-      .bind(id)
-      .first<OwnerRow>();
-  }
+  return (await ownerRowsWithPromo<OwnerRow>(db, (c) => `SELECT ${c} FROM owners WHERE id = ?`, [id], "first")) as OwnerRow | null;
 }
 
 export async function listOwners(db: PortalD1): Promise<OwnerRow[]> {
+  return (await ownerRowsWithPromo<OwnerRow>(db, (c) => `SELECT ${c} FROM owners ORDER BY name, id`, [], "all")) as OwnerRow[];
+}
+
+export type OwnerPromoSettings = { promoFirstMonth: string | null; promoStartDate: string | null };
+
+const NO_PROMO: OwnerPromoSettings = { promoFirstMonth: null, promoStartDate: null };
+
+function promoSettingsOf(row: { promo_first_month?: string | null; promo_start_date?: string | null } | null): OwnerPromoSettings {
+  const month = row?.promo_first_month;
+  return {
+    promoFirstMonth: typeof month === "string" && PROMO_MONTH_RE.test(month) ? month : null,
+    promoStartDate: promoStartDateOf(row?.promo_start_date),
+  };
+}
+
+async function promoSettings(
+  db: PortalD1,
+  sqlWithStart: string,
+  sqlMonthOnly: string,
+  id: number
+): Promise<OwnerPromoSettings> {
   try {
-    const result = await db
-      .prepare(`SELECT ${OWNER_COLUMNS} FROM owners ORDER BY name, id`)
-      .bind()
-      .all<OwnerRow>();
-    return result.results;
+    const row = await db
+      .prepare(sqlWithStart)
+      .bind(id)
+      .first<{ promo_first_month: string | null; promo_start_date: string | null }>();
+    return promoSettingsOf(row);
   } catch (error) {
-    if (!isMissingPromoFirstMonthColumn(error)) throw error;
-    const result = await db
-      .prepare(`SELECT ${OWNER_COLUMNS_BASE} FROM owners ORDER BY name, id`)
-      .bind()
-      .all<OwnerRow>();
-    return result.results;
+    if (!isMissingPromoStartDateColumn(error) && !isMissingPromoFirstMonthColumn(error)) throw error;
+    if (isMissingPromoFirstMonthColumn(error)) return { ...NO_PROMO };
   }
+  try {
+    const row = await db.prepare(sqlMonthOnly).bind(id).first<{ promo_first_month: string | null }>();
+    return promoSettingsOf(row);
+  } catch (error) {
+    if (isMissingPromoFirstMonthColumn(error)) return { ...NO_PROMO };
+    throw error;
+  }
+}
+
+/** Owner's promo settings: rolling 30-day start date (0046) and legacy first-month (0045). Nulls before the migrations. */
+export async function getOwnerPromo(db: PortalD1, ownerId: number): Promise<OwnerPromoSettings> {
+  return promoSettings(
+    db,
+    `SELECT promo_first_month, promo_start_date FROM owners WHERE id = ?`,
+    `SELECT promo_first_month FROM owners WHERE id = ?`,
+    ownerId
+  );
+}
+
+/** Promo settings of a car's current owner. */
+export async function getCarOwnerPromo(db: PortalD1, carId: number): Promise<OwnerPromoSettings> {
+  return promoSettings(
+    db,
+    `SELECT o.promo_first_month, o.promo_start_date FROM cars c JOIN owners o ON o.id = c.owner_id WHERE c.id = ?`,
+    `SELECT o.promo_first_month FROM cars c JOIN owners o ON o.id = c.owner_id WHERE c.id = ?`,
+    carId
+  );
 }
 
 /** Owner's one-time 50% first-month promo calendar month (YYYY-MM), or null if unset or before 0045. */
 export async function getOwnerPromoFirstMonth(db: PortalD1, ownerId: number): Promise<string | null> {
-  try {
-    const row = await db
-      .prepare(`SELECT promo_first_month FROM owners WHERE id = ?`)
-      .bind(ownerId)
-      .first<{ promo_first_month: string | null }>();
-    const value = row?.promo_first_month;
-    return typeof value === "string" && PROMO_MONTH_RE.test(value) ? value : null;
-  } catch (error) {
-    if (isMissingPromoFirstMonthColumn(error)) return null;
-    throw error;
-  }
+  return (await getOwnerPromo(db, ownerId)).promoFirstMonth;
 }
 
 /** Promo calendar month (YYYY-MM) for a car's current owner, or null if unset or before 0045. */
 export async function getCarOwnerPromoFirstMonth(db: PortalD1, carId: number): Promise<string | null> {
-  try {
-    const row = await db
-      .prepare(`SELECT o.promo_first_month FROM cars c JOIN owners o ON o.id = c.owner_id WHERE c.id = ?`)
-      .bind(carId)
-      .first<{ promo_first_month: string | null }>();
-    const value = row?.promo_first_month;
-    return typeof value === "string" && PROMO_MONTH_RE.test(value) ? value : null;
-  } catch (error) {
-    if (isMissingPromoFirstMonthColumn(error)) return null;
-    throw error;
-  }
+  return (await getCarOwnerPromo(db, carId)).promoFirstMonth;
 }
 
 export async function countStoredAdmins(db: PortalD1): Promise<number> {
@@ -203,11 +255,28 @@ export async function countStoredAdmins(db: PortalD1): Promise<number> {
 
 export async function insertOwner(db: PortalD1, owner: OwnerWrite): Promise<number> {
   const promoFirstMonth = owner.promoFirstMonth ?? null;
+  const promoStartDate = owner.promoStartDate ?? null;
   try {
     const result = await db
       .prepare(
-        `INSERT INTO owners (name, email, is_admin, promo_first_month) VALUES (?, ?, ?, ?)`
+        `INSERT INTO owners (name, email, is_admin, promo_first_month, promo_start_date) VALUES (?, ?, ?, ?, ?)`
       )
+      .bind(owner.name, owner.email, owner.storedAdmin ? 1 : 0, promoFirstMonth, promoStartDate)
+      .run();
+    return Number(result.meta.last_row_id);
+  } catch (error) {
+    if (!isMissingPromoStartDateColumn(error)) {
+      if (!isMissingPromoFirstMonthColumn(error)) throw error;
+      const result = await db
+        .prepare(`INSERT INTO owners (name, email, is_admin) VALUES (?, ?, ?)`)
+        .bind(owner.name, owner.email, owner.storedAdmin ? 1 : 0)
+        .run();
+      return Number(result.meta.last_row_id);
+    }
+  }
+  try {
+    const result = await db
+      .prepare(`INSERT INTO owners (name, email, is_admin, promo_first_month) VALUES (?, ?, ?, ?)`)
       .bind(owner.name, owner.email, owner.storedAdmin ? 1 : 0, promoFirstMonth)
       .run();
     return Number(result.meta.last_row_id);
@@ -227,6 +296,25 @@ export async function updateOwner(
   owner: OwnerWrite
 ): Promise<void> {
   const promoFirstMonth = owner.promoFirstMonth ?? null;
+  const promoStartDate = owner.promoStartDate ?? null;
+  try {
+    await db
+      .prepare(
+        `UPDATE owners SET name = ?, email = ?, is_admin = ?, promo_first_month = ?, promo_start_date = ? WHERE id = ?`
+      )
+      .bind(owner.name, owner.email, owner.storedAdmin ? 1 : 0, promoFirstMonth, promoStartDate, id)
+      .run();
+    return;
+  } catch (error) {
+    if (!isMissingPromoStartDateColumn(error)) {
+      if (!isMissingPromoFirstMonthColumn(error)) throw error;
+      await db
+        .prepare(`UPDATE owners SET name = ?, email = ?, is_admin = ? WHERE id = ?`)
+        .bind(owner.name, owner.email, owner.storedAdmin ? 1 : 0, id)
+        .run();
+      return;
+    }
+  }
   try {
     await db
       .prepare(`UPDATE owners SET name = ?, email = ?, is_admin = ?, promo_first_month = ? WHERE id = ?`)

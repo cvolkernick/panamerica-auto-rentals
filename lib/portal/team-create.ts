@@ -1,16 +1,18 @@
 /**
  * Team create routes (full team token only):
- *   POST /api/portal/team/owners   create an owner ({ name, email, promoFirstMonth? })
+ *   POST /api/portal/team/owners   create an owner ({ name, email, promoStartDate?, promoFirstMonth? })
  *   POST /api/portal/team/cars     create a car ({ ownerId, year, make, model, color, licensePlate, vin })
  *
  * Both reuse the Admin UI's Add Owner / Add Car rules (parseOwnerCreate / parseCarCreate, insertOwner / insertCar,
  * duplicate email or VIN -> 409 conflict, unknown ownerId -> 400). Differences, on purpose:
  * - Unknown body keys are refused with 400 (same rule as the PR #156 owner PATCH), so storedAdmin / isAdmin,
  *   roles, password or payout fields can never be set here. New owners are never admins and get no password.
- * - Owner responses carry profile fields only (id, name, email, createdAt, promoFirstMonth); car responses use the team car JSON (ownerId only, no owner name or email).
+ * - Owner responses carry profile fields only (id, name, email, createdAt, promoFirstMonth, promoStartDate); car responses use the team car JSON (ownerId only, no owner name or email).
  * - promoFirstMonth omitted defaults to null (no promo), unlike admin POST /admin/owners, which defaults to the
  *   current Eastern month (Chris, 2026-12-21: late-month onboarding would cut a new owner's discount short).
  *   null or "" also means no promo.
+ * - promoStartDate (0046, YYYY-MM-DD) is optional and defaults to null when omitted, null or "". When set, the
+ *   rolling 30-day window [promoStartDate, promoStartDate + 30 days) governs instead of promoFirstMonth.
  *
  * Scope: only the full team token reaches these routes. Read tokens get 403 read_only_token on POST; expense
  * tokens get 403 owner_profile_scope (owners) or expense_token_scope (cars); payout and ops payout tokens are
@@ -21,13 +23,13 @@
  * and block routes). An owner create cannot be logged without a migration (no owner action, car_id is a FK to
  * cars), same as the PR #156 rename, so no row is written and no schema changes.
  */
-import { carJson, getCarById, getOwnerById, insertCar, insertOwner, uniqueField, type OwnerRow } from "./db";
+import { carJson, getCarById, getOwnerById, insertCar, insertOwner, promoStartDateOf, uniqueField, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { runLogged, writeLogStatement } from "./team-store";
 import { parseCarCreate, parseOwnerCreate } from "./validate";
 
-const OWNER_CREATE_KEYS = new Set(["name", "email", "promoFirstMonth"]);
+const OWNER_CREATE_KEYS = new Set(["name", "email", "promoFirstMonth", "promoStartDate"]);
 const CAR_CREATE_KEYS = new Set(["ownerId", "year", "make", "model", "color", "licensePlate", "vin"]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -49,13 +51,14 @@ export function createdOwnerJson(row: OwnerRow) {
     email: row.email.trim().toLowerCase(),
     createdAt: row.created_at,
     promoFirstMonth: typeof promo === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(promo) ? promo : null,
+    promoStartDate: promoStartDateOf(row.promo_start_date),
   };
 }
 
 export async function createTeamOwner(request: Request, db: PortalD1): Promise<Response> {
   const body = await readJson(request);
   if (!body.ok) return body.response;
-  const extra = unknownKeys(body.value, OWNER_CREATE_KEYS, "Only name, email and promoFirstMonth can be set here.");
+  const extra = unknownKeys(body.value, OWNER_CREATE_KEYS, "Only name, email, promoFirstMonth and promoStartDate can be set here.");
   if (extra) return extra;
   const parsed = parseOwnerCreate(body.value, null);
   if (!parsed.ok) return validationError(parsed.fields);

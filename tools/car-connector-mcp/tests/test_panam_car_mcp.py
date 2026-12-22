@@ -1385,3 +1385,19 @@ def test_create_tools_are_registered_with_schemas():
     assert "promo_first_month" in owner["properties"]
     car = tools["panam_create_car"].inputSchema
     assert set(car["required"]) == {"owner_id", "year", "make", "model", "color", "license_plate", "vin"}
+
+
+def test_create_owner_promo_start_date():
+    seen = []
+    pm.create_owner("A B", "a@example.test", transport=_transport(201, seen=seen), promo_start_date="2027-01-15")
+    pm.create_owner("A B", "a@example.test", transport=_transport(201, seen=seen), promo_start_date="")
+    pm.create_owner("A B", "a@example.test", "2027-01", transport=_transport(201, seen=seen))
+    assert json.loads(seen[0].content) == {
+        "name": "A B", "email": "a@example.test", "promoStartDate": "2027-01-15"}
+    assert json.loads(seen[1].content)["promoStartDate"] is None
+    assert "promoStartDate" not in json.loads(seen[2].content)
+    assert json.loads(seen[2].content)["promoFirstMonth"] == "2027-01"
+    for bad in ["2027-02-30", "2027-01", "15/01/2027", 20270115]:
+        with pytest.raises(pm.CarConnectorError):
+            pm.create_owner("A B", "a@example.test", transport=_transport(201, seen=seen), promo_start_date=bad)
+    assert len(seen) == 3

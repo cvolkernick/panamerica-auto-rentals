@@ -1228,7 +1228,17 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _UNSET = object()
 
 
-def create_owner(name: str, email: str, promo_first_month=_UNSET, transport=None):
+def _valid_promo_date(value: str) -> bool:
+    if not _BLOCK_DATE.match(value):
+        return False
+    try:
+        _dt.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def create_owner(name: str, email: str, promo_first_month=_UNSET, transport=None, promo_start_date=_UNSET):
     """Create an owner (full team token), same rules as the Admin UI's Add Owner."""
     if not isinstance(name, str) or not " ".join(name.split()):
         raise CarConnectorError("name must be text, 1 to 120 characters")
@@ -1245,6 +1255,13 @@ def create_owner(name: str, email: str, promo_first_month=_UNSET, transport=None
             body["promoFirstMonth"] = promo_first_month.strip()
         else:
             raise CarConnectorError("promo_first_month must be YYYY-MM, or empty for no promo")
+    if promo_start_date is not _UNSET:
+        if promo_start_date is None or (isinstance(promo_start_date, str) and not promo_start_date.strip()):
+            body["promoStartDate"] = None
+        elif isinstance(promo_start_date, str) and _valid_promo_date(promo_start_date.strip()):
+            body["promoStartDate"] = promo_start_date.strip()
+        else:
+            raise CarConnectorError("promo_start_date must be YYYY-MM-DD, or empty for no promo")
     return request("POST", "/owners", body=body, transport=transport)
 
 
@@ -1736,16 +1753,27 @@ def build_server():
         return update_owner(owner_id, name)
 
     @mcp.tool()
-    def panam_create_owner(name: str, email: str, promo_first_month: str | None = None) -> dict:
+    def panam_create_owner(
+        name: str, email: str, promo_first_month: str | None = None, promo_start_date: str | None = None
+    ) -> dict:
         """Full team token only: create an owner, same rules as the Admin UI's Add Owner. name is trimmed (1-120
         characters); email is trimmed and lower-cased and must be unique (409 conflict if it already has a portal
         account). promo_first_month is the one-time 50% first-month management fee promo month (YYYY-MM). Leave it
         unset (or pass "") for no promo: the portal stores null when promoFirstMonth is omitted.
+        promo_start_date is the rolling 30-day 50% promo start date (YYYY-MM-DD): trip days in
+        [promo_start_date, promo_start_date + 30 days) get 50% off across all of the owner's cars, and trips that
+        cross either end are prorated by day. When set it governs instead of promo_first_month. Leave it unset
+        (or pass "") for none: the portal stores null when promoStartDate is omitted (never today's date).
         Cannot set admin roles or a password, and sends no invite. Returns 201
-        { owner: { id, name, email, createdAt, promoFirstMonth } }."""
-        if promo_first_month is None:
+        { owner: { id, name, email, createdAt, promoFirstMonth, promoStartDate } }."""
+        if promo_first_month is None and promo_start_date is None:
             return create_owner(name, email)
-        return create_owner(name, email, promo_first_month)
+        return create_owner(
+            name,
+            email,
+            _UNSET if promo_first_month is None else promo_first_month,
+            promo_start_date=_UNSET if promo_start_date is None else promo_start_date,
+        )
 
     @mcp.tool()
     def panam_create_car(owner_id: int, year: int, make: str, model: str, color: str, license_plate: str,

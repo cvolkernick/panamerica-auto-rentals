@@ -75,7 +75,7 @@ const CAR = {
   licensePlate: "abc 123",
   vin: "WBAWL73571PL12345",
 };
-const OWNER_KEYS = ["createdAt", "email", "id", "name", "promoFirstMonth"];
+const OWNER_KEYS = ["createdAt", "email", "id", "name", "promoFirstMonth", "promoStartDate"];
 
 beforeEach(() => resetTeamRateLimit());
 

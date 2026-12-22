@@ -10,7 +10,7 @@
  * Optional schema is read defensively, like the rest of the portal: before migration 0011 the
  * ledger start is the code default; before 0018 no expense has a receipt.
  */
-import { getOwnerPromoFirstMonth } from "./db";
+import { getOwnerPromo, type OwnerPromoSettings } from "./db";
 import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import type { PortalD1 } from "./d1";
 import { utilizationBlocksForCars } from "./car-blocks";
@@ -244,7 +244,7 @@ export function ownedPayoutRows(
 export async function loadOwnerData(
   db: PortalD1,
   ownerId: number,
-  knownPromoFirstMonth?: string | null
+  knownPromo?: string | null | OwnerPromoSettings
 ): Promise<OwnerDataInput> {
   const windows = await ownerCarWindows(db, ownerId);
   if (windows.length === 0) return { cars: [], trips: [], expenses: [], payouts: [] };
@@ -256,7 +256,11 @@ export async function loadOwnerData(
     loadExpenses(db, ids, floor),
     loadPayouts(db, ownerId, ids, floor),
     listOwnerRepayments(db, ownerId),
-    knownPromoFirstMonth !== undefined ? Promise.resolve(knownPromoFirstMonth) : getOwnerPromoFirstMonth(db, ownerId),
+    knownPromo !== undefined && typeof knownPromo === "object" && knownPromo !== null
+      ? Promise.resolve(knownPromo)
+      : getOwnerPromo(db, ownerId).then((settings) =>
+          typeof knownPromo === "string" || knownPromo === null ? { ...settings, promoFirstMonth: knownPromo } : settings
+        ),
   ]);
   const carIds = new Set(ids);
   assertOwned(carIds, allTrips);
@@ -311,6 +315,6 @@ export async function loadOwnerData(
   );
   // Owner repayments (0022) are the owner's own entries; they count in the pooled balance.
   return repaymentRows
-    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments, blocks, promoFirstMonth }
-    : { cars, trips, expenses, payouts, payments, blocks, promoFirstMonth };
+    ? { cars, trips, expenses, payouts, repayments: repaymentInputs(repaymentRows), payments, blocks, ...promoFirstMonth }
+    : { cars, trips, expenses, payouts, payments, blocks, ...promoFirstMonth };
 }

@@ -35,6 +35,160 @@ export function isPromoMonth(month: string, promoFirstMonth?: string | null): bo
   return typeof promoFirstMonth === "string" && PROMO_MONTH_RE.test(promoFirstMonth) && month === promoFirstMonth;
 }
 
+// ---------------------------------------------------------------------------------------------
+// Rolling 30-day owner promo (0046): owners.promo_start_date, YYYY-MM-DD.
+// ---------------------------------------------------------------------------------------------
+
+/** Length of the rolling owner promo window, in calendar days. */
+export const PROMO_WINDOW_DAYS = 30;
+
+/**
+ * Owner promo settings. `promoStartDate` (0046, YYYY-MM-DD) wins when set: the rolling 30-day window
+ * [promoStartDate, promoStartDate + 30 days). Otherwise the legacy `promoFirstMonth` (0045, YYYY-MM) applies
+ * exactly as before. Both null/undefined = no promo.
+ */
+export type PromoOptions = {
+  promoFirstMonth?: string | null;
+  promoStartDate?: string | null;
+};
+
+/** True when `value` is a real calendar date written YYYY-MM-DD. */
+export function isIsoDate(value: unknown): value is string {
+  return typeof value === "string" && isoDateUtc(value) !== null;
+}
+
+/** `date` plus `days` calendar days (negative allowed), as YYYY-MM-DD. */
+export function addDays(date: string, days: number): string {
+  const ms = isoDateUtc(date);
+  if (ms === null) throw new Error(`invalid date ${date}`);
+  return new Date(ms + days * DAY_MS).toISOString().slice(0, 10);
+}
+
+/** The rolling window [startDate, endExclusive) and its last covered day (startDate + 29). Null when unset/invalid. */
+export function promoWindow(
+  promoStartDate?: string | null
+): { startDate: string; endExclusive: string; lastDate: string } | null {
+  if (!isIsoDate(promoStartDate)) return null;
+  return {
+    startDate: promoStartDate,
+    endExclusive: addDays(promoStartDate, PROMO_WINDOW_DAYS),
+    lastDate: addDays(promoStartDate, PROMO_WINDOW_DAYS - 1),
+  };
+}
+
+/**
+ * How many of a trip's `days` calendar days (startDate + 0 .. startDate + days - 1, days = tripLengthDays)
+ * fall inside the owner's rolling 30-day window. 0 when the window is unset.
+ */
+export function promoDaysForTrip(
+  trip: { startDate: string; endDate: string | null },
+  promoStartDate?: string | null,
+  days: number = tripLengthDays(trip.startDate, trip.endDate)
+): number {
+  const window = promoWindow(promoStartDate);
+  const start = isoDateUtc(trip.startDate);
+  if (!window || start === null) return 0;
+  const windowStart = isoDateUtc(window.startDate)!;
+  const windowEnd = isoDateUtc(window.endExclusive)!;
+  let count = 0;
+  for (let i = 0; i < days; i++) {
+    const day = start + i * DAY_MS;
+    if (day >= windowStart && day < windowEnd) count++;
+  }
+  return count;
+}
+
+/**
+ * Fee on one line with day proration, integer cents, rounded half up once:
+ *   round(base x (promoDays x promoBps + (days - promoDays) x standardBps) / (days x 10000)).
+ * promoDays = 0 gives exactly managementFeeCents(base, standardBps); promoDays = days gives exactly
+ * managementFeeCents(base, promoBps).
+ */
+export function proratedManagementFeeCents(
+  baseCents: number,
+  days: number,
+  promoDays: number,
+  standardBps: number,
+  promoBps: number
+): number {
+  if (!Number.isSafeInteger(baseCents) || !Number.isSafeInteger(days) || !Number.isSafeInteger(promoDays)) {
+    throw new Error("integer cents only");
+  }
+  const n = Math.max(1, days);
+  const p = Math.min(Math.max(0, promoDays), n);
+  if (p === 0) return managementFeeCents(baseCents, standardBps);
+  if (p === n) return managementFeeCents(baseCents, promoBps);
+  if (baseCents <= 0) return 0;
+  const weighted = p * promoBps + (n - p) * standardBps;
+  if (weighted <= 0) return 0;
+  const denominator = n * 10000;
+  return Math.floor((baseCents * weighted + denominator / 2) / denominator);
+}
+
+/** Display rate in whole basis points for a prorated line (nearest bp, half up). Display only. */
+export function effectiveFeeRateBps(days: number, promoDays: number, standardBps: number, promoBps: number): number {
+  const n = Math.max(1, days);
+  const p = Math.min(Math.max(0, promoDays), n);
+  return Math.floor((p * promoBps + (n - p) * standardBps + n / 2) / n);
+}
+
+/** Per-line promo outcome used by feeForTrip and the Wheelbase payment lines. */
+export type LinePromo = {
+  days: number;
+  promoDays: number;
+  standardBps: number;
+  promoBps: number;
+  /** Rate shown in the Rate column: the tier, or the effective (nearest bp) rate when prorated. */
+  displayBps: number;
+  prorated: boolean;
+  fee: (baseCents: number) => number;
+};
+
+/**
+ * Promo outcome for a line whose tier is chosen by `days`.
+ * - Rolling window set: promoDays counted over `days` trip days from trip.startDate.
+ * - Otherwise legacy: every day is promo when `legacyMonth` equals promoFirstMonth (unchanged 0045 rule).
+ */
+export function linePromo(
+  trip: { startDate: string; endDate: string | null },
+  days: number,
+  legacyMonth: string | null,
+  options?: PromoOptions | null
+): LinePromo {
+  const standardBps = feeRateBps(days, false);
+  const promoBps = feeRateBps(days, true);
+  const window = promoWindow(options?.promoStartDate);
+  let promoDays: number;
+  if (window) {
+    promoDays = promoDaysForTrip(trip, window.startDate, days);
+  } else {
+    promoDays = legacyMonth !== null && isPromoMonth(legacyMonth, options?.promoFirstMonth) ? days : 0;
+  }
+  const prorated = promoDays > 0 && promoDays < days;
+  return {
+    days,
+    promoDays,
+    standardBps,
+    promoBps,
+    displayBps: prorated
+      ? effectiveFeeRateBps(days, promoDays, standardBps, promoBps)
+      : promoDays === days && days > 0
+        ? promoBps
+        : standardBps,
+    prorated,
+    fee: (baseCents: number) => proratedManagementFeeCents(baseCents, days, promoDays, standardBps, promoBps),
+  };
+}
+
+/** True when statement `month` overlaps the rolling window (for the statement callout). */
+export function monthOverlapsPromoWindow(month: string, promoStartDate?: string | null): boolean {
+  const window = promoWindow(promoStartDate);
+  if (!window || !/^\d{4}-\d{2}$/.test(month)) return false;
+  const monthStart = `${month}-01`;
+  const monthEnd = addDays(`${nextMonth(month)}-01`, -1);
+  return monthStart <= window.lastDate && monthEnd >= window.startDate;
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 function isoDateUtc(date: string): number | null {
@@ -111,6 +265,9 @@ export type StatementTripInput = {
   feeRateBpsOverride?: number;
   /** FE-76: set on a payment-based Wheelbase line. */
   payment?: PaymentLineInfo;
+  /** 0046: set by the Wheelbase payment lines when the rolling promo window is set (see StatementTrip). */
+  promoDays?: number;
+  promoTripDays?: number;
 };
 
 export type StatementExpenseInput = {
@@ -133,6 +290,12 @@ export type StatementTrip = StatementTripInput & {
   days: number;
   feeRateBps: number;
   feeCents: number;
+  /**
+   * 0046 rolling promo: trip days inside the owner's 30-day window, and the trip days they are counted out of.
+   * Present only when the rolling window is set and at least one trip day is inside it.
+   */
+  promoDays?: number;
+  promoTripDays?: number;
 };
 
 /** First statement date on which extra mileage is 100% owner income and excluded from the fee base. */
@@ -191,17 +354,26 @@ export type MonthStatement = {
 
 export function feeForTrip(
   trip: StatementTripInput,
-  options?: { promoFirstMonth?: string | null }
+  options?: PromoOptions | null
 ): StatementTrip {
   const days = tripLengthDays(trip.startDate, trip.endDate);
-  const promo = isPromoMonth(tripStatementMonth(trip), options?.promoFirstMonth);
+  const promo = linePromo(trip, days, tripStatementMonth(trip), options);
+  const marks =
+    promoWindow(options?.promoStartDate) && promo.promoDays > 0
+      ? { promoDays: promo.promoDays, promoTripDays: days }
+      : {};
   if (trip.feeCentsOverride !== undefined) {
-    const bps = trip.feeRateBpsOverride ?? feeRateBps(days, promo);
-    return { ...trip, days, feeRateBps: bps, feeCents: trip.countsAsIncome ? trip.feeCentsOverride : 0 };
+    const bps = trip.feeRateBpsOverride ?? promo.displayBps;
+    return {
+      ...trip,
+      days,
+      feeRateBps: bps,
+      feeCents: trip.countsAsIncome ? trip.feeCentsOverride : 0,
+      ...marks,
+    };
   }
-  const bps = feeRateBps(days, promo);
-  const feeCents = trip.countsAsIncome ? managementFeeCents(feeBaseCents(trip), bps) : 0;
-  return { ...trip, days, feeRateBps: bps, feeCents };
+  const feeCents = trip.countsAsIncome ? promo.fee(feeBaseCents(trip)) : 0;
+  return { ...trip, days, feeRateBps: promo.displayBps, feeCents, ...marks };
 }
 
 export function nextMonth(month: string): string {
@@ -253,6 +425,8 @@ export function buildStatements(input: {
   adjustments?: readonly MonthAdjustment[];
   /** Owner's one-time 50% first-month promo calendar month (YYYY-MM), or null/undefined when none. */
   promoFirstMonth?: string | null;
+  /** 0046: owner's rolling 30-day promo start date (YYYY-MM-DD). When set, it governs instead of promoFirstMonth. */
+  promoStartDate?: string | null;
 }): MonthStatement[] {
   const months = new Set<string>();
   // A trip that does not count as income (Booked, In-progress) never opens a month beyond the
@@ -274,7 +448,9 @@ export function buildStatements(input: {
   for (let month = first; month <= last; month = nextMonth(month)) {
     const trips = input.trips
       .filter((trip) => tripStatementMonth(trip) === month)
-      .map((trip) => feeForTrip(trip, { promoFirstMonth: input.promoFirstMonth }));
+      .map((trip) =>
+        feeForTrip(trip, { promoFirstMonth: input.promoFirstMonth, promoStartDate: input.promoStartDate })
+      );
     const expenses = input.expenses.filter((expense) => monthOf(expense.entryDate) === month);
     const payouts = input.payouts.filter((payout) => payout.periodMonth === month);
     const adjustments = (input.adjustments ?? []).filter((row) => row.month === month);
