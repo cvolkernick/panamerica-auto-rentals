@@ -133,7 +133,9 @@ describe("team connector cars", () => {
     const moved = await team(env, "PATCH", `/cars/${carId}`, { ownerId: 2 });
     assert.equal(moved.status, 400);
     assert.equal((await team(env, "DELETE", `/cars/${carId}`)).status, 405);
-    assert.equal((await team(env, "POST", "/cars", {})).status, 405);
+    // POST /cars now creates a car (team-create.ts); an empty body is a 400 validation error, nothing created.
+    assert.equal((await team(env, "POST", "/cars", {})).status, 400);
+    assert.equal((await team(env, "PUT", "/cars", {})).status, 405);
     const log = await team(env, "GET", `/write-log?carId=${carId}`);
     const entries = log.data?.entries as Record<string, unknown>[];
     assert.equal(entries.length, 1);

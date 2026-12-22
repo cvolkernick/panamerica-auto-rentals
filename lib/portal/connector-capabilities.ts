@@ -85,6 +85,8 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_list_owners", access: "read", summary: "Full token: list owner profiles (id, name, email, created date). No payout, bank, tax, W-9 or password data." },
   { name: "panam_get_owner", access: "read", summary: "Full token: read one owner's profile by id." },
   { name: "panam_update_owner", access: "write", summary: "Full token: rename an owner. Only the name can change; email, roles and payout data cannot." },
+  { name: "panam_create_owner", access: "write", summary: "Full token: create an owner (name, email, optional promoFirstMonth), same rules as Admin Add Owner. Never an admin; no password or invite." },
+  { name: "panam_create_car", access: "write", summary: "Full token: create a car for an existing owner, same rules as Admin Add Car. Returns the new car id for a follow-up photo upload." },
   {
     name: "panam_propose_expense_batch",
     access: "write",

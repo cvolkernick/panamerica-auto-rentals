@@ -3,6 +3,7 @@
  *   GET   /api/portal/team/owners        list owner profiles
  *   GET   /api/portal/team/owners/:id    one owner profile
  *   PATCH /api/portal/team/owners/:id    rename an owner ({ name })
+ *   POST  /api/portal/team/owners        create an owner (team-create.ts)
  *
  * Profile fields only: id, name, email (read-only), createdAt. Never password_hash, admin or role flags,
  * public-name settings, payout, bank, tax or W-9 data. The only editable field is name, validated with the
@@ -20,6 +21,7 @@
 import { getOwnerById, listOwners, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
+import { createTeamOwner } from "./team-create";
 
 const PROFILE_ROUTE = /^\/owners(?:\/([1-9]\d*))?$/;
 const NAME_MAX = 120;
@@ -84,7 +86,8 @@ export async function handleTeamOwnerProfiles(
   const match = PROFILE_ROUTE.exec(rest);
   if (!match) return notFound();
   if (match[1] === undefined) {
-    if (method !== "GET") return methodNotAllowed("GET");
+    if (method === "POST") return createTeamOwner(request, db);
+    if (method !== "GET") return methodNotAllowed("GET, POST");
     const owners = await listOwners(db);
     return json({ owners: owners.map(ownerProfileJson) });
   }

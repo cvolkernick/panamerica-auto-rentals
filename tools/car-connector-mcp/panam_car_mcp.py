@@ -1223,6 +1223,58 @@ def update_owner(owner_id: int, name: str | None = None, transport=None):
     return request("PATCH", f"/owners/{oid}", body={"name": clean}, transport=transport)
 
 
+_EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# Sentinel: promo_first_month not passed, so the key is left out and the portal stores no promo (null).
+_UNSET = object()
+
+
+def create_owner(name: str, email: str, promo_first_month=_UNSET, transport=None):
+    """Create an owner (full team token), same rules as the Admin UI's Add Owner."""
+    if not isinstance(name, str) or not " ".join(name.split()):
+        raise CarConnectorError("name must be text, 1 to 120 characters")
+    clean_name = " ".join(name.split())
+    if len(clean_name) > OWNER_NAME_MAX:
+        raise CarConnectorError(f"name must be 1 to {OWNER_NAME_MAX} characters")
+    if not isinstance(email, str) or not _EMAIL.match(email.strip()) or len(email.strip()) > 254:
+        raise CarConnectorError("email must be a valid email address")
+    body: dict = {"name": clean_name, "email": email.strip().lower()}
+    if promo_first_month is not _UNSET:
+        if promo_first_month is None or (isinstance(promo_first_month, str) and not promo_first_month.strip()):
+            body["promoFirstMonth"] = None
+        elif isinstance(promo_first_month, str) and _MONTH.match(promo_first_month.strip()):
+            body["promoFirstMonth"] = promo_first_month.strip()
+        else:
+            raise CarConnectorError("promo_first_month must be YYYY-MM, or empty for no promo")
+    return request("POST", "/owners", body=body, transport=transport)
+
+
+def create_car(owner_id: int, year, make: str, model: str, color: str, license_plate: str, vin: str,
+               transport=None):
+    """Create a car for an existing owner (full team token), same rules as the Admin UI's Add Car."""
+    oid = _id("owner_id", owner_id)
+    if isinstance(year, bool) or not isinstance(year, (int, str)):
+        raise CarConnectorError("year must be a 4-digit year")
+    if isinstance(year, str):
+        if not re.match(r"^\d{4}$", year.strip()):
+            raise CarConnectorError("year must be a 4-digit year")
+        year = int(year.strip())
+    body: dict = {"ownerId": oid, "year": year}
+    for key, value, limit in (("make", make, 40), ("model", model, 40), ("color", color, 40)):
+        if not isinstance(value, str) or not " ".join(value.split()) or len(" ".join(value.split())) > limit:
+            raise CarConnectorError(f"{key} must be text, 1 to {limit} characters")
+        body[key] = " ".join(value.split())
+    if not isinstance(license_plate, str) or not license_plate.strip():
+        raise CarConnectorError("license_plate is required")
+    body["licensePlate"] = license_plate.strip().upper()
+    if not isinstance(vin, str):
+        raise CarConnectorError("vin must be text")
+    clean_vin = re.sub(r"[\s-]", "", vin).upper()
+    if not re.match(r"^[A-HJ-NPR-Z0-9]{17}$", clean_vin):
+        raise CarConnectorError("vin must be 17 characters and cannot contain I, O, or Q")
+    body["vin"] = clean_vin
+    return request("POST", "/cars", body=body, transport=transport)
+
+
 TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
@@ -1232,6 +1284,7 @@ TOOL_NAMES = (
     "panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo",
     "panam_list_car_blocks", "panam_create_car_block", "panam_delete_car_block",
     "panam_list_owners", "panam_get_owner", "panam_update_owner",
+    "panam_create_owner", "panam_create_car",
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
@@ -1681,6 +1734,28 @@ def build_server():
         """Full team token only: rename an owner (for example fix a spelling). name is trimmed, 1-120 characters.
         Cannot change email, admin/owner roles, payout, bank, tax or W-9 data. Returns { owner: {...} }."""
         return update_owner(owner_id, name)
+
+    @mcp.tool()
+    def panam_create_owner(name: str, email: str, promo_first_month: str | None = None) -> dict:
+        """Full team token only: create an owner, same rules as the Admin UI's Add Owner. name is trimmed (1-120
+        characters); email is trimmed and lower-cased and must be unique (409 conflict if it already has a portal
+        account). promo_first_month is the one-time 50% first-month management fee promo month (YYYY-MM). Leave it
+        unset (or pass "") for no promo: the portal stores null when promoFirstMonth is omitted.
+        Cannot set admin roles or a password, and sends no invite. Returns 201
+        { owner: { id, name, email, createdAt, promoFirstMonth } }."""
+        if promo_first_month is None:
+            return create_owner(name, email)
+        return create_owner(name, email, promo_first_month)
+
+    @mcp.tool()
+    def panam_create_car(owner_id: int, year: int, make: str, model: str, color: str, license_plate: str,
+                         vin: str) -> dict:
+        """Full team token only: create a car for an existing owner (owner_id), same rules as the Admin UI's Add Car.
+        year is 1980 through next year; make, model and color 1-40 characters; license_plate letters, numbers, spaces
+        or hyphens (12 max, upper-cased); vin 17 characters without I, O or Q (409 conflict if it already exists).
+        Unknown owner_id is a 400 validation error. Returns 201 { car: { id, ownerId, year, make, model, color,
+        licensePlate, vin, createdAt, updatedAt }, writeLogId }. Then use panam_upload_car_photo(car id, path)."""
+        return create_car(owner_id, year, make, model, color, license_plate, vin)
 
     return mcp
 

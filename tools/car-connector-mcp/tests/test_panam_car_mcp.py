@@ -1284,4 +1284,104 @@ def test_owner_profile_tools_are_registered_and_payout_tools_unchanged():
     for name in ("panam_list_owners", "panam_get_owner", "panam_update_owner"):
         assert name in names
     assert {n for n in names if "payout" in n} == {"panam_record_owner_payout"}
-    assert not any("delete_owner" in n or "create_owner" in n for n in names)
+    assert not any("delete_owner" in n for n in names)
+
+
+
+# ---- Create owner / create car ----------------------------------------------------------------
+
+
+def test_create_owner_posts_trimmed_fields_and_omits_promo_by_default():
+    # promoFirstMonth left out: the portal stores null (no promo).
+    seen = []
+    out = pm.create_owner("  Raeleigha   Barile ", " Raeleigha@Example.test ",
+                          transport=_transport(201, {"owner": {"id": 9}}, seen=seen))
+    assert out == {"owner": {"id": 9}}
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/owners"
+    assert req.headers["authorization"] == f"Bearer {TOKEN}"
+    assert req.headers["x-agent-name"] == "Forge %E2%9A%A1"
+    assert json.loads(req.content) == {"name": "Raeleigha Barile", "email": "raeleigha@example.test"}
+
+
+def test_create_owner_promo_month_and_no_promo():
+    seen = []
+    pm.create_owner("A B", "a@example.test", "2027-01", transport=_transport(201, seen=seen))
+    pm.create_owner("A B", "a@example.test", "", transport=_transport(201, seen=seen))
+    pm.create_owner("A B", "a@example.test", None, transport=_transport(201, seen=seen))
+    assert json.loads(seen[0].content)["promoFirstMonth"] == "2027-01"
+    assert json.loads(seen[1].content)["promoFirstMonth"] is None
+    assert json.loads(seen[2].content)["promoFirstMonth"] is None
+
+
+def test_create_owner_rejects_bad_input_before_sending():
+    seen = []
+    bad = [
+        {"name": "", "email": "a@example.test"},
+        {"name": "   ", "email": "a@example.test"},
+        {"name": 42, "email": "a@example.test"},
+        {"name": "x" * 121, "email": "a@example.test"},
+        {"name": "A", "email": "not-an-email"},
+        {"name": "A", "email": ""},
+        {"name": "A", "email": None},
+        {"name": "A", "email": "a@example.test", "promo_first_month": "2027-13"},
+        {"name": "A", "email": "a@example.test", "promo_first_month": "Jan 2027"},
+        {"name": "A", "email": "a@example.test", "promo_first_month": 202701},
+    ]
+    for kwargs in bad:
+        with pytest.raises(pm.CarConnectorError):
+            pm.create_owner(transport=_transport(seen=seen), **kwargs)
+    assert seen == []
+
+
+def test_create_owner_duplicate_email_surfaces_409():
+    with pytest.raises(pm.CarConnectorError):
+        pm.create_owner("A", "a@example.test", transport=_transport(409, {"error": "conflict", "fields": {"email": "dup"}}))
+
+
+CAR = dict(owner_id=9, year=2011, make="BMW", model="328i Convertible", color="Black",
+           license_plate="abc 123", vin="wbaWL73571P123456")
+
+
+def test_create_car_posts_normalized_body():
+    seen = []
+    out = pm.create_car(transport=_transport(201, {"car": {"id": 12}}, seen=seen), **CAR)
+    assert out == {"car": {"id": 12}}
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/cars"
+    assert json.loads(req.content) == {
+        "ownerId": 9, "year": 2011, "make": "BMW", "model": "328i Convertible", "color": "Black",
+        "licensePlate": "ABC 123", "vin": "WBAWL73571P123456",
+    }
+    pm.create_car(transport=_transport(201, seen=seen), **{**CAR, "year": "2011"})
+    assert json.loads(seen[1].content)["year"] == 2011
+
+
+def test_create_car_rejects_bad_input_before_sending():
+    seen = []
+    for change in ({"owner_id": 0}, {"owner_id": "9"}, {"owner_id": True}, {"year": "11"}, {"year": 2011.5},
+                   {"make": ""}, {"model": "  "}, {"color": "x" * 41}, {"license_plate": ""},
+                   {"vin": "SHORT"}, {"vin": "WBAWL73571P12345I"}, {"vin": None}):
+        with pytest.raises(pm.CarConnectorError):
+            pm.create_car(transport=_transport(seen=seen), **{**CAR, **change})
+    assert seen == []
+
+
+def test_create_car_portal_errors_surface():
+    with pytest.raises(pm.CarConnectorError):
+        pm.create_car(transport=_transport(400, {"error": "validation", "fields": {"ownerId": "Owner not found."}}), **CAR)
+    with pytest.raises(pm.CarConnectorError):
+        pm.create_car(transport=_transport(409, {"error": "conflict", "fields": {"vin": "dup"}}), **CAR)
+
+
+def test_create_tools_are_registered_with_schemas():
+    server = pm.build_server()
+    tools = {t.name: t for t in asyncio.run(server.list_tools())}
+    assert "panam_create_owner" in pm.TOOL_NAMES and "panam_create_car" in pm.TOOL_NAMES
+    owner = tools["panam_create_owner"].inputSchema
+    assert set(owner["required"]) == {"name", "email"}
+    assert "promo_first_month" in owner["properties"]
+    car = tools["panam_create_car"].inputSchema
+    assert set(car["required"]) == {"owner_id", "year", "make", "model", "color", "license_plate", "vin"}

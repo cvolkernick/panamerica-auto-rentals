@@ -145,7 +145,7 @@ describe("team owner profiles (full team token)", () => {
   test("PATCH unknown id is 404; other methods are 405", async () => {
     const env = await setup();
     assert.equal((await team(env, FULL, "PATCH", "/owners/999", { name: "Nobody" })).status, 404);
-    assert.equal((await team(env, FULL, "POST", "/owners", { name: "New" })).status, 405);
+    assert.equal((await team(env, FULL, "PUT", "/owners", { name: "New" })).status, 405);
     assert.equal((await team(env, FULL, "DELETE", "/owners/7")).status, 405);
     assert.equal((await team(env, FULL, "PATCH", "/owners")).status, 405);
     assert.equal((await ownerRow(env, 7))?.name, "Nestor Soto");
