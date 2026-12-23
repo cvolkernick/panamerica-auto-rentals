@@ -1,8 +1,8 @@
 # Exhibit A: Vehicle Schedule
 
-Version: Final v2026-12-22 (supersedes Final v2026-12-21)
+Version: Final v2026-12-23 (supersedes Final v2026-12-22)
 Attach one completed copy per vehicle to the Panamerica Fleet Management Agreement.
-Agreement: Panamerica Fleet Management Agreement, Final v2026-12-22
+Agreement: Panamerica Fleet Management Agreement, Final v2026-12-23
 Company: Panamerica Auto, LLC (Florida LLC, L26000295877)
 Plan: Fleet Management
 
@@ -96,10 +96,9 @@ Owner pays the deductible that applies under the plan elected.
 
 ### Telematics (Agreement Section 10)
 
-Hardwired GPS tracker and kill switch installed: ☐ Yes (full pass-through to Owner; hardware is Owner's property)
-Hardware + installation cost (Owner expense): $__________
-Monthly telematics/GPS service fee (billed on Owner's statement): $__________/month
-Removal upon termination of services or return of Vehicle: Owner expense
+Hardwired GPS tracker and kill switch installed: ☐ Yes
+Manufacturer-native GPS and remote access accepted in writing as a substitute: ☐ Yes
+GPS tracker and kill-switch costs: as provided in Agreement Section 10
 
 ### Payouts (Agreement Section 6)
 

@@ -1,6 +1,6 @@
 # Panamerica Fleet Management Agreement
 
-Version: Final v2026-12-22 (supersedes Final v2026-12-21)
+Version: Final v2026-12-23 (supersedes Final v2026-12-22)
 Panamerica Auto, LLC , a Florida limited liability company (document number L26000295877), doing business as Panamerica Auto Rentals.
 Plan: Fleet Management, Panamerica's single management plan. Panamerica's Management Fee is a percentage of Trip Earnings that depends on the length of each trip:
 | Trip length (per reservation) | Panamerica Management Fee | Owner keeps |
@@ -52,7 +52,7 @@ Owner pays, in full and on time:
 - Insurance premiums, including the premiums for Owner's Off-Trip Insurance, or the cost of Company-arranged coverage if Owner elects it in Exhibit A (Section 9)
 - All maintenance and repair costs (no cap)
 - The cost of the comprehensive Off-Trip Insurance coverage required by Section 9.2 (theft, vandalism, weather and other acts of nature)
-- Hardwired GPS tracker and kill-switch costs (full pass-through: hardware, installation, monthly telematics/GPS service fees, and removal upon termination if requested, billed as an owner expense on Owner's statement; Section 10)
+- Hardwired GPS tracker and kill-switch costs that are Owner's responsibility under Section 10
 
 ## 5. Management Fee and trip-length tiers
 
@@ -117,8 +117,7 @@ Renters are allowed 200 miles per day. Excess Mileage Fees collected from renter
 
 ## 10. Telematics / GPS
 
-If the Vehicle is equipped with GPS or telematics, Company may use location data for fleet operations only (dispatch, turnover, recovery). Company does not share live location data with third parties except as needed for operations or required by law.
-Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch. All associated costs are a full pass-through to Owner, billed as an owner expense on Owner's statement (Sections 4 and 6): hardware, installation, ongoing monthly telematics/GPS service fees, and removal upon any termination of services or return of the Vehicle. Because Owner pays for the hardware, the hardware is Owner's property.
+Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch, except a Vehicle with manufacturer-native GPS and remote access that Company accepts in writing as a substitute while that access remains active. Company may use location data for fleet operations only (dispatch, turnover, recovery). Company does not share live location data with third parties except as needed for operations or required by law. Company pays for the hardware and installation. Installation is $100 and removal is $100. Tracking service is billed annually, split 50/50 between Company and Owner, paid at the start and each anniversary, with no refund if this Agreement terminates mid-year for any reason other than breach by Company. Annual service rates by number of trackers are $264/year for 1-4 trackers (plus $104.99 hardware in the first year), $199/year for 5-14 trackers, and $169/year for 15-24 trackers. If Owner terminates this Agreement for any reason other than breach by Company, Owner reimburses the installation cost and pays for removal. Pricing is subject to change according to provider updates, and Company will provide notice if pricing changes.
 
 ## 11. Owner representations
 
