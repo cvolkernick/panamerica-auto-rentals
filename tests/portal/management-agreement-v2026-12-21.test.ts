@@ -22,14 +22,15 @@ const agreementMd = readFileSync("content/agreements/management-agreement.md", "
 const exhibitMd = readFileSync("content/agreements/exhibit-a-vehicle-schedule.md", "utf8");
 
 const GPS_SECTION_4 =
-  "Hardwired GPS tracker and kill-switch costs (full pass-through: hardware, installation, monthly telematics/GPS service fees, and removal upon termination if requested, billed as an owner expense on Owner's statement; Section 10)";
+  "Hardwired GPS tracker and kill-switch costs that are Owner's responsibility under Section 10";
 const GPS_SECTION_10 =
-  "Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch. All associated costs are a full pass-through to Owner, billed as an owner expense on Owner's statement (Sections 4 and 6): hardware, installation, ongoing monthly telematics/GPS service fees, and removal upon any termination of services or return of the Vehicle. Because Owner pays for the hardware, the hardware is Owner's property.";
+  "Every enrolled Vehicle must be equipped with a hardwired GPS tracker and kill switch, except a Vehicle with manufacturer-native GPS and remote access that Company accepts in writing as a substitute while that access remains active. Company may use location data for fleet operations only (dispatch, turnover, recovery). Company does not share live location data with third parties except as needed for operations or required by law. Company pays for the hardware and installation. Installation is $100 and removal is $100. Tracking service is billed annually, split 50/50 between Company and Owner, paid at the start and each anniversary, with no refund if this Agreement terminates mid-year for any reason other than breach by Company. Annual service rates by number of trackers are $264/year for 1-4 trackers (plus $104.99 hardware in the first year), $199/year for 5-14 trackers, and $169/year for 15-24 trackers. If Owner terminates this Agreement for any reason other than breach by Company, Owner reimburses the installation cost and pays for removal. Pricing is subject to change according to provider updates, and Company will provide notice if pricing changes.";
+const GPS_SECTION_10_OLD_OPENING =
+  "If the Vehicle is equipped with GPS or telematics, Company may use location data for fleet operations only";
 const GPS_EXHIBIT_A = [
-  "Hardwired GPS tracker and kill switch installed: ☐ Yes (full pass-through to Owner; hardware is Owner's property)",
-  "Hardware + installation cost (Owner expense): $__________",
-  "Monthly telematics/GPS service fee (billed on Owner's statement): $__________/month",
-  "Removal upon termination of services or return of Vehicle: Owner expense",
+  "Hardwired GPS tracker and kill switch installed: ☐ Yes",
+  "Manufacturer-native GPS and remote access accepted in writing as a substitute: ☐ Yes",
+  "GPS tracker and kill-switch costs: as provided in Agreement Section 10",
 ];
 
 test("agreement page shows the full agreement and Exhibit A text", () => {
@@ -40,14 +41,14 @@ test("agreement page shows the full agreement and Exhibit A text", () => {
 
 test("v2026-12-22 is the active blank version and keeps the carried-over terms", () => {
   for (const text of [agreementMd, exhibitMd]) {
-    assert.match(text, /^Version: Final v2026-12-22 \(supersedes Final v2026-12-21\)$/m);
+    assert.match(text, /^Version: Final v2026-12-23 \(supersedes Final v2026-12-22\)$/m);
     assert.doesNotMatch(text, /2026-11-19/);
     assert.doesNotMatch(text, /2026-12-19/);
     assert.doesNotMatch(text, /\$500/);
     // v2026-12-21 may appear only in the "supersedes" note of the new version line.
     for (const line of text.split("\n")) {
       if (line.includes("2026-12-21")) {
-        assert.equal(line, "Version: Final v2026-12-22 (supersedes Final v2026-12-21)");
+        assert.equal(line, "Version: Final v2026-12-23 (supersedes Final v2026-12-22)");
       }
     }
   }
@@ -59,17 +60,22 @@ test("v2026-12-22 is the active blank version and keeps the carried-over terms",
   );
   assert.match(agreementMd, /\(regular notice termination\) is contingent on honoring all outstanding bookings/);
   assert.match(agreementMd, /does not apply to an immediate termination or to a termination for breach/);
-  assert.match(exhibitMd, /Agreement: Panamerica Fleet Management Agreement, Final v2026-12-22/);
+  assert.match(exhibitMd, /Agreement: Panamerica Fleet Management Agreement, Final v2026-12-23/);
   assert.match(exhibitMd, /Titleholder name \(as shown on the title\):/);
   assert.match(exhibitMd, /titleholder's authorization for Owner to enroll the Vehicle/);
   assert.match(exhibitMd, /may be N\/A if owned outright/);
   assert.match(exhibitMd, /this does not apply to immediate or breach termination/);
 });
 
-test("v2026-12-22 carries the full pass-through GPS tracker and kill-switch language", () => {
+test("v2026-12-23 carries the approved Section 10 GPS tracker and kill-switch terms", () => {
   assert.ok(agreementMd.includes(GPS_SECTION_4));
   assert.ok(agreementMd.includes(GPS_SECTION_10));
   for (const line of GPS_EXHIBIT_A) assert.ok(exhibitMd.includes(line), line);
+  for (const text of [agreementMd, exhibitMd]) {
+    assert.doesNotMatch(text, /full pass-through/);
+    assert.doesNotMatch(text, /hardware is Owner's property/);
+  }
+  assert.ok(!agreementMd.includes(GPS_SECTION_10_OLD_OPENING));
 });
 
 test("v2026-12-22 pays Owner twice monthly, on the 1st and the 15th", () => {
@@ -84,7 +90,7 @@ test("v2026-12-22 pays Owner twice monthly, on the 1st and the 15th", () => {
 
 test("page copy names v2026-12-22 and no older blank version is left in the repo", () => {
   const data = readFileSync("data/agreements.json", "utf8");
-  assert.match(data, /Final v2026-12-22/);
+  assert.match(data, /Final v2026-12-23/);
   assert.doesNotMatch(data, /2026-12-19/);
   assert.doesNotMatch(data, /2026-12-21/);
   const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n");
@@ -126,11 +132,11 @@ test("v2026-12-22 Markdown parses into headings, lists and tables without litera
   assert.ok(gps, "Section 4 GPS bullet renders as a list item");
 });
 
-test("owner-final PDFs match the v2026-12-22 web text", { skip: !pdfTextAvailable }, () => {
+test("owner-final PDFs match the v2026-12-23 web text", { skip: !pdfTextAvailable }, () => {
   const agreement = pdfText("public/plans/management-agreement.pdf");
   const exhibit = pdfText("public/plans/exhibit-a-vehicle-schedule.pdf");
   for (const text of [agreement, exhibit]) {
-    assert.match(text, /Final v2026-12-22/);
+    assert.match(text, /Final v2026-12-23/);
     assert.doesNotMatch(text, /2026-11-19/);
     assert.doesNotMatch(text, /2026-12-19/);
     assert.doesNotMatch(text, /\$500/);
@@ -141,6 +147,14 @@ test("owner-final PDFs match the v2026-12-22 web text", { skip: !pdfTextAvailabl
   assert.ok(agreement.includes(GPS_SECTION_4));
   assert.ok(agreement.includes(GPS_SECTION_10));
   for (const line of GPS_EXHIBIT_A) assert.ok(exhibit.includes(line), line);
+  for (const text of [agreement, exhibit]) {
+    assert.doesNotMatch(text, /full pass-through/);
+    assert.doesNotMatch(text, /hardware is Owner's property/);
+  }
+  // No hidden duplicate text left behind by the page edit.
+  for (const phrase of ["11. Owner representations", "14. Changes to terms"]) {
+    assert.equal(agreement.split(phrase).length - 1, 1, phrase);
+  }
   assert.match(agreement, /up to \$300 per occurrence/);
   assert.match(agreement, /above \$300\./);
   assert.match(agreement, /own or control the Vehicle with the titleholder's authorization/);
