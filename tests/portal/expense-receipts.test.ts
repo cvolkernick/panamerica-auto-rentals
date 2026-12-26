@@ -189,7 +189,8 @@ describe("migration 0040", () => {
     const cols = (await db.prepare("SELECT name FROM pragma_table_info('business_expenses')").all<{ name: string }>()).results.map((c) => c.name);
     assert.ok(!cols.includes("file_id"));
     assert.equal(await count(db, "business_expenses"), 1);
-    assert.deepEqual(await receiptParentTables(db), ["expenses", "expense_request_entries"]);
+    // 0048 adds maintenance_item_files; rolling back 0040 leaves it in place.
+    assert.deepEqual(await receiptParentTables(db), ["expenses", "expense_request_entries", "maintenance_item_files"]);
   });
 });
 

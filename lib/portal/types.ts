@@ -273,6 +273,8 @@ export type OwnerMaintenanceApprovalJson = {
   declineReason: string | null;
   paymentConfirmedAt: string | null;
   version: number;
+  /** Active files attached to the maintenance item, so the owner can open the quote. */
+  files?: import("./maintenance-files").MaintenanceItemFileJson[];
 };
 
 export type OwnerMaintenanceApprovalListJson = {
@@ -338,4 +340,8 @@ export type MaintenanceDetailJson = {
   events: MaintenanceEventJson[];
   links: MaintenanceLinkJson[];
   linkedTotalCents: number;
+  /** Active quote/invoice/statement attachments (migration 0048). Empty before 0048. */
+  files?: import("./maintenance-files").MaintenanceItemFileJson[];
+  /** false before migration 0048 is applied. */
+  filesAvailable?: boolean;
 };

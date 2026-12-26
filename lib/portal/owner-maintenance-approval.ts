@@ -6,6 +6,7 @@
  * threshold. Estimates strictly greater than (>) the configured threshold require owner approval.
  */
 import type { D1Prepared, PortalD1 } from "./d1";
+import { loadMaintenanceFilesForItems } from "./maintenance-files";
 
 async function runBatch(db: PortalD1, statements: D1Prepared[]): Promise<unknown[]> {
   if (typeof db.batch !== "function") {
@@ -486,11 +487,16 @@ export async function routeOwnerMaintenanceApprovals(
 
     const pending: OwnerMaintenanceApprovalJson[] = [];
     const history: OwnerMaintenanceApprovalJson[] = [];
+    const filesByItem = await loadMaintenanceFilesForItems(
+      db,
+      result.results.map((row) => Number(row.id))
+    );
     for (const row of result.results) {
+      const files = filesByItem.get(Number(row.id)) ?? [];
       if (isRowPendingOwner(row, thresholdCents)) {
-        pending.push(toOwnerApprovalJson(row, "pending_owner"));
+        pending.push({ ...toOwnerApprovalJson(row, "pending_owner"), files });
       } else if (row.approval_status && row.approval_status !== "pending_owner") {
-        history.push(toOwnerApprovalJson(row, row.approval_status));
+        history.push({ ...toOwnerApprovalJson(row, row.approval_status), files });
       }
     }
     const payload: OwnerMaintenanceApprovalListJson = {
@@ -571,7 +577,7 @@ export async function routeOwnerMaintenanceApprovals(
       .bind(itemId, ownerId)
       .first<OwnerQueueRow>();
     if (!updated) return json({ error: "server_error" }, 500);
-    return json({ item: toOwnerApprovalJson(updated, "pending_admin_payment") });
+    return json({ item: await withOwnerApprovalFiles(db, toOwnerApprovalJson(updated, "pending_admin_payment")) });
   }
 
   const body = await readJson(request);
@@ -608,7 +614,7 @@ export async function routeOwnerMaintenanceApprovals(
     .bind(itemId, ownerId)
     .first<OwnerQueueRow>();
   if (!updated) return json({ error: "server_error" }, 500);
-  return json({ item: toOwnerApprovalJson(updated, "owner_declined") });
+  return json({ item: await withOwnerApprovalFiles(db, toOwnerApprovalJson(updated, "owner_declined")) });
 }
 
 export async function confirmOwnerMaintenancePayment(
@@ -705,4 +711,12 @@ export async function confirmOwnerMaintenancePayment(
     };
   }
   return { ok: true };
+}
+
+async function withOwnerApprovalFiles(
+  db: PortalD1,
+  item: OwnerMaintenanceApprovalJson
+): Promise<OwnerMaintenanceApprovalJson> {
+  const files = await loadMaintenanceFilesForItems(db, [item.id]);
+  return { ...item, files: files.get(item.id) ?? [] };
 }

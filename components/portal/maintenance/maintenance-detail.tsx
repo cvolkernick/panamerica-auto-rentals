@@ -8,6 +8,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { portalInputClass } from "@/components/portal/ui";
 import { MaintenanceActivity } from "@/components/portal/maintenance/maintenance-activity";
 import { MaintenanceEditForm } from "@/components/portal/maintenance/maintenance-form";
+import { MaintenanceFiles } from "@/components/portal/maintenance/maintenance-files";
 import { MaintenanceLinks } from "@/components/portal/maintenance/maintenance-links";
 import {
   OWNER_APPROVAL_LABELS,
@@ -206,6 +207,13 @@ export function MaintenanceDetail({
           Add note
         </Button>
       </form>
+      <MaintenanceFiles
+        itemId={detail.item.id}
+        files={detail.files ?? []}
+        filesAvailable={detail.filesAvailable ?? false}
+        apiBase={apiBase}
+        onChanged={onChanged}
+      />
       <MaintenanceLinks
         item={detail.item}
         links={detail.links}

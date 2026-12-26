@@ -56,6 +56,11 @@ import { managerCarWindows, writableWindow, type PartyCarWindow } from "./party-
 import { teamActorId } from "./team-store";
 import { canOpenReceipt } from "./receipts";
 import {
+  loadMaintenanceItemFiles,
+  removeMaintenanceItemFile,
+  uploadMaintenanceItemFile,
+} from "./maintenance-files";
+import {
   OWNER_APPROVAL_STATUSES,
   confirmOwnerMaintenancePayment,
   loadApprovalMap,
@@ -194,7 +199,7 @@ function isMaintenancePath(prefix: string, path: string): boolean {
   return (
     path === `${prefix}/maintenance` ||
     new RegExp(
-      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready))?$`
+      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready|files(?:/[1-9]\\d*)?))?$`
     ).test(path) ||
     new RegExp(`^${prefix}/cars/[1-9]\\d*/maintenance$`).test(path)
   );
@@ -286,7 +291,9 @@ type PathMatch =
   | { kind: "links"; itemId: number }
   | { kind: "unlink"; itemId: number; linkId: number }
   | { kind: "record-expense"; itemId: number }
-  | { kind: "mark-paid-ready"; itemId: number };
+  | { kind: "mark-paid-ready"; itemId: number }
+  | { kind: "files"; itemId: number }
+  | { kind: "file"; itemId: number; attachmentId: number };
 
 function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (path === `${prefix}/maintenance`) return { kind: "list" };
@@ -302,6 +309,10 @@ function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (recorded) return { kind: "record-expense", itemId: Number(recorded[1]) };
   const paidReady = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/mark-paid-ready$`).exec(path);
   if (paidReady) return { kind: "mark-paid-ready", itemId: Number(paidReady[1]) };
+  const file = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/files/([1-9]\\d*)$`).exec(path);
+  if (file) return { kind: "file", itemId: Number(file[1]), attachmentId: Number(file[2]) };
+  const files = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/files$`).exec(path);
+  if (files) return { kind: "files", itemId: Number(files[1]) };
   const item = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)$`).exec(path);
   if (item) return { kind: "item", itemId: Number(item[1]) };
   const car = new RegExp(`^${prefix}/cars/([1-9]\\d*)/maintenance$`).exec(path);
@@ -347,6 +358,16 @@ async function dispatch(
     if (actor.type !== "admin") return json({ error: "not_found" }, 404);
     if (method !== "POST") return methodNotAllowed("POST");
     return recordExpense(request, db, match.itemId, actor);
+  }
+  if (match.kind === "files" || match.kind === "file") {
+    // Uploads and removals are for the admin and manager portals only, never the team connector.
+    if (actor.type === "connector") return json({ error: "not_found" }, 404);
+    if (match.kind === "files") {
+      if (method !== "POST") return methodNotAllowed("POST");
+      return uploadFileToItem(request, db, match.itemId, actor, managerCars, env);
+    }
+    if (method !== "DELETE") return methodNotAllowed("DELETE");
+    return removeFileFromItem(db, match.itemId, match.attachmentId, actor, managerCars);
   }
   if (match.kind === "mark-paid-ready") {
     if (actor.type !== "admin") return json({ error: "not_found" }, 404);
@@ -420,11 +441,14 @@ async function getItem(
     loadSingleApproval(db, itemId),
   ]);
   const total = linkedTotalCents(links.map(linkAmount));
+  const attached = await loadMaintenanceItemFiles(db, itemId, actor);
   const body: MaintenanceDetailJson = {
     item: itemJson(row, today, total, approval),
     events,
     links,
     linkedTotalCents: total,
+    files: attached.files,
+    filesAvailable: attached.available,
   };
   return json(body);
 }
@@ -1625,6 +1649,31 @@ function liveLink(row: LinkRow): { amountCents: number | null; date: string | nu
     date: row.reimburse_date,
     fileId: null,
   };
+}
+
+async function uploadFileToItem(
+  request: Request,
+  db: PortalD1,
+  itemId: number,
+  actor: MaintenanceActor,
+  managerCars: Set<number> | null,
+  env: PortalEnv | null
+): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
+  return uploadMaintenanceItemFile(request, db, env, { id: itemId, carId: Number(row.car_id) }, actor);
+}
+
+async function removeFileFromItem(
+  db: PortalD1,
+  itemId: number,
+  attachmentId: number,
+  actor: MaintenanceActor,
+  managerCars: Set<number> | null
+): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
+  return removeMaintenanceItemFile(db, itemId, attachmentId, actor);
 }
 
 function stale(row: ItemRow): Response {

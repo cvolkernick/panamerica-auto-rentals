@@ -20,7 +20,7 @@ const MIGRATION = "0036_maintenance.sql";
  * Migrations added after 0038 that are pinned by their own tests (for example expense-receipts.test.ts pins 0040).
  * Listed here, not in the inventory line below, so parallel PRs that each add one migration do not edit the same line.
  */
-const PINNED_ELSEWHERE = new Set(["0040_expense_receipts.sql", "0041_trip_extra_mileage.sql", "0042_owner_maintenance_approval.sql", "0043_car_photos.sql", "0044_car_blocks.sql", "0045_owner_promo_first_month.sql", "0046_owner_promo_start_date.sql", "0047_car_insurance_status.sql"]);
+const PINNED_ELSEWHERE = new Set(["0040_expense_receipts.sql", "0041_trip_extra_mileage.sql", "0042_owner_maintenance_approval.sql", "0043_car_photos.sql", "0044_car_blocks.sql", "0045_owner_promo_first_month.sql", "0046_owner_promo_start_date.sql", "0047_car_insurance_status.sql", "0048_maintenance_item_files.sql"]);
 
 /** sha256 of every migration that already existed when 0036 was added. 0020 and 0024 stay unused. */
 const PRIOR_MIGRATION_SHA256: Record<string, string> = {
@@ -99,6 +99,7 @@ describe("maintenance migration 0036", () => {
     const db = createMemoryD1();
     assert.deepEqual(await names(db, `SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'maintenance%'`), [
       "maintenance_item_events",
+      "maintenance_item_files",
       "maintenance_items",
       "maintenance_links",
     ]);
@@ -137,6 +138,8 @@ describe("maintenance migration 0036", () => {
       [
         "idx_maintenance_events_car",
         "idx_maintenance_events_item",
+        "idx_maintenance_item_files_file_active",
+        "idx_maintenance_item_files_item",
         "idx_maintenance_items_assignee_status",
         "idx_maintenance_items_car_status",
         "idx_maintenance_items_status_priority_due",
