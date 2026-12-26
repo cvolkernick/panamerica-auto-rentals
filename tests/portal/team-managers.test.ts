@@ -216,8 +216,11 @@ describe("team connector car-to-manager lookup", async () => {
     assert.equal(unknown.status, 404);
     assert.deepEqual(unknown.data, { error: "car_not_found" });
 
+    // FE-189: POST and DELETE /cars/:id/manager now assign/unassign (full token). With no body, POST is a
+    // 400 validation error and writes nothing; DELETE on a car with no open manager is an idempotent no-op.
+    assert.equal((await team(env, "PATCH", `/cars/${cars.startsToday}/manager`)).status, 405);
+    assert.equal((await team(env, "POST", `/cars/${cars.startsToday}/manager`)).status, 400);
     for (const method of ["POST", "PATCH", "DELETE"]) {
-      assert.equal((await team(env, method, `/cars/${cars.startsToday}/manager`)).status, 405);
       assert.equal((await team(env, method, "/managers/assignments")).status, 405);
     }
 

@@ -897,6 +897,54 @@ def list_car_managers(transport=None):
     return request("GET", "/managers/assignments", transport=transport)
 
 
+# ---- Car-manager assignment (FE-189) ---------------------------------------------------------------
+
+def list_managers(transport=None):
+    """List managers with id, name, active flag and their open car assignments (full, read or expense token)."""
+    return request("GET", "/managers", transport=transport)
+
+
+def list_manager_assignments(manager_id: int, transport=None):
+    """One manager's car assignment history, newest first (full, read or expense token)."""
+    return request("GET", f"/managers/{_id('manager_id', manager_id)}/assignments", transport=transport)
+
+
+def list_car_manager_history(car_id: int, transport=None):
+    """One car's manager history, newest first, plus the open assignment (full, read or expense token)."""
+    return request("GET", f"/cars/{_id('car_id', car_id)}/managers", transport=transport)
+
+
+def _manager_start(start_date):
+    if start_date in (None, ""):
+        return None
+    _check_date("start_date", start_date)
+    return start_date
+
+
+def assign_car_manager(car_id: int, manager_id: int, start_date: str | None = None, transport=None):
+    """Assign a manager to a car, or move the car to another manager (full team token).
+
+    start_date defaults to today (America/New_York). Assigning the manager who already holds the car
+    changes nothing (changed=false). Moving a car closes the current manager's window on start_date,
+    which must be after that window started. Nothing is deleted."""
+    body: dict[str, Any] = {"managerId": _id("manager_id", manager_id)}
+    start = _manager_start(start_date)
+    if start:
+        body["startDate"] = start
+    return request("POST", f"/cars/{_id('car_id', car_id)}/manager", body=body, transport=transport)
+
+
+def unassign_car_manager(car_id: int, start_date: str | None = None, transport=None):
+    """Unassign the car's open manager by closing that window on start_date (default today). Full team token.
+
+    History is kept. A car with no open manager changes nothing (changed=false)."""
+    params = None
+    start = _manager_start(start_date)
+    if start:
+        params = {"startDate": start}
+    return request("DELETE", f"/cars/{_id('car_id', car_id)}/manager", params=params, transport=transport)
+
+
 def get_business_financials(period: str | None = None, month: str | None = None, transport=None):
     """Business financials rollups. period is all or ytd; month (YYYY-MM) wins over period. Full or read token only."""
     params: dict[str, str] = {}
@@ -1341,6 +1389,8 @@ TOOL_NAMES = (
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
+    "panam_list_managers", "panam_list_manager_assignments", "panam_list_car_manager_history",
+    "panam_assign_car_manager", "panam_unassign_car_manager",
     "panam_get_business_financials",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
     "panam_get_owner_balance", "panam_record_owner_payout",
@@ -1595,6 +1645,43 @@ def build_server():
         Same item shape as panam_get_car_manager. Use it to route a car question to the right person.
         """
         return list_car_managers()
+
+    @mcp.tool()
+    def panam_list_managers() -> dict:
+        """Read-only: every manager with id, name, active (always true: managers have no inactive flag),
+        has_portal_account, contact_ref, and assignedCars (open assignments: carId, startDate, car plate/make).
+        Returns {as_of, managers: [...]}. Use it to find a manager id, e.g. Ariel, before assigning."""
+        return list_managers()
+
+    @mcp.tool()
+    def panam_list_manager_assignments(manager_id: int) -> dict:
+        """Read-only: one manager's car assignments, newest first, open and closed (endDate is exclusive).
+        Returns {as_of, manager: {id, name, contact_ref}, assignments: [...]}. 404 manager_not_found."""
+        return list_manager_assignments(manager_id)
+
+    @mcp.tool()
+    def panam_list_car_manager_history(car_id: int) -> dict:
+        """Read-only: one car's manager history, newest first. Returns {as_of, carId, current, history}.
+        current is the open assignment or null. 404 car_not_found."""
+        return list_car_manager_history(car_id)
+
+    @mcp.tool()
+    def panam_assign_car_manager(car_id: int, manager_id: int, start_date: str | None = None) -> dict:
+        """Full team token only: assign manager_id to car_id, or move the car from its current manager.
+        start_date (YYYY-MM-DD) defaults to today (America/New_York) and must be on or after the manager's first
+        share rate. If another manager holds the car, their window closes on start_date, which must be after
+        that window started (a move on the same day the current manager started is refused). Assigning the
+        manager who already holds the car changes nothing (changed=false). Retired cars are refused (409).
+        Returns {carId, changed, current, history, writeLogId}; 201 when changed. Logged in the write log."""
+        return assign_car_manager(car_id, manager_id, start_date)
+
+    @mcp.tool()
+    def panam_unassign_car_manager(car_id: int, start_date: str | None = None) -> dict:
+        """Full team token only: unassign car_id's open manager. The window is closed on start_date
+        (YYYY-MM-DD, default today America/New_York; must be after the window started). History is kept.
+        A car with no open manager changes nothing (changed=false). Returns {carId, changed, current, history,
+        writeLogId}. Logged in the write log."""
+        return unassign_car_manager(car_id, start_date)
 
     @mcp.tool()
     def panam_get_business_financials(period: str | None = None, month: str | None = None) -> dict:
