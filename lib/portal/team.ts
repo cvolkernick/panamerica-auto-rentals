@@ -80,6 +80,7 @@ import { ledgerStartGuard } from "./ledger-start";
 import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-store";
 import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
+import { routeTeamManagerAssignments } from "./team-manager-assignments";
 import { handleTeamOwnerProfiles, isOwnerProfilePath } from "./team-owner-profiles";
 import { createTeamCar } from "./team-create";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
@@ -697,6 +698,11 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     const cars = await listAllCars(db);
     return json({ cars: await withCarInsurance(db, await withCarPhotos(db, cars.map(teamCarJson))) });
   }
+
+  // Car-manager assignment (FE-189): GET /managers, GET /managers/:id/assignments, GET /cars/:id/managers,
+  // POST and DELETE /cars/:id/manager. Writes need the full token (checked inside).
+  const managerAssignments = await routeTeamManagerAssignments(request, db, rest, method, auth.scope, agent);
+  if (managerAssignments) return managerAssignments;
 
   if (rest === "/managers/assignments") {
     if (method !== "GET") return methodNotAllowed("GET");

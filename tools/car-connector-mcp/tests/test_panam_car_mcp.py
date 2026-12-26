@@ -1460,3 +1460,44 @@ def test_insurance_tool_signatures():
     create = tools["panam_create_car"].inputSchema["properties"]
     assert "insurance_status" in create and "insurance_type" in create
     assert "insurance_status" not in tools["panam_create_car"].inputSchema.get("required", [])
+
+
+def test_manager_assignment_tools_call_the_team_routes():
+    seen = []
+    pm.list_managers(transport=_transport(body={"managers": []}, seen=seen))
+    pm.list_manager_assignments(1, transport=_transport(body={}, seen=seen))
+    pm.list_car_manager_history(10, transport=_transport(body={}, seen=seen))
+    pm.assign_car_manager(10, 1, transport=_transport(201, {"changed": True}, seen=seen))
+    pm.assign_car_manager(11, 1, "2026-12-26", transport=_transport(201, {}, seen=seen))
+    pm.unassign_car_manager(10, transport=_transport(body={}, seen=seen))
+    pm.unassign_car_manager(10, "2026-12-27", transport=_transport(body={}, seen=seen))
+    got = [(r.method, r.url.path, r.url.query.decode(), r.content.decode() if r.content else "") for r in seen]
+    assert got[0][:2] == ("GET", "/api/portal/team/managers")
+    assert got[1][:2] == ("GET", "/api/portal/team/managers/1/assignments")
+    assert got[2][:2] == ("GET", "/api/portal/team/cars/10/managers")
+    assert got[3][:2] == ("POST", "/api/portal/team/cars/10/manager")
+    assert json.loads(got[3][3]) == {"managerId": 1}
+    assert json.loads(got[4][3]) == {"managerId": 1, "startDate": "2026-12-26"}
+    assert got[5][:3] == ("DELETE", "/api/portal/team/cars/10/manager", "")
+    assert got[6][:3] == ("DELETE", "/api/portal/team/cars/10/manager", "startDate=2026-12-27")
+    assert seen[3].headers["authorization"] == f"Bearer {TOKEN}"
+
+
+def test_manager_assignment_tools_validate_before_sending():
+    seen = []
+    for fn, args in [
+        (pm.assign_car_manager, (0, 1)),
+        (pm.assign_car_manager, (10, 0)),
+        (pm.assign_car_manager, (10, 1, "12/26/2026")),
+        (pm.unassign_car_manager, (10, "yesterday")),
+        (pm.list_manager_assignments, (-1,)),
+    ]:
+        with pytest.raises(pm.CarConnectorError):
+            fn(*args, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_manager_assignment_tools_are_registered():
+    names = {"panam_list_managers", "panam_list_manager_assignments", "panam_list_car_manager_history",
+             "panam_assign_car_manager", "panam_unassign_car_manager"}
+    assert names <= set(pm.TOOL_NAMES)

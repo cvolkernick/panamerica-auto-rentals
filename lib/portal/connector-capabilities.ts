@@ -140,6 +140,31 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     summary: "Read today's manager for every car, to route car questions to the right person.",
   },
   {
+    name: "panam_list_managers",
+    access: "read",
+    summary: "List managers: id, name, active, contact reference, and their open car assignments.",
+  },
+  {
+    name: "panam_list_manager_assignments",
+    access: "read",
+    summary: "Read one manager's car assignment history, open and closed.",
+  },
+  {
+    name: "panam_list_car_manager_history",
+    access: "read",
+    summary: "Read one car's manager history and its open assignment.",
+  },
+  {
+    name: "panam_assign_car_manager",
+    access: "write",
+    summary: "Full token: assign a manager to a car or move the car to another manager (same window rules as admin).",
+  },
+  {
+    name: "panam_unassign_car_manager",
+    access: "write",
+    summary: "Full token: unassign a car's manager by closing the open window. History is kept.",
+  },
+  {
     name: "panam_get_business_financials",
     access: "read",
     summary:
@@ -235,7 +260,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Editing, recategorizing, or deleting commission rows (admin only).",
   "Owner names, emails, or any other owner PII. Cars carry the owner id only.",
   "Manager emails or phone numbers. The manager lookup gives a contact reference only.",
-  "Assigning or changing a car's manager (admin only).",
+  "Creating, renaming or deleting managers, and changing manager share rates (admin only). Car-manager assignment is available to the full team token.",
   "Guest data of any kind, except the renter name on a renter charge (full or expense team token). Expense notes with an email or phone number are refused.",
   "Full card numbers anywhere. A card attempt stores the brand and last 4 digits only; 13 to 19 digits in a row are refused.",
   "Entries over $50,000 per expense or income entry.",
