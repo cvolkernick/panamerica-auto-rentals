@@ -8,6 +8,7 @@
  * 503 receipts_unavailable. Everything else on the expense routes keeps working.
  */
 import { inWindow, ownerCarWindows } from "./owner-car-windows";
+import { managerCarWindows, writableWindow, type PartyCarWindow } from "./party-windows";
 import type { PortalD1 } from "./d1";
 import { DriveClient, DriveError, driveConfigFromEnv } from "./drive";
 import type { PortalEnv } from "./env";
@@ -262,15 +263,40 @@ export async function businessReceiptsReady(db: PortalD1): Promise<boolean> {
  * point at this file" check (who may open it, cleanup, the nightly orphan sweep and archive) uses this one
  * list, so a new parent cannot be forgotten in one place and orphan-swept in another.
  */
+/**
+ * True once migration 0048 is applied: maintenance_item_files exists, so quotes, invoices and statements can be
+ * attached to a maintenance item.
+ */
+export async function maintenanceItemFilesReady(db: PortalD1): Promise<boolean> {
+  try {
+    await db.prepare(`SELECT file_id, removed_at FROM maintenance_item_files LIMIT 1`).first();
+    return true;
+  } catch (error) {
+    if (isMissingSchema(error)) return false;
+    throw error;
+  }
+}
+
 export async function receiptParentTables(db: PortalD1): Promise<string[]> {
   const tables = ["expenses", "expense_request_entries"];
   if (await businessReceiptsReady(db)) tables.push("business_expenses");
+  if (await maintenanceItemFilesReady(db)) tables.push("maintenance_item_files");
   return tables;
 }
 
 /** SQL: true when any parent table points at the file id given by idExpr (a column or a bound parameter). */
 export function receiptReferencedSql(tables: string[], idExpr: string): string {
-  return "(" + tables.map((table) => "EXISTS (SELECT 1 FROM " + table + " WHERE " + table + ".file_id = " + idExpr + ")").join(" OR ") + ")";
+  return (
+    "(" +
+    tables
+      .map((table) => {
+        // A maintenance attachment that was soft-removed no longer holds its file.
+        const active = table === "maintenance_item_files" ? " AND " + table + ".removed_at IS NULL" : "";
+        return "EXISTS (SELECT 1 FROM " + table + " WHERE " + table + ".file_id = " + idExpr + active + ")";
+      })
+      .join(" OR ") +
+    ")"
+  );
 }
 
 export function receiptJson(row: { file_id: number | null; file_name: string | null; file_type: string | null; file_size: number | null }): ReceiptJson | null {
@@ -374,9 +400,17 @@ export async function receiptHasParent(db: PortalD1, fileId: number): Promise<bo
     .first<{ ok: number }>();
   if (entry) return true;
   // A business operating expense (migration 0040). Admin-only: canOpenReceipt never lets anyone else reach it.
-  if (!(await businessReceiptsReady(db))) return false;
-  const business = await db.prepare(`SELECT 1 AS ok FROM business_expenses WHERE file_id = ? LIMIT 1`).bind(fileId).first<{ ok: number }>();
-  return Boolean(business);
+  if (await businessReceiptsReady(db)) {
+    const business = await db.prepare(`SELECT 1 AS ok FROM business_expenses WHERE file_id = ? LIMIT 1`).bind(fileId).first<{ ok: number }>();
+    if (business) return true;
+  }
+  // An active attachment on a maintenance item (migration 0048). Soft-removed attachments do not count.
+  if (!(await maintenanceItemFilesReady(db))) return false;
+  const maintenance = await db
+    .prepare(`SELECT 1 AS ok FROM maintenance_item_files WHERE file_id = ? AND removed_at IS NULL LIMIT 1`)
+    .bind(fileId)
+    .first<{ ok: number }>();
+  return Boolean(maintenance);
 }
 
 /**
@@ -408,7 +442,51 @@ export async function canOpenReceipt(db: PortalD1, fileId: number, accountId: nu
     )
     .bind(fileId, accountId)
     .first<{ ok: number }>();
-  return Boolean(submitted);
+  if (submitted) return true;
+  return canOpenMaintenanceItemFile(db, fileId, accountId);
+}
+
+/**
+ * Maintenance item attachments (migration 0048), for a signed-in account that is not an admin. Only active
+ * attachments count. Allowed:
+ *  - the account that uploaded the attachment;
+ *  - a manager who currently manages the attachment's car (an open, active assignment);
+ *  - an owner with a window on the attachment's car (ownerCarWindows: the current owner, and a past owner read-only).
+ * Everyone else cannot open it.
+ */
+async function canOpenMaintenanceItemFile(db: PortalD1, fileId: number, accountId: number): Promise<boolean> {
+  if (!(await maintenanceItemFilesReady(db))) return false;
+  const rows = (
+    await db
+      .prepare(`SELECT car_id, uploaded_by FROM maintenance_item_files WHERE file_id = ? AND removed_at IS NULL`)
+      .bind(fileId)
+      .all<{ car_id: number; uploaded_by: number }>()
+  ).results;
+  if (rows.length === 0) return false;
+  if (rows.some((row) => Number(row.uploaded_by) === accountId)) return true;
+  const carIds = new Set(rows.map((row) => Number(row.car_id)));
+
+  const ownerWindows = await ownerCarWindows(db, accountId);
+  if (ownerWindows.some((w) => carIds.has(w.carId))) return true;
+
+  let manager: { id: number } | null = null;
+  try {
+    manager = await db.prepare(`SELECT id FROM managers WHERE account_id = ?`).bind(accountId).first<{ id: number }>();
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+  }
+  if (!manager) return false;
+  const byCar = new Map<number, PartyCarWindow[]>();
+  for (const window of await managerCarWindows(db, Number(manager.id))) {
+    const list = byCar.get(window.carId) ?? [];
+    list.push(window);
+    byCar.set(window.carId, list);
+  }
+  for (const carId of carIds) {
+    const windows = byCar.get(carId);
+    if (windows && writableWindow(windows)) return true;
+  }
+  return false;
 }
 
 function dispositionName(name: string): string {

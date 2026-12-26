@@ -18,6 +18,31 @@ import type {
   OwnerMaintenanceApprovalListJson,
 } from "@/lib/portal/types";
 
+function OwnerQuoteFiles({ item }: { item: OwnerMaintenanceApprovalJson }) {
+  const files = item.files ?? [];
+  if (files.length === 0) return null;
+  return (
+    <div className="mt-3 grid gap-1" data-owner-approval-files={item.id}>
+      <p className="font-heading text-[0.65rem] tracking-[0.16em] text-white/55 uppercase">Quotes &amp; documents</p>
+      <ul className="grid gap-1">
+        {files.map((file) => (
+          <li key={file.id} className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="rounded-full bg-gold/20 px-2 py-0.5 text-xs font-medium text-gold capitalize">{file.documentKind}</span>
+            <a
+              className="text-white underline decoration-white/40 hover:decoration-white"
+              href={file.fileUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {file.name}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 const primaryButton =
   "h-10 bg-gold px-4 font-heading text-xs font-bold tracking-[0.16em] text-navy uppercase hover:bg-gold/90";
 const secondaryButton =
@@ -161,6 +186,7 @@ export function OwnerMaintenanceApprovalsView({
                   {item.description ? (
                     <p className="mt-3 text-sm text-white/80">{item.description}</p>
                   ) : null}
+                  <OwnerQuoteFiles item={item} />
                   {item.dueDate || item.scheduledDate ? (
                     <p className="mt-2 text-xs text-white/55">
                       {item.dueDate ? `Due ${item.dueDate}` : ""}
@@ -292,6 +318,7 @@ export function OwnerMaintenanceApprovalsView({
                     Declined {formatWhen(item.declinedAt)}: {item.declineReason}
                   </p>
                 ) : null}
+                <OwnerQuoteFiles item={item} />
               </li>
             ))}
           </ul>
