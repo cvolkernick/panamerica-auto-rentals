@@ -7,17 +7,23 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { portalInputClass } from "@/components/portal/ui";
 import { CopyMaintenanceLink } from "@/components/portal/maintenance/copy-maintenance-link";
-import { MaintenanceActivity } from "@/components/portal/maintenance/maintenance-activity";
+import { MaintenanceActivity, MaintenanceNotes } from "@/components/portal/maintenance/maintenance-activity";
 import { MaintenanceEditForm } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceFiles } from "@/components/portal/maintenance/maintenance-files";
 import { MaintenanceLinks } from "@/components/portal/maintenance/maintenance-links";
 import {
   OWNER_APPROVAL_LABELS,
+  STATUS_LABELS,
   editValuesFromItem,
+  showDoNotRent,
   ownerApprovalBadgeClass,
   submitMaintenanceEdit,
   type MaintenanceEditValues,
 } from "@/lib/portal/maintenance-display";
+import {
+  maintenanceCategoryLabel,
+  maintenancePriorityLabel,
+} from "@/lib/portal/maintenance-activity";
 import { formatUsdFromCents } from "@/lib/portal/ledger";
 import type { MaintenanceDetailJson } from "@/lib/portal/types";
 
@@ -125,15 +131,65 @@ export function MaintenanceDetail({
 
   return (
     <div className="grid gap-6 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10" data-maintenance-detail>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-white/60">Version {detail.item.version}</p>
-        <div className="flex flex-wrap items-center gap-2">
-          <CopyMaintenanceLink itemId={detail.item.id} />
-          <Button className={secondaryButton} type="button" data-maintenance-edit-toggle onClick={() => setEditing((open) => !open)}>
-            {editing ? "Close edit" : "Edit item"}
-          </Button>
+      <header className="grid gap-3" data-maintenance-detail-header>
+        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+          <div className="min-w-0 flex-1 basis-56">
+            {detail.item.carLabel ? (
+              <p className="text-sm font-semibold break-words text-gold" data-maintenance-detail-car>
+                {detail.item.carLabel}
+              </p>
+            ) : null}
+            <h2 className="mt-1 text-xl leading-snug font-bold break-words text-white" data-maintenance-detail-title>
+              {detail.item.title}{" "}
+              <span className="text-sm font-normal text-white/45">#{detail.item.id}</span>
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2" data-maintenance-detail-actions>
+            <CopyMaintenanceLink itemId={detail.item.id} />
+            <Button className={secondaryButton} type="button" data-maintenance-edit-toggle onClick={() => setEditing((open) => !open)}>
+              {editing ? "Close edit" : "Edit item"}
+            </Button>
+          </div>
         </div>
-      </div>
+        <p className="flex flex-wrap gap-2 text-xs text-white/80" data-maintenance-detail-badges>
+          <span className="rounded-full bg-white/10 px-2 py-1">{STATUS_LABELS[detail.item.status]}</span>
+          <span className="rounded-full bg-white/10 px-2 py-1">{maintenancePriorityLabel(detail.item.priority)}</span>
+          <span className="rounded-full bg-white/10 px-2 py-1">{maintenanceCategoryLabel(detail.item.category)}</span>
+          {detail.item.overdue ? <span className="rounded-full bg-gold/20 px-2 py-1 text-gold">Overdue</span> : null}
+          {showDoNotRent(detail.item) ? (
+            <span className="rounded-full bg-red/30 px-2 py-1 text-white" data-detail-do-not-rent>
+              Do not rent
+            </span>
+          ) : null}
+          <span className="rounded-full bg-white/10 px-2 py-1" data-detail-assignee>
+            {detail.item.assigneeName ? `Assigned to ${detail.item.assigneeName}` : "Unassigned"}
+            {detail.item.assigneeDrift ? " · assignee no longer manages this car" : ""}
+          </span>
+          {detail.item.ownerApprovalStatus ? (
+            <span
+              className={`rounded-full px-2 py-1 ${ownerApprovalBadgeClass(detail.item.ownerApprovalStatus)}`}
+              data-detail-owner-approval-badge={detail.item.ownerApprovalStatus}
+            >
+              {OWNER_APPROVAL_LABELS[detail.item.ownerApprovalStatus]}
+            </span>
+          ) : null}
+        </p>
+        {detail.item.vendor || detail.item.estimateCents !== null || detail.item.dueDate ? (
+          <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-white/70" data-maintenance-detail-facts>
+            {detail.item.vendor ? <span>Vendor: {detail.item.vendor}</span> : null}
+            {detail.item.estimateCents !== null ? <span>Estimate: {formatUsdFromCents(detail.item.estimateCents)}</span> : null}
+            {detail.item.dueDate ? <span>Due {detail.item.dueDate}</span> : null}
+          </p>
+        ) : null}
+        {detail.item.description ? (
+          <p className="text-sm leading-relaxed whitespace-pre-wrap text-white/85" data-maintenance-detail-description>
+            {detail.item.description}
+          </p>
+        ) : null}
+        <p className="text-[0.7rem] text-white/35" data-maintenance-detail-version>
+          Version {detail.item.version}
+        </p>
+      </header>
       {detail.item.ownerApprovalStatus ? (
         <div
           className="grid gap-2 rounded-lg bg-white/5 p-4 ring-1 ring-white/10"
@@ -200,7 +256,6 @@ export function MaintenanceDetail({
           }}
         />
       ) : null}
-      <MaintenanceActivity events={detail.events} />
       <form className="grid gap-2" onSubmit={addNote} data-maintenance-note>
         <label className="font-heading text-xs tracking-[0.16em] text-white/70 uppercase" htmlFor={`note-${detail.item.id}`}>
           Add a note
@@ -218,6 +273,7 @@ export function MaintenanceDetail({
         apiBase={apiBase}
         onChanged={onChanged}
       />
+      <MaintenanceNotes events={detail.events} itemId={detail.item.id} />
       <MaintenanceLinks
         item={detail.item}
         links={detail.links}
@@ -234,6 +290,7 @@ export function MaintenanceDetail({
           Reopen
         </Button>
       ) : null}
+      <MaintenanceActivity events={detail.events} item={detail.item} />
     </div>
   );
 }

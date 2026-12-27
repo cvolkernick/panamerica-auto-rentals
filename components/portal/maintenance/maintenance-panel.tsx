@@ -132,8 +132,8 @@ export function MaintenancePanelView({
               data-maintenance-highlight={highlightItemId === state.detail.item.id ? "true" : undefined}
               className={
                 highlightItemId === state.detail.item.id
-                  ? "rounded-xl ring-2 ring-gold ring-offset-2 ring-offset-navy transition-shadow"
-                  : undefined
+                  ? "scroll-mt-20 rounded-xl ring-2 ring-gold ring-offset-2 ring-offset-navy transition-shadow"
+                  : "scroll-mt-20"
               }
             >
             <MaintenanceDetail

@@ -319,7 +319,11 @@ export function MaintenanceFleetView({
         <div
           data-maintenance-detail-anchor={detail.item.id}
           data-maintenance-highlight={highlightDetail ? "true" : undefined}
-          className={highlightDetail ? "rounded-xl ring-2 ring-gold ring-offset-2 ring-offset-navy transition-shadow" : undefined}
+          className={
+            highlightDetail
+              ? "scroll-mt-20 rounded-xl ring-2 ring-gold ring-offset-2 ring-offset-navy transition-shadow"
+              : "scroll-mt-20"
+          }
         >
           <MaintenanceDetail
             detail={detail}
