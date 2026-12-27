@@ -1,13 +1,13 @@
 import { signInRoute, type PortalRoleFlags, type SignInRoute } from "./destinations";
 
 const MAX_NEXT_LENGTH = 1024;
-const ALLOWED_PREFIXES = ["/owner", "/manager", "/admin"] as const;
+const ALLOWED_PREFIXES = ["/owner", "/manager", "/admin", "/maintenance"] as const;
 
 /**
  * Safe `next` after sign-in: same-origin relative path + query only.
  * Rejects protocol-relative URLs, schemes, backslashes, and encoded variants
  * of those. After normalizing `.` / `..`, the path must be under /owner/,
- * /manager/, or /admin/ (invite pages excluded).
+ * /manager/, /admin/, or /maintenance/ (invite pages excluded).
  */
 export function safeSignInNext(raw: string | null | undefined): string | null {
   if (raw == null || raw === "") return null;
@@ -84,6 +84,10 @@ export function nextAllowedForRoles(next: string, roles: PortalRoleFlags | null 
   if (path === "/owner" || path.startsWith("/owner/")) return roles?.owner === true;
   if (path === "/manager" || path.startsWith("/manager/")) return roles?.manager === true;
   if (path === "/admin" || path.startsWith("/admin/")) return roles?.admin === true;
+  // Canonical maintenance item links (/maintenance/?item=<id>) forward by role on that page.
+  if (path === "/maintenance" || path.startsWith("/maintenance/")) {
+    return roles?.admin === true || roles?.manager === true;
+  }
   return false;
 }
 

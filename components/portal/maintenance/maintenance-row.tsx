@@ -1,3 +1,4 @@
+import { CopyMaintenanceLink } from "@/components/portal/maintenance/copy-maintenance-link";
 import {
   OWNER_APPROVAL_LABELS,
   categoryLabel,
@@ -26,9 +27,12 @@ export function MaintenanceRow({
   const options = nextStatuses(item.status, actor);
   return (
     <article className="rounded-lg bg-white/5 p-4 ring-1 ring-white/10" data-maintenance-row={item.id}>
-      <button type="button" className="text-left" onClick={onSelect}>
-        <h3 className="text-lg font-bold text-white">{item.title}</h3>
-      </button>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <button type="button" className="text-left" onClick={onSelect}>
+          <h3 className="text-lg font-bold text-white">{item.title}</h3>
+        </button>
+        <CopyMaintenanceLink itemId={item.id} compact />
+      </div>
       <p className="mt-2 flex flex-wrap gap-2 text-xs text-white/80">
         <span className="rounded-full bg-white/10 px-2 py-1 uppercase">{item.priority}</span>
         <span className="rounded-full bg-white/10 px-2 py-1">{categoryLabel(item.category)}</span>
