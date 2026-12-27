@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { MaintenanceDetail } from "@/components/portal/maintenance/maintenance-detail";
@@ -21,6 +21,11 @@ import {
   type MaintenanceListFilters,
 } from "@/lib/portal/maintenance-display";
 import { MAINTENANCE_IMPACTS, MAINTENANCE_STATUSES } from "@/lib/portal/maintenance";
+import {
+  MAINTENANCE_LINK_UNAVAILABLE,
+  hasMaintenanceItemParam,
+  maintenanceItemIdFromSearch,
+} from "@/lib/portal/maintenance-link";
 import type {
   MaintenanceApprovalSettingsJson,
   MaintenanceDetailJson,
@@ -43,6 +48,8 @@ export function MaintenanceFleetView({
   thresholdMessage = "",
   thresholdError = "",
   paymentBusyId = null,
+  linkNotice = "",
+  highlightDetail = false,
   onSaveThreshold,
   onMarkPaidReady,
   onFilters,
@@ -60,6 +67,9 @@ export function MaintenanceFleetView({
   thresholdMessage?: string;
   thresholdError?: string;
   paymentBusyId?: number | null;
+  /** Uniform non-leaking message when a shared ?item= link cannot be opened. */
+  linkNotice?: string;
+  highlightDetail?: boolean;
   onSaveThreshold?: (cents: number) => void;
   onMarkPaidReady?: (itemId: number) => void;
   onFilters: (filters: MaintenanceListFilters) => void;
@@ -81,6 +91,11 @@ export function MaintenanceFleetView({
 
   return (
     <div className="mt-8 grid gap-8" data-maintenance-fleet>
+      {linkNotice ? (
+        <p role="alert" className="rounded-lg bg-white/5 px-4 py-3 text-base text-white/80 ring-1 ring-white/10" data-maintenance-link-unavailable>
+          {linkNotice}
+        </p>
+      ) : null}
       <MaintenanceSummary summary={summary} />
       {thresholdCents !== null && onSaveThreshold ? (
         <section
@@ -301,15 +316,21 @@ export function MaintenanceFleetView({
         ))}
       </div>
       {detail ? (
-        <MaintenanceDetail
-          detail={detail}
-          today={today}
-          canRecordExpense={MAINTENANCE_RECORD_EXPENSE_ENABLED}
-          canReopen
-          apiBase="/api/portal/admin"
-          actor="admin"
-          onChanged={onChanged}
-        />
+        <div
+          data-maintenance-detail-anchor={detail.item.id}
+          data-maintenance-highlight={highlightDetail ? "true" : undefined}
+          className={highlightDetail ? "rounded-xl ring-2 ring-gold ring-offset-2 ring-offset-navy transition-shadow" : undefined}
+        >
+          <MaintenanceDetail
+            detail={detail}
+            today={today}
+            canRecordExpense={MAINTENANCE_RECORD_EXPENSE_ENABLED}
+            canReopen
+            apiBase="/api/portal/admin"
+            actor="admin"
+            onChanged={onChanged}
+          />
+        </div>
       ) : null}
     </div>
   );
@@ -326,6 +347,10 @@ function Filter({ label, value, onChange, children }: { label: string; value: st
   );
 }
 
+const subscribeToNothing = () => () => undefined;
+const readSearch = () => window.location.search;
+const emptySearch = () => "";
+
 export function MaintenanceFleet({ today }: { today: string }) {
   const [filters, setFilters] = useState<MaintenanceListFilters>({ status: "open" });
   const [blockItems, setBlockItems] = useState<MaintenanceItemJson[]>([]);
@@ -339,6 +364,22 @@ export function MaintenanceFleet({ today }: { today: string }) {
   const [paymentBusyId, setPaymentBusyId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
+  const [linkLoadFailed, setLinkLoadFailed] = useState(false);
+  const [highlightDone, setHighlightDone] = useState(false);
+  const [linkSelection, setLinkSelection] = useState<number | null | undefined>(undefined);
+  const linkScrolled = useRef(false);
+  const linkFilterWidened = useRef(false);
+
+  // Shared link: /admin/maintenance/?item=<id>. Read after hydration (server snapshot is ""),
+  // and select it directly so the detail loads by id, even when the item is filtered out,
+  // completed/canceled, or past the list cap.
+  const search = useSyncExternalStore(subscribeToNothing, readSearch, emptySearch);
+  const linkParamPresent = hasMaintenanceItemParam(search);
+  const linkedId = maintenanceItemIdFromSearch(search);
+  const linkTargetId = linkSelection === undefined ? linkedId : null;
+  if (linkSelection === undefined && linkedId !== null && selectedId === null) {
+    setSelectedId(linkedId);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -366,13 +407,39 @@ export function MaintenanceFleet({ today }: { today: string }) {
       }
       if (selectedId !== null) {
         const loaded = await portalRequest<MaintenanceDetailJson>(`/api/portal/admin/maintenance/${selectedId}`);
-        if (!cancelled && loaded.ok && loaded.data) setDetail(loaded.data);
+        if (cancelled) return;
+        if (loaded.ok && loaded.data) {
+          setDetail(loaded.data);
+          if (selectedId === linkTargetId) {
+            setLinkLoadFailed(false);
+            const shown = filtered.data.items.some((item) => item.id === selectedId);
+            if (!shown && !linkFilterWidened.current && (filters.status ?? "open") !== "all") {
+              linkFilterWidened.current = true;
+              setFilters((current) => ({ ...current, status: "all" }));
+            }
+          }
+        } else if (selectedId === linkTargetId) {
+          // 404, 403 or any other failure: one uniform message, no item details.
+          setDetail(null);
+          setLinkLoadFailed(true);
+        }
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [filters, reload, selectedId]);
+  }, [filters, reload, selectedId, linkTargetId]);
+
+  // Scroll the linked item's detail into view and highlight it briefly.
+  useEffect(() => {
+    if (linkTargetId === null || linkScrolled.current || !detail || detail.item.id !== linkTargetId) return;
+    const anchor = document.querySelector(`[data-maintenance-detail-anchor="${linkTargetId}"]`);
+    if (!anchor) return;
+    linkScrolled.current = true;
+    anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+    const timer = setTimeout(() => setHighlightDone(true), 4000);
+    return () => clearTimeout(timer);
+  }, [detail, linkTargetId, list]);
 
   async function handleSaveThreshold(cents: number) {
     setThresholdSaving(true);
@@ -415,10 +482,19 @@ export function MaintenanceFleet({ today }: { today: string }) {
       thresholdMessage={thresholdMessage}
       thresholdError={thresholdError}
       paymentBusyId={paymentBusyId}
+      linkNotice={
+        (linkParamPresent && linkedId === null) || (linkTargetId !== null && linkLoadFailed)
+          ? MAINTENANCE_LINK_UNAVAILABLE
+          : ""
+      }
+      highlightDetail={!highlightDone && linkTargetId !== null && detail?.item.id === linkTargetId}
       onSaveThreshold={handleSaveThreshold}
       onMarkPaidReady={handleMarkPaidReady}
       onFilters={setFilters}
-      onSelect={setSelectedId}
+      onSelect={(id) => {
+        setLinkSelection(null);
+        setSelectedId(id);
+      }}
       onChanged={() => setReload((value) => value + 1)}
     />
   );

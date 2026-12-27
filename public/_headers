@@ -17,6 +17,9 @@
 /sign-in/*
   X-Robots-Tag: noindex
 
+/maintenance/*
+  X-Robots-Tag: noindex
+
 /api/portal/*
   X-Robots-Tag: noindex
   X-Content-Type-Options: nosniff

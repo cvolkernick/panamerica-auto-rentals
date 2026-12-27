@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { Button } from "@/components/ui/button";
@@ -39,6 +39,7 @@ export function MaintenancePanelView({
   viewerUserId = null,
   statusMessage = "",
   stale = false,
+  highlightItemId = null,
   onToggleAdd,
   onForm,
   onCreate,
@@ -60,6 +61,8 @@ export function MaintenancePanelView({
   viewerUserId?: number | null;
   statusMessage?: string;
   stale?: boolean;
+  /** Item opened from a shared link: its detail gets a brief highlight. */
+  highlightItemId?: number | null;
   onToggleAdd: () => void;
   onForm: (values: MaintenanceFormValues) => void;
   onCreate: (event: FormEvent) => void;
@@ -124,6 +127,15 @@ export function MaintenancePanelView({
           <OpenList items={state.list.items.filter((item) => !isTerminal(item.status))} actor={actor} selectedId={state.detail?.item.id ?? null} onSelect={onSelect} onStatus={onStatus} />
           <History items={state.list.items.filter((item) => isTerminal(item.status))} actor={actor} selectedId={state.detail?.item.id ?? null} onSelect={onSelect} onStatus={onStatus} />
           {state.detail ? (
+            <div
+              data-maintenance-detail-anchor={state.detail.item.id}
+              data-maintenance-highlight={highlightItemId === state.detail.item.id ? "true" : undefined}
+              className={
+                highlightItemId === state.detail.item.id
+                  ? "rounded-xl ring-2 ring-gold ring-offset-2 ring-offset-navy transition-shadow"
+                  : undefined
+              }
+            >
             <MaintenanceDetail
               detail={state.detail}
               today={today}
@@ -134,6 +146,7 @@ export function MaintenancePanelView({
               viewerUserId={viewerUserId}
               onChanged={onChanged}
             />
+            </div>
           ) : null}
         </div>
       ) : null}
@@ -215,11 +228,17 @@ export function MaintenancePanel({
   carId,
   actor,
   today,
+  initialItemId = null,
+  openHistory = false,
 }: {
   apiBase: string;
   carId: number;
   actor: "admin" | "manager";
   today: string;
+  /** Item to open on load (shared link). */
+  initialItemId?: number | null;
+  /** Open the "Completed and canceled" list on load (shared link to a closed item). */
+  openHistory?: boolean;
 }) {
   const [state, setState] = useState<MaintenanceView>({ kind: "loading" });
   const [adding, setAdding] = useState(false);
@@ -229,8 +248,11 @@ export function MaintenancePanel({
   const [statusMessage, setStatusMessage] = useState("");
   const [stale, setStale] = useState(false);
   const [viewerUserId, setViewerUserId] = useState<number | null>(null);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(initialItemId);
   const [reload, setReload] = useState(0);
+  const [highlightItemId, setHighlightItemId] = useState<number | null>(null);
+  const linkHandled = useRef(false);
+  const sectionRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -267,6 +289,24 @@ export function MaintenancePanel({
       cancelled = true;
     };
   }, [apiBase, carId, reload, selectedId]);
+
+  // Shared link: once the linked item's detail is showing, open history if needed, scroll and highlight.
+  useEffect(() => {
+    if (initialItemId === null || linkHandled.current || state.kind !== "ready") return;
+    if (!state.detail || state.detail.item.id !== initialItemId) return;
+    const root = sectionRef.current;
+    if (!root) return;
+    linkHandled.current = true;
+    if (openHistory) {
+      const history = root.querySelector<HTMLDetailsElement>("details[data-maintenance-history]");
+      if (history) history.open = true;
+    }
+    const anchor = root.querySelector(`[data-maintenance-detail-anchor="${initialItemId}"]`) ?? root;
+    anchor.scrollIntoView({ behavior: "smooth", block: "start" });
+    setHighlightItemId(initialItemId);
+    const timer = setTimeout(() => setHighlightItemId(null), 4000);
+    return () => clearTimeout(timer);
+  }, [state, initialItemId, openHistory]);
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
@@ -315,8 +355,10 @@ export function MaintenancePanel({
   }
 
   return (
+    <div ref={sectionRef} data-maintenance-panel-car={carId}>
     <MaintenancePanelView
       state={state}
+      highlightItemId={highlightItemId}
       actor={actor}
       today={today}
       adding={adding}
@@ -347,5 +389,6 @@ export function MaintenancePanel({
         setReload((value) => value + 1);
       }}
     />
+    </div>
   );
 }

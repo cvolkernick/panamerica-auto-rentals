@@ -15,7 +15,12 @@ import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { formatMonthLabel, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
 import { moneyToneClass } from "@/lib/portal/money-tone";
 import { bpsToPercentLabel, type ManagerAccrual, type RateJson } from "@/lib/portal/managers";
-import type { SessionJson } from "@/lib/portal/types";
+import {
+  MAINTENANCE_LINK_UNAVAILABLE,
+  hasMaintenanceItemParam,
+  maintenanceItemIdFromSearch,
+} from "@/lib/portal/maintenance-link";
+import type { MaintenanceDetailJson, SessionJson } from "@/lib/portal/types";
 
 const card = "rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8";
 const th = "py-2 pr-4 text-left font-heading text-xs tracking-[0.14em] text-white/55 uppercase";
@@ -266,14 +271,39 @@ function CarStatement({ car }: { car: ManagedCar }) {
 }
 
 /** Maintenance is only on a car this manager currently manages. Past windows stay read-only elsewhere. */
-export function ManagerCarMaintenance({ carId, current, today }: { carId: number; current: boolean; today: string }) {
+export function ManagerCarMaintenance({
+  carId,
+  current,
+  today,
+  initialItemId = null,
+  openHistory = false,
+}: {
+  carId: number;
+  current: boolean;
+  today: string;
+  initialItemId?: number | null;
+  openHistory?: boolean;
+}) {
   if (!current) return null;
-  return <MaintenancePanel apiBase="/api/portal/manager" carId={carId} actor="manager" today={today} />;
+  return (
+    <MaintenancePanel
+      apiBase="/api/portal/manager"
+      carId={carId}
+      actor="manager"
+      today={today}
+      initialItemId={initialItemId}
+      openHistory={openHistory}
+    />
+  );
 }
+
+type ManagerLinkTarget = { itemId: number; carId: number; terminal: boolean };
 
 export function ManagerPortal() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
+  const [linkTarget, setLinkTarget] = useState<ManagerLinkTarget | null>(null);
+  const [linkNotice, setLinkNotice] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -295,6 +325,33 @@ export function ManagerPortal() {
       ]);
       if (cancelled) return;
       if (!self.ok || !self.data || !cars.ok || !cars.data) return setGate({ kind: "error" });
+      // Shared link: /manager/?item=<id>. The existing manager item route decides access.
+      const search = window.location.search;
+      let target: ManagerLinkTarget | null = null;
+      let notice = "";
+      if (hasMaintenanceItemParam(search)) {
+        const itemId = maintenanceItemIdFromSearch(search);
+        if (itemId === null) {
+          notice = MAINTENANCE_LINK_UNAVAILABLE;
+        } else {
+          const linked = await portalRequest<MaintenanceDetailJson>(`/api/portal/manager/maintenance/${itemId}`);
+          if (cancelled) return;
+          const item = linked.ok && linked.data ? linked.data.item : null;
+          const car = item ? cars.data.cars.find((c) => c.id === item.carId && c.current) : undefined;
+          if (item && car) {
+            target = {
+              itemId: item.id,
+              carId: item.carId,
+              terminal: item.status === "completed" || item.status === "canceled",
+            };
+          } else {
+            // 404, 403, or a car this manager no longer manages: one uniform message.
+            notice = MAINTENANCE_LINK_UNAVAILABLE;
+          }
+        }
+      }
+      setLinkTarget(target);
+      setLinkNotice(notice);
       setGate({ kind: "ready", session: session.data, self: self.data, cars: cars.data.cars });
     })();
     return () => {
@@ -344,6 +401,15 @@ export function ManagerPortal() {
       actions={<PortalLogout onDone={() => setReloadToken((v) => v + 1)} />}
     >
       <MaintenanceManagerSummary />
+      {linkNotice ? (
+        <p
+          role="alert"
+          className="mt-6 rounded-lg bg-white/5 px-4 py-3 text-base text-white/80 ring-1 ring-white/10"
+          data-maintenance-link-unavailable
+        >
+          {linkNotice}
+        </p>
+      ) : null}
       <section className={`mt-10 ${card}`} aria-labelledby="earnings-title">
         <h2 id="earnings-title" className="font-heading text-sm tracking-[0.16em] text-gold uppercase">
           Your earnings
@@ -404,7 +470,13 @@ export function ManagerPortal() {
               </p>
               <p className="mt-2 text-sm text-white/60">Your dates: {car.windows.map(windowLabel).join(", ")}</p>
               <CarStatement car={car} />
-              <ManagerCarMaintenance carId={car.id} current={car.current} today={todayEastern()} />
+              <ManagerCarMaintenance
+                carId={car.id}
+                current={car.current}
+                today={todayEastern()}
+                initialItemId={linkTarget && linkTarget.carId === car.id ? linkTarget.itemId : null}
+                openHistory={Boolean(linkTarget && linkTarget.carId === car.id && linkTarget.terminal)}
+              />
               <p className="mt-4 flex flex-wrap items-center gap-3 text-sm" data-manager-archive-links>
                 <span className="text-white/60">Your records for this car</span>
                 <a href={`/api/portal/manager/cars/${car.id}/archive?format=csv`} download className="text-gold hover:underline">

@@ -6,6 +6,7 @@ import { portalRequest } from "@/components/portal/api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { portalInputClass } from "@/components/portal/ui";
+import { CopyMaintenanceLink } from "@/components/portal/maintenance/copy-maintenance-link";
 import { MaintenanceActivity } from "@/components/portal/maintenance/maintenance-activity";
 import { MaintenanceEditForm } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceFiles } from "@/components/portal/maintenance/maintenance-files";
@@ -126,9 +127,12 @@ export function MaintenanceDetail({
     <div className="grid gap-6 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10" data-maintenance-detail>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-white/60">Version {detail.item.version}</p>
-        <Button className={secondaryButton} type="button" data-maintenance-edit-toggle onClick={() => setEditing((open) => !open)}>
-          {editing ? "Close edit" : "Edit item"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <CopyMaintenanceLink itemId={detail.item.id} />
+          <Button className={secondaryButton} type="button" data-maintenance-edit-toggle onClick={() => setEditing((open) => !open)}>
+            {editing ? "Close edit" : "Edit item"}
+          </Button>
+        </div>
       </div>
       {detail.item.ownerApprovalStatus ? (
         <div
