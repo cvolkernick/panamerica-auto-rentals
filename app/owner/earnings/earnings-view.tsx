@@ -3,6 +3,7 @@ import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import type { ReactNode } from "react";
 
 import {
+  ADR_HELP,
   DeltaLine,
   Donut,
   EmptyFleet,
@@ -135,7 +136,7 @@ export function OwnerEarningsView({ data }: { data: OwnerEarningsJson }) {
                 <th scope="col" className="py-2 pr-3 font-normal">Vehicle</th>
                 <th scope="col" className="px-3 py-2 text-right font-normal">Trips</th>
                 <th scope="col" className="px-3 py-2 text-right font-normal">Days</th>
-                <th scope="col" className="px-3 py-2 text-right font-normal">ADR</th>
+                <th scope="col" title={ADR_HELP} className="px-3 py-2 text-right font-normal">ADR</th>
                 <th scope="col" className="px-3 py-2 text-right font-normal">Revenue</th>
                 <th scope="col" className="px-3 py-2 text-right font-normal">Expenses</th>
                 <th scope="col" className="px-3 py-2 text-right font-normal">Fleet mgmt</th>

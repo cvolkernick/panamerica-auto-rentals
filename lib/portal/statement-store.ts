@@ -281,6 +281,8 @@ type UtilizationTripRow = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  gross_cents?: number | null;
+  platform?: string | null;
 };
 
 function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
@@ -293,11 +295,13 @@ function incomeTripFromRow(row: UtilizationTripRow): IncomeTrip {
     taxCents: row.tax_cents === null ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
     reimbursementCents: reimbursementOf(row) + extrasOf(row),
+    grossCents: row.gross_cents === null || row.gross_cents === undefined ? null : Number(row.gross_cents),
+    platform: row.platform ?? null,
   };
 }
 
 const UTILIZATION_TRIP_COLUMNS =
-  "start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents, reimbursement_cents";
+  "platform, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents, reimbursement_cents, gross_cents";
 
 export async function carUtilizationDetailFor(
   db: PortalD1,

@@ -195,6 +195,12 @@ export type IncomeTrip = UtilizationTrip & {
   deliveryCents?: number | null;
   /** Tolls, gas and EV charging reimbursements (pass-through, not owner income). */
   reimbursementCents?: number | null;
+  /**
+   * Booking subtotal and platform, used only to spot a Wheelbase booking whose payout is partial
+   * (payout below the subtotal, for example scheduled charges that failed). Missing = full tax.
+   */
+  grossCents?: number | null;
+  platform?: string | null;
 };
 
 /**
@@ -216,11 +222,64 @@ function dayRange(startDate: string, endDate: string | null): { first: number; l
   return { first, last };
 }
 
+/**
+ * Pass-through tax inside the payout.
+ *
+ * Wheelbase payout is the transaction credit minus debit, and that credit includes the tax the guest
+ * actually paid. On a fully paid booking the payout is at least the booking subtotal (gross), so the
+ * stored tax is subtracted in full. When the payout is below the subtotal, part of the booking was
+ * never collected (booking 17348337: $413.75 paid of $791.76, $378.01 still due), yet tax_cents is the
+ * tax on the whole booking, including the unpaid part. Only the collected share is in the payout, so
+ * the tax comes off in proportion: tax x payout / gross. Other platforms store no tax.
+ */
+export function passThroughTaxCents(
+  trip: Pick<IncomeTrip, "payoutCents" | "taxCents"> & Pick<Partial<IncomeTrip>, "grossCents" | "platform">
+): number {
+  const tax = trip.taxCents ?? 0;
+  const gross = trip.grossCents ?? null;
+  const wheelbase = (trip.platform ?? "").trim().toLowerCase() === "wheelbase";
+  if (!wheelbase || tax <= 0 || gross === null || gross <= 0 || trip.payoutCents <= 0 || trip.payoutCents >= gross) {
+    return tax;
+  }
+  return Math.min(tax, Math.round((tax * trip.payoutCents) / gross));
+}
+
 /** Owner counted income: payout minus pass-through tax minus delivery. Same figure as statements. */
 export function tripIncomeCents(
-  trip: Pick<IncomeTrip, "payoutCents" | "taxCents" | "deliveryCents"> & { reimbursementCents?: number | null }
+  trip: Pick<IncomeTrip, "payoutCents" | "taxCents" | "deliveryCents"> &
+    Pick<Partial<IncomeTrip>, "reimbursementCents" | "grossCents" | "platform">
 ): number {
-  return trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0) - Math.max(0, trip.reimbursementCents ?? 0);
+  return (
+    trip.payoutCents -
+    passThroughTaxCents(trip) -
+    (trip.deliveryCents ?? 0) -
+    Math.max(0, trip.reimbursementCents ?? 0)
+  );
+}
+
+/**
+ * Rental days of a trip: the nights from start to end (end - start), which is what Wheelbase "Nights"
+ * and the rental price are based on. The checkout day is not a rental day. A same-day trip (or a trip
+ * with no usable end date) counts as 1. Utilization and the calendar keep counting the checkout day
+ * as booked (dayRange); only ADR uses rental days.
+ */
+export function rentalDayRange(startDate: string, endDate: string | null): { first: number; last: number } {
+  const first = dayNumber(startDate);
+  const end = endDate && endDate > startDate ? dayNumber(endDate) : first + 1;
+  return { first, last: Math.max(first, end - 1) };
+}
+
+/** Distinct rental day numbers of finished, income-counted trips inside the window (the ADR denominator). */
+export function rentalDaySet(trips: readonly UtilizationTrip[], window: UtilizationWindow): Set<number> {
+  const days = new Set<number>();
+  if (windowDays(window) === 0) return days;
+  const first = dayNumber(window.start);
+  const last = dayNumber(window.end);
+  for (const trip of trips) {
+    const range = rentalDayRange(trip.startDate, trip.endDate);
+    for (let day = Math.max(range.first, first); day <= Math.min(range.last, last); day += 1) days.add(day);
+  }
+  return days;
 }
 
 /**
@@ -292,13 +351,14 @@ export function serviceDaySet(
 }
 
 /**
- * The part of a trip's counted income that falls in the window, by inclusive booked days:
- * income x (days in window) / (days in the whole trip). Allocated as a running floor, so the
- * pieces of one trip across adjacent windows always sum to exactly its income (no lost cents).
+ * The part of a trip's counted income that falls in the window, by rental days (checkout day
+ * excluded, so a trip ending on the 1st puts nothing in the new month):
+ * income x (rental days in window) / (rental days in the whole trip). Allocated as a running floor,
+ * so the pieces of one trip across adjacent windows always sum to exactly its income (no lost cents).
  */
 export function proratedIncomeCents(trip: IncomeTrip, window: UtilizationWindow): number {
   if (windowDays(window) === 0) return 0;
-  const range = dayRange(trip.startDate, trip.endDate);
+  const range = rentalDayRange(trip.startDate, trip.endDate);
   const lo = Math.max(range.first, dayNumber(window.start));
   const hi = Math.min(range.last, dayNumber(window.end));
   if (lo > hi) return 0;
@@ -314,20 +374,21 @@ export type AverageDailyRate = {
   cents: number | null;
   /** "$86.00", or "—" when no day counts. */
   label: string;
-  /** Distinct booked days in the window from the trips that earned the income. */
+  /** Distinct rental days in the window from the trips that earned the income (checkout days excluded). */
   bookedDays: number;
   /** Prorated counted income in the window, in cents. */
   incomeCents: number;
 };
 
 /**
- * ADR = prorated counted income / booked days of those same trips, in the window.
- * Only finished trips with counts_as_income = 1 take part. In-progress trips are booked days for
- * utilization but are left out here, and cancellations (including paid ones) are not booked days.
+ * ADR = prorated counted income / rental days of those same trips, in the window.
+ * Only finished trips with counts_as_income = 1 take part. In-progress trips (Turo In-progress,
+ * Wheelbase On Vacation) are booked days for utilization but are left out here, and cancellations
+ * (including paid ones) are not counted.
  */
 export function averageDailyRate(trips: readonly IncomeTrip[], window: UtilizationWindow): AverageDailyRate {
   const earning = trips.filter((trip) => trip.countsAsIncome && countsForAdrStatus(trip.status));
-  const days = bookedDaySet(earning, window).size;
+  const days = rentalDaySet(earning, window).size;
   const incomeCents = earning.reduce((sum, trip) => sum + proratedIncomeCents(trip, window), 0);
   if (days === 0) return { cents: null, label: UTILIZATION_EMPTY_LABEL, bookedDays: 0, incomeCents };
   const magnitude = Math.floor((Math.abs(incomeCents) * 2 + days) / (2 * days));

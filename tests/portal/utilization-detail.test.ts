@@ -50,23 +50,23 @@ describe("counted income", () => {
 });
 
 describe("proration across a month boundary", () => {
-  // Nov 28 - Dec 3 is 6 booked days; 3 in each month.
+  // Nov 28 - Dec 3 is 6 booked days on the calendar, but 5 rental days (nights): 3 in Nov, 2 in Dec.
   const spanning = trip("2026-11-28", "2026-12-03", 60_000);
 
-  test("booked days split by day, and so does income", () => {
+  test("booked days split by day; ADR income splits by rental days", () => {
     assert.equal(bookedDayCount([spanning], NOV), 3);
     assert.equal(bookedDayCount([spanning], DEC), 3);
-    assert.equal(proratedIncomeCents(spanning, NOV), 30_000);
-    assert.equal(proratedIncomeCents(spanning, DEC), 30_000);
+    assert.equal(proratedIncomeCents(spanning, NOV), 36_000);
+    assert.equal(proratedIncomeCents(spanning, DEC), 24_000);
   });
 
   test("odd cents never get lost: adjacent windows sum to the trip income", () => {
-    const odd = trip("2026-11-29", "2026-12-05", 10_001); // 7 days: 2 in Nov, 5 in Dec
+    const odd = trip("2026-11-29", "2026-12-05", 10_001); // 6 rental days: 2 in Nov, 4 in Dec
     const nov = proratedIncomeCents(odd, NOV);
     const dec = proratedIncomeCents(odd, DEC);
     assert.equal(nov + dec, 10_001);
-    assert.equal(nov, 2857);
-    assert.equal(dec, 7144);
+    assert.equal(nov, 3333);
+    assert.equal(dec, 6668);
   });
 
   test("a window that does not touch the trip gets nothing", () => {
@@ -78,27 +78,28 @@ describe("proration across a month boundary", () => {
     assert.equal(proratedIncomeCents(trip("2026-11-05", null, 9_900), NOV), 9_900);
   });
 
-  test("proration uses booked days, not the fee-tier length", () => {
-    // Nov 3-5: fee tiers say 2 days, utilization counts 3.
+  test("ADR divides by rental days (nights), the same length as the fee-tier trip length", () => {
+    // Nov 3-5: 2 rental days; the calendar still counts 3 booked days (checkout day included).
     assert.equal(tripLengthDays("2026-11-03", "2026-11-05"), 2);
+    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05", 30_000)], NOV), 3);
     const adr = averageDailyRate([trip("2026-11-03", "2026-11-05", 30_000)], NOV);
-    assert.equal(adr.bookedDays, 3);
-    assert.equal(adr.cents, 10_000);
-    assert.equal(adr.label, "$100.00");
+    assert.equal(adr.bookedDays, 2);
+    assert.equal(adr.cents, 15_000);
+    assert.equal(adr.label, "$150.00");
   });
 });
 
 describe("average daily rate", () => {
-  test("income per booked day, on counted income rather than gross", () => {
+  test("income per rental day, on counted income rather than gross", () => {
     const trips = [
-      trip("2026-11-01", "2026-11-04", 40_000, { taxCents: 4_000, deliveryCents: 2_000 }), // 34,000 over 4 days
-      trip("2026-11-10", "2026-11-11", 12_000), // 12,000 over 2 days
+      trip("2026-11-01", "2026-11-04", 40_000, { taxCents: 4_000, deliveryCents: 2_000 }), // 34,000 over 3 rental days
+      trip("2026-11-10", "2026-11-11", 12_000), // 12,000 over 1 rental day
     ];
     const adr = averageDailyRate(trips, NOV);
     assert.equal(adr.incomeCents, 46_000);
-    assert.equal(adr.bookedDays, 6);
-    assert.equal(adr.cents, 7_667); // 7,666.67 rounds up
-    assert.equal(adr.label, "$76.67");
+    assert.equal(adr.bookedDays, 4);
+    assert.equal(adr.cents, 11_500);
+    assert.equal(adr.label, "$115.00");
   });
 
   test("in-progress trips are booked days for utilization but not for ADR", () => {
@@ -109,9 +110,9 @@ describe("average daily rate", () => {
     const window = { start: "2026-11-01", end: "2026-11-10" };
     assert.equal(bookedDayCount([done, live, liveNoIncome, onVacation], window), 8);
     const adr = averageDailyRate([done, live, liveNoIncome, onVacation], window);
-    assert.equal(adr.bookedDays, 2);
+    assert.equal(adr.bookedDays, 1);
     assert.equal(adr.incomeCents, 20_000);
-    assert.equal(adr.cents, 10_000);
+    assert.equal(adr.cents, 20_000);
   });
 
   test("cancellations, even paid ones, are not booked days and add no ADR income", () => {
@@ -120,7 +121,7 @@ describe("average daily rate", () => {
     const real = trip("2026-11-01", "2026-11-02", 20_000);
     assert.equal(bookedDayCount([paidCancel, hostCancel], NOV), 0);
     const adr = averageDailyRate([real, paidCancel, hostCancel], NOV);
-    assert.equal(adr.bookedDays, 2);
+    assert.equal(adr.bookedDays, 1);
     assert.equal(adr.incomeCents, 20_000);
   });
 
@@ -133,7 +134,7 @@ describe("average daily rate", () => {
 
   test("overlapping income trips share one day count", () => {
     const adr = averageDailyRate([trip("2026-11-01", "2026-11-03", 30_000), trip("2026-11-03", "2026-11-04", 20_000)], NOV);
-    assert.equal(adr.bookedDays, 4); // Nov 1-4; Nov 3 once
+    assert.equal(adr.bookedDays, 3); // rental days Nov 1-2 and Nov 3; checkout days excluded
     assert.equal(adr.incomeCents, 50_000);
   });
 
@@ -169,10 +170,11 @@ describe("car detail bundle", () => {
       "2026-11-28", "2026-11-29", "2026-11-30",
     ]);
     assert.equal(detail.days.filter((day) => day.state === "available").length, 21);
-    assert.equal(detail.adrBookedDays, 9);
-    assert.equal(detail.adrIncomeCents, 30_000 + 36_000 + 30_000);
-    assert.equal(detail.adrCents, 10_667);
-    assert.equal(detail.adrLabel, "$106.67");
+    // ADR uses rental days: 2 + 2 + 3 (Nov 28-30 of the Nov 28 - Dec 3 trip, 5 rental days).
+    assert.equal(detail.adrBookedDays, 7);
+    assert.equal(detail.adrIncomeCents, 30_000 + 36_000 + 36_000);
+    assert.equal(detail.adrCents, 14_571);
+    assert.equal(detail.adrLabel, "$145.71");
   });
 
   test("service blocks show on the calendar but leave utilization, denominator and ADR alone", () => {
@@ -400,14 +402,14 @@ describe("store loader (in-memory D1, read-only)", () => {
     assert.equal(nov.utilization.bookedDays, 4 + 2 + 3);
     assert.equal(nov.utilization.availableDays, 30);
     assert.equal(nov.serviceDays, 2);
-    assert.equal(nov.adrIncomeCents, 34_000 + 12_000 + 30_000);
-    assert.equal(nov.adrBookedDays, 9);
-    assert.equal(nov.adrCents, 8_444);
+    assert.equal(nov.adrIncomeCents, 34_000 + 12_000 + 36_000);
+    assert.equal(nov.adrBookedDays, 7);
+    assert.equal(nov.adrCents, 11_714);
     const dec = await carUtilizationDetailFor(db, a, "2026-12", "2026-12-06");
     assert.equal(dec.utilization.availableDays, 6);
     assert.equal(dec.utilization.bookedDays, 3 + 2); // Dec 1-3 and Dec 5-6
-    assert.equal(dec.adrBookedDays, 3);
-    assert.equal(dec.adrIncomeCents, 30_000);
+    assert.equal(dec.adrBookedDays, 2); // Dec 1-2 of the Nov 28 - Dec 3 trip; Dec 3 is checkout
+    assert.equal(dec.adrIncomeCents, 24_000);
     assert.equal(dec.serviceDays, 0);
     // The month figure matches what every existing caller already reads.
     const old = await carUtilizationFor(db, a, "2026-12", "2026-12-06");
@@ -424,7 +426,7 @@ describe("store loader (in-memory D1, read-only)", () => {
     assert.equal(detail.utilization.availableDays, 10);
     assert.equal(detail.utilization.bookedDays, 2);
     assert.equal(detail.adrIncomeCents, 8_000);
-    assert.equal(detail.adrCents, 4_000);
+    assert.equal(detail.adrCents, 8_000); // 1 rental day (Nov 22)
   });
 
   test("a car with no trips: nothing booked, ADR em dash", async () => {

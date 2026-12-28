@@ -1,4 +1,6 @@
 import {
+  ADR_HELP,
+  ADR_LABEL,
   CalendarLegend,
   dateRange,
   EmptyFleet,
@@ -138,7 +140,7 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
         <Tile label="Fleet management" accent="royal" value={money(k.feeCents)} note="Statement line" />
         <Tile label="Owner share" accent="green" value={money(k.ownerNetCents)} valueClassName={moneyToneClass(k.ownerNetCents)} note={rankNote} />
         <Tile label="Utilization" accent="gold" value={k.utilization.percentLabel} note={`${k.utilization.bookedDays} of ${k.utilization.availableDays} days`} />
-        <Tile label="Avg. daily rate" accent="gold" value={rate(k.adrCents)} note="On booked days" />
+        <Tile label={ADR_LABEL} accent="gold" value={rate(k.adrCents)} title={ADR_HELP} note="Per rental day · in-progress trips excluded" />
         <Tile
           label="Platform mix"
           accent="red"

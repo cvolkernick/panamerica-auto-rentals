@@ -131,7 +131,7 @@ export function CarUtilization({
       <p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/70">
         Utilization is booked days divided by the days the car was in the fleet that month. The
         current month counts through today. Reserved days are upcoming reservations and are not
-        counted yet. Average daily rate is counted trip income divided by booked days.
+        counted yet. Average daily rate is counted trip income divided by rental days (nights, checkout day excluded); trips still in progress are not counted until they finish.
       </p>
       <div className="mt-8 max-w-xs">
         <PortalField id={`utilization-month-${carId}`} label="Month">
@@ -176,9 +176,9 @@ export function CarUtilization({
               accent="bg-[#4f7cff]"
             />
             <Tile
-              label="Avg daily rate"
+              label="Avg payout / rental day"
               value={data.adr.label}
-              meta={data.adr.bookedDays > 0 ? `On ${plural(data.adr.bookedDays, "booked day")}` : "No finished trips"}
+              meta={data.adr.bookedDays > 0 ? `On ${plural(data.adr.bookedDays, "rental day")}` : "No finished trips"}
               accent="bg-[#3ddc97]"
             />
             <Tile
