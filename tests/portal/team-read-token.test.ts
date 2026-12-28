@@ -184,6 +184,18 @@ describe("team read-only token", () => {
     assert.equal((await team(env, READ, "GET", "/cars")).status, 404);
   });
 
+  test("identical full and read secrets authorize as full", async () => {
+    const env = teamEnv({ PORTAL_TEAM_READ_TOKEN: FULL });
+    const { carId } = await seed(env);
+    const who = await team(env, FULL, "GET", "/whoami");
+    assert.equal(who.status, 200, who.text);
+    assert.equal(who.data?.tokenScope, "full");
+    const before = await writeLogCount(env);
+    const edited = await team(env, FULL, "PATCH", `/cars/${carId}`, { color: "Blue" });
+    assert.equal(edited.status, 200, edited.text);
+    assert.equal(await writeLogCount(env), before + 1);
+  });
+
   test("whoami reports the token scope", async () => {
     const env = teamEnv();
     const full = await team(env, FULL, "GET", "/whoami");

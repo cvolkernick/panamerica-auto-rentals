@@ -19,7 +19,9 @@ import {
 import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { carAdminHref, plateKeyFromPath } from "@/lib/portal/car-path";
+import { carAdminHref, carMaintenanceHref, maintenancePathFromAdminPath, plateKeyFromPath } from "@/lib/portal/car-path";
+
+import { CarMaintenance } from "./car-maintenance";
 import { isApexHost } from "@/lib/portal/hosts";
 import type { CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
 import { parseCarPatch } from "@/lib/portal/validate";
@@ -104,6 +106,7 @@ function Detail({ label, value }: { label: string; value: string }) {
 }
 
 export function CarAdmin() {
+  const [section, setSection] = useState<"car" | "maintenance">("car");
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [email, setEmail] = useState("");
   const [car, setCar] = useState<CarJson | null>(null);
@@ -120,6 +123,12 @@ export function CarAdmin() {
 
   useEffect(() => {
     let cancelled = false;
+    const maintenanceKey = maintenancePathFromAdminPath(window.location.pathname);
+    if (maintenanceKey) {
+      setSection("maintenance");
+      return;
+    }
+    setSection("car");
     const key = plateKeyFromPath(window.location.pathname);
     if (redirectApexToWww()) return;
     (async () => {
@@ -206,6 +215,7 @@ export function CarAdmin() {
     setMessage("Car saved.");
   }
 
+  if (section === "maintenance") return <CarMaintenance />;
   if (gate.kind === "signed-out") {
     return <PortalLogin onSuccess={() => setReloadToken((value) => value + 1)} />;
   }
@@ -338,6 +348,11 @@ export function CarAdmin() {
       <CarLedger car={car} />
       <CarUtilization carId={car.id} month={month} onMonthChange={setMonthOverride} />
       <CarMoney carId={car.id} mode="admin" month={month} onMonthChange={setMonthOverride} />
+      <p className="mt-10">
+        <a href={carMaintenanceHref(car)} className="font-heading text-sm tracking-[0.16em] text-gold uppercase hover:text-white" data-car-maintenance-link>
+          Maintenance history
+        </a>
+      </p>
       <MaintenancePanel apiBase="/api/portal/admin" carId={car.id} actor="admin" today={today} />
       <CarTransfers
         car={car}

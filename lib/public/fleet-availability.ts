@@ -8,6 +8,7 @@
  *     date means the start day only, the same rule lib/portal/utilization.ts uses);
  *   - open maintenance items with rental impact do_not_rent (not completed, not canceled). Such an item has no end
  *     date, so the car is unavailable for the whole window.
+ *   - car_blocks rows (migration 0044): inclusive start_date..end_date downtime. Before 0044 the table is skipped.
  *
  *   - platform booking emails (Turo, Wheelbase) synced into fleet_availability_bookings (migration 0039, see
  *     lib/portal/fleet-availability-sync.ts): rows with status booked, inclusive start_date..end_date. When an email
@@ -153,6 +154,7 @@ export function buildFleetAvailability(input: {
   trips: readonly TripRow[];
   doNotRentCarIds: readonly number[];
   bookings?: readonly AvailabilityBookingRow[];
+  blocks?: readonly { car_id: number; start_date: string; end_date: string }[];
   slugByCarId?: Readonly<Record<number, string>>;
   publicSlugs?: readonly string[];
 }): FleetAvailabilityResponse {
@@ -184,6 +186,12 @@ export function buildFleetAvailability(input: {
     const slug = slugByCarId[Number(carId)];
     if (!slug || !allowed.has(slug)) continue;
     bySlug.get(slug)!.push({ start: window.start, end: window.end });
+  }
+  for (const block of input.blocks ?? []) {
+    const slug = slugByCarId[Number(block.car_id)];
+    if (!slug || !allowed.has(slug)) continue;
+    const range = clampRange({ start: block.start_date, end: block.end_date }, window);
+    if (range) bySlug.get(slug)!.push(range);
   }
 
   return {
@@ -239,7 +247,19 @@ export async function loadFleetAvailability(
     bookings = rows.results;
   }
 
-  return buildFleetAvailability({ today, trips: tripRows.results, doNotRentCarIds, bookings });
+  let blocks: { car_id: number; start_date: string; end_date: string }[] = [];
+  if (await tableExists(db, "car_blocks")) {
+    const rows = await db
+      .prepare(
+        `SELECT car_id, start_date, end_date FROM car_blocks
+         WHERE start_date <= ? AND end_date >= ?`,
+      )
+      .bind(window.end, window.start)
+      .all<{ car_id: number; start_date: string; end_date: string }>();
+    blocks = rows.results;
+  }
+
+  return buildFleetAvailability({ today, trips: tripRows.results, doNotRentCarIds, bookings, blocks });
 }
 
 /** Strict client-side parse: returns null unless the body is exactly { cars: [{ slug, unavailable: [{start,end}] }] }. */

@@ -21,6 +21,25 @@ export function carAdminHref(car: { id: number; licensePlate: string }): string 
   return `/admin/cars/${encodeURIComponent(carAdminKey(car))}/`;
 }
 
+export function carMaintenanceHref(car: { id: number; licensePlate: string }): string {
+  return `/admin/cars/${encodeURIComponent(carAdminKey(car))}/maintenance/`;
+}
+
+/** Plate or id key from /admin/cars/<plate>/maintenance/. */
+export function maintenancePathFromAdminPath(pathname: string): string | null {
+  const trimmed = pathname.replace(/\/+$/, "");
+  const prefix = "/admin/cars/";
+  if (!trimmed.startsWith(prefix)) return null;
+  const raw = trimmed.slice(prefix.length);
+  const parts = raw.split("/");
+  if (parts.length !== 2 || parts[1].toLowerCase() !== "maintenance" || !parts[0]) return null;
+  try {
+    return decodeURIComponent(parts[0]);
+  } catch {
+    return null;
+  }
+}
+
 /** Plate or id key from the browser path. The static shell is always /admin/cars/. */
 export function plateKeyFromPath(pathname: string): string | null {
   const trimmed = pathname.replace(/\/+$/, "");
