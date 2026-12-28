@@ -65,6 +65,8 @@ export type OwnerTripInput = {
   payoutCents: number;
   taxCents: number | null;
   deliveryCents: number | null;
+  /** Booking subtotal. ADR uses it to spot a partially collected Wheelbase booking. Missing = full tax. */
+  grossCents?: number | null;
   /** Tolls, gas and EV charging reimbursements inside the payout. Missing = 0. Never shown to owners. */
   reimbursementCents?: number | null;
   extraMileageCents?: number | null;
@@ -353,6 +355,8 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
         payoutCents: trip.payoutCents,
         taxCents: trip.taxCents,
         deliveryCents: trip.deliveryCents,
+        grossCents: trip.grossCents ?? null,
+        platform: trip.platform,
       })),
     };
   });

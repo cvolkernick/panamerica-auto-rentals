@@ -102,7 +102,7 @@ describe("admin car utilization endpoint: response shape", () => {
     assert.equal(data.serviceDays, 0);
     assert.equal(data.reservedDays, 0);
     // ADR: (28,000 + 70,000 + 19,000) / 14 days = 8,357.14 cents.
-    assert.deepEqual(data.adr, { cents: 8357, label: "$83.57", bookedDays: 14 });
+    assert.deepEqual(data.adr, { cents: 10636, label: "$106.36", bookedDays: 11 });
     const state = (date: string) => calendar.days.find((d) => d.date === date)?.state;
     assert.equal(state("2026-11-04"), "booked");
     assert.equal(state("2026-11-26"), "available"); // cancelled trip

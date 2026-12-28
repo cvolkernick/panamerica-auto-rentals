@@ -1,6 +1,8 @@
 import Link from "next/link";
 
 import {
+  ADR_HELP,
+  ADR_LABEL,
   DeltaLine,
   EmptyFleet,
   moneyDeltaText,
@@ -139,7 +141,7 @@ function Snapshot({ data }: { data: OwnerOverviewJson }) {
         {s.payout.amountDueCents > 0 ? (
           <SnapshotRow label="Still due" value={formatUsdFromCents(s.payout.amountDueCents)} />
         ) : null}
-        <SnapshotRow label="Avg daily rate" value={adrText(s.adrCents)} />
+        <SnapshotRow label={ADR_LABEL} value={adrText(s.adrCents)} />
       </dl>
     </section>
   );
@@ -159,7 +161,7 @@ function Vehicles({ data }: { data: OwnerOverviewJson }) {
               <th scope="col" className="px-3 py-2 text-right font-normal">Trips</th>
               <th scope="col" className="px-3 py-2 text-right font-normal">Days booked</th>
               <th scope="col" className="px-3 py-2 text-right font-normal">Utilization</th>
-              <th scope="col" className="px-3 py-2 text-right font-normal">Avg daily rate</th>
+              <th scope="col" title={ADR_HELP} className="px-3 py-2 text-right font-normal">{ADR_LABEL}</th>
               <th scope="col" className="px-3 py-2 text-right font-normal">Revenue</th>
               <th scope="col" className="py-2 pl-3 text-right font-normal">Owner share</th>
             </tr>

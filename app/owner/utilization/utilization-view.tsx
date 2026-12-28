@@ -5,6 +5,8 @@ import {
   CalendarLegend,
   DAY_STATE_CLASS,
   DAY_STATE_LABEL,
+  ADR_HELP,
+  ADR_LABEL,
   EmptyFleet,
   OpenMonthBanner,
   Panel,
@@ -48,7 +50,13 @@ export function OwnerUtilizationView({ data }: { data: OwnerUtilizationJson }) {
           value={k.utilization.percentLabel}
           note={`${k.utilization.bookedDays} booked days · ${k.utilization.availableDays} available`}
         />
-        <Tile label="Average daily rate" accent="green" value={rate(k.adrCents)} note={`Across ${k.utilization.bookedDays} booked days`} />
+        <Tile
+          label={ADR_LABEL}
+          accent="green"
+          value={rate(k.adrCents)}
+          title={ADR_HELP}
+          note="Finished trips · net of fees & tax · in-progress trips excluded"
+        />
         <Tile
           label="Best utilized"
           accent="royal"

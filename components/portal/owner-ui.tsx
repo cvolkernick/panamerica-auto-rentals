@@ -96,18 +96,21 @@ export function Tile({
   note,
   accent,
   valueClassName = "text-white",
+  title,
   children,
 }: {
   label: string;
   value: string;
   note?: string;
   accent?: Accent;
+  /** Optional hover/help text for the tile (shown as the native tooltip). */
+  title?: string;
   /** Color of the value text; defaults to white. */
   valueClassName?: string;
   children?: ReactNode;
 }) {
   return (
-    <div data-kpi={label} className="relative min-w-0 overflow-hidden rounded-lg bg-navy-mid p-4 ring-1 ring-white/10">
+    <div data-kpi={label} title={title} className="relative min-w-0 overflow-hidden rounded-lg bg-navy-mid p-4 ring-1 ring-white/10">
       {accent ? <span aria-hidden className={`absolute inset-x-0 top-0 h-0.5 ${ACCENTS[accent]}`} /> : null}
       <p className="font-heading text-[0.7rem] tracking-[0.2em] text-white/55 uppercase">{label}</p>
       <p className={`mt-2 truncate text-2xl font-bold tabular-nums ${valueClassName}`}>{value}</p>
@@ -396,3 +399,8 @@ export function ExpenseTable({ rows, showVehicle }: { rows: ExpenseRow[]; showVe
     </div>
   );
 }
+
+/** ADR card label and help text, shared by the owner pages so the rate is never read as the guest daily rate. */
+export const ADR_LABEL = "Avg payout / rental day";
+export const ADR_HELP =
+  "Average owner payout per rental day (nights, checkout day excluded), net of platform fees and pass-through tax. Trips still in progress are not counted until they finish.";

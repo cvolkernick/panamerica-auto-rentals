@@ -51,6 +51,7 @@ type TripRowOut = {
   delivery_cents: number | null;
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
+  gross_cents?: number | null;
   extra_mileage_cents?: number | null;
 };
 
@@ -130,7 +131,7 @@ async function loadTrips(db: PortalD1, ids: number[], floor: string): Promise<Tr
       .prepare(
         selectReimbursement(
           `SELECT t.id, t.car_id, t.platform, t.external_trip_id, t.start_date, t.end_date, t.status,
-                t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents, t.reimbursement_cents
+                t.counts_as_income, t.payout_cents, t.tax_cents, t.delivery_cents, t.reimbursement_cents, t.gross_cents
          FROM trips t
          WHERE t.car_id IN (${placeholders(ids.length)}) AND COALESCE(t.end_date, t.start_date) >= ?
          ORDER BY COALESCE(t.end_date, t.start_date), t.id`,
@@ -283,6 +284,7 @@ export async function loadOwnerData(
     payoutCents: Number(row.payout_cents),
     taxCents: row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
+    grossCents: row.gross_cents === null || row.gross_cents === undefined ? null : Number(row.gross_cents),
     reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)) + Math.max(0, Number(row.extras_cents ?? 0)),
     extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
   }));
