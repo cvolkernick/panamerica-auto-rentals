@@ -143,7 +143,7 @@ export function OwnerPortal() {
     <OwnerAppShell
       active="account"
       title="Account"
-      ownerName={gate.session.owner.name || gate.session.email}
+      ownerName={gate.session.viewAs?.name || gate.session.owner.name || gate.session.email}
       crumbs={[]}
       toolbar={<PortalRoleSwitcher roles={sessionRoleFlags(gate.session)} current="owner" />}
       footer={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}

@@ -58,7 +58,7 @@ export function OwnerApprovals() {
     <OwnerAppShell
       active="approvals"
       title="Approvals"
-      ownerName={gate.session.owner.name}
+      ownerName={gate.session.viewAs?.name || gate.session.owner.name}
       footer={footer}
     >
       <OwnerMaintenanceApprovals />

@@ -160,3 +160,8 @@
     print-color-adjust: exact;
   }
 }
+
+/* Admin "View as owner" preview: owner mutation controls are hidden; the API also refuses writes with ownerId. */
+html[data-owner-preview] [data-owner-mutation] {
+  display: none !important;
+}

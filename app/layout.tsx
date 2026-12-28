@@ -7,6 +7,7 @@ import { ServiceWorkerRegister } from "@/components/service-worker-register";
 import { SiteFooter } from "@/components/site-footer";
 import { SiteChromeGate } from "@/components/site-chrome-gate";
 import { SiteHeader } from "@/components/site-header";
+import { ViewAsOwnerBanner } from "@/components/portal/view-as-banner";
 import { SITE_NAME, SITE_URL, socialMetadata } from "@/lib/seo";
 import { positioning } from "@/lib/site";
 
@@ -70,6 +71,7 @@ export default function RootLayout({ children }: Readonly<{ children: ReactNode 
         <SiteChromeGate>
           <SiteHeader />
         </SiteChromeGate>
+        <ViewAsOwnerBanner />
         <main id="main" className="min-w-0 flex-1">
           {children}
         </main>

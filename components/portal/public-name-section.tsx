@@ -91,7 +91,7 @@ export function PublicNameSection() {
         {saved.defaultName ? <strong className="font-semibold text-white">{saved.defaultName}</strong> : "the default"}, your first name and
         last initial. Do not put an email, phone number or web address in it.
       </p>
-      <form onSubmit={onSubmit} className="mt-5 grid max-w-xl gap-4" noValidate>
+      <form data-owner-mutation onSubmit={onSubmit} className="mt-5 grid max-w-xl gap-4" noValidate>
         <PortalField id="public-name" label="Public display name" error={error}>
           <Input
             id="public-name"

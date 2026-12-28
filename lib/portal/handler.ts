@@ -43,6 +43,7 @@ import { forbidden, json, readJson, readOptionalJson, validationError } from "./
 import { createOwnerInvite, handleInvite } from "./invite";
 import { currentMonthEastern, ledgerTotals, monthBounds } from "./ledger";
 import { ownerViewDb } from "./ledger-start";
+import { resolveViewAs } from "./view-as-owner";
 import { guardConflictCode } from "./car-history";
 import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCsrf } from "./login";
 import { routeAdminManagers } from "./manager-routes";
@@ -243,10 +244,17 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     if (denied) return denied;
   }
 
+  // Admin "View as owner" preview: ownerId is honored only for an admin session, only on reads.
+  const viewAs = await resolveViewAs(request, env, db, auth, path, method);
+  if (viewAs.kind === "error") return viewAs.response;
+  const previewOwner = viewAs.kind === "preview" ? viewAs.owner : null;
+  const viewOwner = previewOwner ?? auth.owner;
+
   if (path === "/api/portal/session") {
     if (method !== "GET") return methodNotAllowed("GET");
     const roles = await accountRoles(db, auth.owner);
-    return json({ email: auth.email, owner: auth.owner, csrfToken: auth.csrfToken, ...roles });
+    const viewAsJson = previewOwner ? { viewAs: { ownerId: previewOwner.id, name: previewOwner.name, readOnly: true } } : {};
+    return json({ email: auth.email, owner: auth.owner, csrfToken: auth.csrfToken, ...roles, ...viewAsJson });
   }
 
   // Expense receipt files. Any signed-in account may ask; access is decided per file (receipts.ts).
@@ -272,40 +280,40 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   if (isManagerPath(path)) return routeManager(request, db, path, method, auth.owner.id, env);
 
   // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
-  if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, auth.owner.id);
+  if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, viewOwner.id);
 
   // Owner routes read through an owner-view binding: a car's money starts at the owner's window
   // start from ownerCarWindows() (owner-car-windows.ts), so a new owner never sees the previous
   // owner's months. Admin and manager routes keep the plain binding and the ledger start.
-  const ownerDb = ownerViewDb(db, auth.owner.id);
+  const ownerDb = ownerViewDb(db, viewOwner.id);
 
   if (path === "/api/portal/cars") {
     if (method !== "GET") return methodNotAllowed("GET");
-    return json({ cars: await withCarInsurance(db, await withCarPhotos(db, await listOwnerCars(ownerDb, auth.owner.id))) });
+    return json({ cars: await withCarInsurance(db, await withCarPhotos(db, await listOwnerCars(ownerDb, viewOwner.id))) });
   }
 
   // The owner's own public display name (migration 0026): shown on Marketplace cards. Self-service, no admin step.
-  const publicName = await routeOwnerPublicName(request, db, path, method, auth.owner.id);
+  const publicName = await routeOwnerPublicName(request, db, path, method, viewOwner.id);
   if (publicName) return publicName;
 
   // FE-81 My costs (migration 0029): the session owner's own private car costs. Owner-scoped by owner_id and the
   // owner's own car windows; no admin or manager route reads them.
-  const ownerCosts = await routeOwnerCosts(request, db, ownerDb, path, method, auth.owner.id);
+  const ownerCosts = await routeOwnerCosts(request, db, ownerDb, path, method, viewOwner.id);
   if (ownerCosts) return ownerCosts;
 
-  const ownerListing = await routeOwnerListing(request, db, path, method, auth.owner.id);
+  const ownerListing = await routeOwnerListing(request, db, path, method, viewOwner.id);
   if (ownerListing) return ownerListing;
 
-  const ownerMoney = await routeOwnerMoney(request, ownerDb, path, method, auth.owner.id);
+  const ownerMoney = await routeOwnerMoney(request, ownerDb, path, method, viewOwner.id);
   if (ownerMoney) return ownerMoney;
 
-  const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, auth.owner.id, {
-    promoFirstMonth: auth.owner.promoFirstMonth,
-    promoStartDate: auth.owner.promoStartDate ?? null,
+  const ownerAnalytics = await routeOwnerAnalytics(request, ownerDb, path, method, viewOwner.id, {
+    promoFirstMonth: viewOwner.promoFirstMonth,
+    promoStartDate: viewOwner.promoStartDate ?? null,
   });
   if (ownerAnalytics) return ownerAnalytics;
 
-  const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, auth.owner.id, env);
+  const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, viewOwner.id, env);
   if (ownerMaintenanceApprovals) return ownerMaintenanceApprovals;
 
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
@@ -314,21 +322,21 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
     const id = parsePathId(ownedCar[1]);
     if (id === null) return notFound();
     if (method === "GET") {
-      const car = await ownerCarById(ownerDb, id, auth.owner.id);
+      const car = await ownerCarById(ownerDb, id, viewOwner.id);
       if (!car) return notFound();
       return json({ car: await withOneCarInsurance(db, await withCarPhoto(db, car)) });
     }
-    const owned = await getOwnedCar(db, id, auth.owner.id);
+    const owned = await getOwnedCar(db, id, viewOwner.id);
     if (!owned) {
       // A past owner keeps read-only access to their window (A1b); writes are refused, never 404-hidden.
-      if (await getOwnerVisibleCar(db, id, auth.owner.id)) return json({ error: "conflict", reason: "read_only" }, 409);
+      if (await getOwnerVisibleCar(db, id, viewOwner.id)) return json({ error: "conflict", reason: "read_only" }, 409);
       return notFound();
     }
     const body = await readJson(request);
     if (!body.ok) return body.response;
     const parsed = parsePurchasePrice(body.value);
     if (!parsed.ok) return validationError(parsed.fields);
-    const saved = await setOwnerPurchasePrice(db, id, auth.owner.id, parsed.value);
+    const saved = await setOwnerPurchasePrice(db, id, viewOwner.id, parsed.value);
     if (!saved.ok) {
       if (saved.reason === "migration_pending") {
         return json({ error: "conflict", reason: "migration_pending" }, 409);
