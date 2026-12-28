@@ -8,6 +8,8 @@ import { MaintenanceDetail } from "@/components/portal/maintenance/maintenance-d
 import { MaintenanceForm, blankMaintenanceForm, type MaintenanceFormValues } from "@/components/portal/maintenance/maintenance-form";
 import { MaintenanceRow } from "@/components/portal/maintenance/maintenance-row";
 import { MaintenanceSummary } from "@/components/portal/maintenance/maintenance-summary";
+import { formatMiles } from "@/components/portal/maintenance/maintenance-row";
+import { latestCompletedOilChange, nextOilChangeDueMi, ODOMETER_INPUT_ERROR, parseOdometerInput } from "@/lib/portal/maintenance";
 import {
   createAssigneeBody,
   createAssigneeOptions,
@@ -67,7 +69,7 @@ export function MaintenancePanelView({
   onForm: (values: MaintenanceFormValues) => void;
   onCreate: (event: FormEvent) => void;
   onSelect: (id: number) => void;
-  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
+  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) => void;
   onChanged: () => void;
   onReload?: () => void;
 }) {
@@ -97,6 +99,7 @@ export function MaintenancePanelView({
       {state.kind === "ready" ? (
         <div className="mt-6 grid gap-6">
           <MaintenanceSummary summary={state.list.summary} />
+          <OilChangeReadout items={state.list.items} />
           {statusMessage ? (
             <p className="text-sm text-white/80" data-maintenance-status-message>
               {statusMessage}{" "}
@@ -165,7 +168,7 @@ function OpenList({
   actor: "admin" | "manager";
   selectedId: number | null;
   onSelect: (id: number) => void;
-  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
+  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) => void;
 }) {
   if (items.length === 0) {
     return (
@@ -183,7 +186,7 @@ function OpenList({
           actor={actor}
           selected={item.id === selectedId}
           onSelect={() => onSelect(item.id)}
-          onStatus={(status) => onStatus(item, status)}
+          onStatus={(status, odometerMi) => onStatus(item, status, odometerMi)}
         />
       ))}
     </div>
@@ -201,7 +204,7 @@ function History({
   actor: "admin" | "manager";
   selectedId: number | null;
   onSelect: (id: number) => void;
-  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus) => void;
+  onStatus: (item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) => void;
 }) {
   if (items.length === 0) return null;
   return (
@@ -215,7 +218,7 @@ function History({
             actor={actor}
             selected={item.id === selectedId}
             onSelect={() => onSelect(item.id)}
-            onStatus={(status) => onStatus(item, status)}
+            onStatus={(status, odometerMi) => onStatus(item, status, odometerMi)}
           />
         ))}
       </div>
@@ -310,6 +313,12 @@ export function MaintenancePanel({
 
   async function onCreate(event: FormEvent) {
     event.preventDefault();
+    const odometerMi = parseOdometerInput(form.odometer ?? "");
+    if (odometerMi === undefined) {
+      setFormErrors({ odometerMi: ODOMETER_INPUT_ERROR });
+      setFormMessage("Could not save. Your entry is still in the form.");
+      return;
+    }
     const saved = await portalRequest<{ item: MaintenanceItemJson }>(`${apiBase}/cars/${carId}/maintenance`, {
       method: "POST",
       body: {
@@ -319,6 +328,7 @@ export function MaintenancePanel({
         rentalImpact: form.rentalImpact,
         dueDate: form.dueDate || null,
         description: form.description || null,
+        ...(odometerMi === null ? {} : { odometerMi }),
         ...createAssigneeBody(form.assignedManagerId),
       },
     });
@@ -335,8 +345,9 @@ export function MaintenancePanel({
     setReload((value) => value + 1);
   }
 
-  async function onStatus(item: MaintenanceItemJson, status: MaintenanceStatus) {
+  async function onStatus(item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) {
     const body: Record<string, unknown> = { status, expectedVersion: item.version };
+    if (odometerMi !== undefined) body.odometerMi = odometerMi;
     if (status === "completed") body.completedDate = today;
     if (status === "canceled") body.resolutionNote = "Canceled from the car panel.";
     if (status === "blocked") body.blockedReason = "Blocked from the car panel.";
@@ -390,5 +401,35 @@ export function MaintenancePanel({
       }}
     />
     </div>
+  );
+}
+
+const OIL_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "2026-12-28" -> "Dec 28, 2026". */
+export function formatOilChangeDate(date: string | null): string {
+  if (!date || !DATE_RE.test(date)) return "";
+  const [y, m, d] = date.split("-").map(Number);
+  return OIL_MONTHS[m - 1] + " " + d + ", " + y;
+}
+const DATE_RE = new RegExp("^[0-9]{4}-[0-9]{2}-[0-9]{2}$");
+
+/** Car maintenance header readout: last completed oil change mileage/date and the next due mileage. */
+export function OilChangeReadout({ items }: { items: MaintenanceItemJson[] }) {
+  const last = latestCompletedOilChange(items);
+  if (!last || last.odometerMi === null) return null;
+  const due = nextOilChangeDueMi(last);
+  const when = formatOilChangeDate(last.completedDate);
+  return (
+    <p className="rounded-lg bg-white/5 px-3 py-2 text-sm text-white/85 ring-1 ring-white/10" data-oil-change-header>
+      <span className="font-semibold text-white">Last oil change:</span> {formatMiles(last.odometerMi)}
+      {when ? " (" + when + ")" : ""}
+      {due !== null ? (
+        <>
+          {" · "}
+          <span className="font-semibold text-gold">Next due: {formatMiles(due)}</span>
+        </>
+      ) : null}
+    </p>
   );
 }

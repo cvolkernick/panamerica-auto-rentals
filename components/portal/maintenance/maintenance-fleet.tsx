@@ -5,6 +5,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } fro
 import { portalRequest } from "@/components/portal/api";
 import { MaintenanceDetail } from "@/components/portal/maintenance/maintenance-detail";
 import { MaintenanceRow } from "@/components/portal/maintenance/maintenance-row";
+import type { MaintenanceStatus } from "@/lib/portal/maintenance-display";
 import { MaintenanceSummary } from "@/components/portal/maintenance/maintenance-summary";
 import { portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
@@ -55,6 +56,7 @@ export function MaintenanceFleetView({
   onFilters,
   onSelect,
   onChanged,
+  onStatus,
 }: {
   summary: MaintenanceListJson["summary"];
   blockItems: MaintenanceItemJson[];
@@ -75,6 +77,7 @@ export function MaintenanceFleetView({
   onFilters: (filters: MaintenanceListFilters) => void;
   onSelect: (id: number) => void;
   onChanged: () => void;
+  onStatus?: (item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) => void;
 }) {
   const [thresholdInput, setThresholdInput] = useState(
     thresholdCents !== null ? formatThresholdDollars(thresholdCents) : ""
@@ -311,7 +314,7 @@ export function MaintenanceFleetView({
             <a className="text-sm text-gold hover:underline" href={carHrefFromLabel(item.carId, item.carLabel)}>
               {item.carLabel}
             </a>
-            <MaintenanceRow item={item} actor="admin" selected={detail?.item.id === item.id} onSelect={() => onSelect(item.id)} onStatus={() => undefined} />
+            <MaintenanceRow item={item} actor="admin" selected={detail?.item.id === item.id} onSelect={() => onSelect(item.id)} onStatus={(status, odometerMi) => onStatus?.(item, status, odometerMi)} />
           </div>
         ))}
       </div>
@@ -462,6 +465,18 @@ export function MaintenanceFleet({ today }: { today: string }) {
     setThresholdMessage(`Saved. Estimates over ${formatUsdFromCents(res.data.ownerApprovalThresholdCents)} now require owner approval.`);
   }
 
+  async function handleStatus(item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) {
+    const body: Record<string, unknown> = { status, expectedVersion: item.version };
+    if (odometerMi !== undefined) body.odometerMi = odometerMi;
+    if (status === "completed") body.completedDate = today;
+    if (status === "canceled") body.resolutionNote = "Canceled from the fleet list.";
+    if (status === "blocked") body.blockedReason = "Blocked from the fleet list.";
+    if (status === "quoted" && item.estimateCents === null) body.estimateCents = 0;
+    if (status === "assigned" && item.assignedManagerId) body.assignedManagerId = item.assignedManagerId;
+    const saved = await portalRequest("/api/portal/admin/maintenance/" + item.id, { method: "PATCH", body });
+    if (saved.ok) setReload((value) => value + 1);
+  }
+
   async function handleMarkPaidReady(itemId: number) {
     setPaymentBusyId(itemId);
     const res = await portalRequest(`/api/portal/admin/maintenance/${itemId}/mark-paid-ready`, {
@@ -500,6 +515,7 @@ export function MaintenanceFleet({ today }: { today: string }) {
         setSelectedId(id);
       }}
       onChanged={() => setReload((value) => value + 1)}
+      onStatus={handleStatus}
     />
   );
 }

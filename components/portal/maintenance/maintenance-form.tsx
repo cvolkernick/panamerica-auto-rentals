@@ -33,6 +33,8 @@ export type MaintenanceFormValues = {
   description: string;
   /** "" is Unassigned. Defaults to the car's current active manager when the form opens. */
   assignedManagerId: string;
+  /** Optional dash mileage as typed. */
+  odometer: string;
 };
 
 export function blankMaintenanceForm(today: string): MaintenanceFormValues {
@@ -44,6 +46,7 @@ export function blankMaintenanceForm(today: string): MaintenanceFormValues {
     rentalImpact: "none",
     dueDate: dueDateForPriority("p2", today),
     description: "",
+    odometer: "",
   };
 }
 
@@ -135,6 +138,17 @@ export function MaintenanceForm({
             </option>
           ))}
         </select>
+      </PortalField>
+      <PortalField id="maintenance-odometer" label="Dash mileage (mi)" error={errors.odometerMi}>
+        <Input
+          id="maintenance-odometer"
+          className={portalInputClass}
+          inputMode="numeric"
+          placeholder="Optional, e.g. 64200"
+          data-maintenance-odometer
+          value={values.odometer}
+          onChange={(event) => onChange({ ...values, odometer: event.target.value })}
+        />
       </PortalField>
       <PortalField id="maintenance-description" label="Description" error={errors.description}>
         <Textarea id="maintenance-description" className={portalInputClass} value={values.description} onChange={(event) => onChange({ ...values, description: event.target.value })} />
@@ -252,6 +266,17 @@ export function MaintenanceEditForm({
             </option>
           ))}
         </select>
+      </PortalField>
+      <PortalField id={id("odometer")} label="Dash mileage (mi)" error={errors.odometerMi}>
+        <Input
+          id={id("odometer")}
+          className={portalInputClass}
+          inputMode="numeric"
+          placeholder="Optional, e.g. 64200"
+          data-maintenance-edit-odometer
+          value={values.odometer ?? ""}
+          onChange={(event) => onChange({ ...values, odometer: event.target.value })}
+        />
       </PortalField>
       <PortalField id={id("estimate")} label="Estimate" error={errors.estimateCents}>
         <Input

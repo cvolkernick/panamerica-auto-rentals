@@ -336,6 +336,7 @@ describe("maintenance UI", () => {
       vendor: null,
       assignedManagerId: null,
       estimateCents: 0,
+      odometerMi: null,
     });
 
     const blocked = await submitMaintenanceEdit(

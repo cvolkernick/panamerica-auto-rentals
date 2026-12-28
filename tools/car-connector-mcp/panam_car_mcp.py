@@ -650,7 +650,7 @@ def add_maintenance(car_id: int, title: str, category: str, priority: str | None
                     rental_impact: str | None = None, status: str | None = None,
                     estimate_cents: int | None = None, note: str | None = None,
                     assigned_manager_id: int | None = None, due_date: str | None = None,
-                    vendor: str | None = None, transport=None):
+                    vendor: str | None = None, transport=None, odometer_mi: int | None = None):
     if not isinstance(title, str) or not title.strip():
         raise CarConnectorError("title is required")
     if category not in MAINTENANCE_CATEGORIES:
@@ -673,7 +673,8 @@ def add_maintenance(car_id: int, title: str, category: str, priority: str | None
         body["estimateCents"] = estimate_cents
     if note is not None:
         body["description"] = note
-    assigned = _maintenance_fields({"assignedManagerId": assigned_manager_id, "dueDate": due_date, "vendor": vendor})
+    assigned = _maintenance_fields({"assignedManagerId": assigned_manager_id, "dueDate": due_date, "vendor": vendor,
+                                    "odometerMi": odometer_mi})
     body.update(assigned)
     return request("POST", f"/cars/{_id('car_id', car_id)}/maintenance", body=body, transport=transport)
 
@@ -1820,12 +1821,13 @@ def build_server():
                               rental_impact: str | None = None, status: str | None = None,
                               estimate_cents: int | None = None, note: str | None = None,
                               assigned_manager_id: int | None = None, due_date: str | None = None,
-                              vendor: str | None = None) -> dict:
+                              vendor: str | None = None, odometer_mi: int | None = None) -> dict:
         """Add a maintenance item. category is one of the fleet categories (tires, brakes, ...).
         estimate_cents may be 0 (never negative). Optional at create: assigned_manager_id (a manager who manages
-        this car), due_date (YYYY-MM-DD) and vendor. Full token only. This does not create an expense."""
+        this car), due_date (YYYY-MM-DD), vendor and odometer_mi (dash mileage, whole miles 0 to 2,000,000).
+        Full token only. This does not create an expense."""
         return add_maintenance(car_id, title, category, priority, rental_impact, status, estimate_cents, note,
-                               assigned_manager_id, due_date, vendor)
+                               assigned_manager_id, due_date, vendor, odometer_mi=odometer_mi)
 
     @mcp.tool()
     def panam_update_maintenance(item_id: int, expected_version: int, title: str | None = None,
