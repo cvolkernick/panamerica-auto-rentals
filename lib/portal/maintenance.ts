@@ -1232,3 +1232,49 @@ function normalizeLinkId(action: MaintenanceAction, linkId: number | null): numb
   if (typeof linkId !== "number" || !Number.isInteger(linkId) || linkId < 1) return "bad";
   return linkId;
 }
+
+export const OIL_CHANGE_INTERVAL_MI = 5_000;
+
+/** Oil change: an oil_fluids item whose title mentions oil, or any item titled "... oil change ...". */
+export function isOilChangeItem(item: { category: string; title: string }): boolean {
+  return (item.category === "oil_fluids" && /\boil\b/i.test(item.title)) || /\boil\s*change\b/i.test(item.title);
+}
+
+/** Mileage for the next oil change (odometer + 5,000), or null when not an oil change or no reading. */
+export function nextOilChangeDueMi(item: {
+  category: string;
+  title: string;
+  odometerMi: number | null;
+}): number | null {
+  if (!isOilChangeItem(item) || item.odometerMi == null) return null;
+  return item.odometerMi + OIL_CHANGE_INTERVAL_MI;
+}
+
+/** Most recent completed oil change with a saved odometer (completedDate desc, then id desc), or null. */
+export function latestCompletedOilChange<
+  T extends { id: number; category: string; title: string; status: string; odometerMi: number | null; completedDate: string | null },
+>(items: readonly T[]): T | null {
+  let best: T | null = null;
+  for (const item of items) {
+    if (item.status !== "completed" || item.odometerMi == null || !isOilChangeItem(item)) continue;
+    if (best === null) {
+      best = item;
+      continue;
+    }
+    const a = item.completedDate ?? "";
+    const b = best.completedDate ?? "";
+    if (a > b || (a === b && item.id > best.id)) best = item;
+  }
+  return best;
+}
+
+/** Parse a dash mileage typed in the UI: "" -> null, whole number 0..2,000,000 -> number, else undefined (invalid). */
+export function parseOdometerInput(raw: string): number | null | undefined {
+  const text = raw.trim().replace(/,/g, "");
+  if (text === "") return null;
+  if (!/^\d+$/.test(text)) return undefined;
+  const value = Number(text);
+  return value <= ODOMETER_MAX ? value : undefined;
+}
+
+export const ODOMETER_INPUT_ERROR = "Enter a whole number of miles from 0 to 2,000,000.";

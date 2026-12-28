@@ -9,7 +9,9 @@ import {
   MAINTENANCE_PRIORITIES,
   MAINTENANCE_STATUSES,
   PRIORITY_DEFINITIONS,
+  ODOMETER_INPUT_ERROR,
   classifyTransition,
+  parseOdometerInput,
   suggestedDueDate,
   type MaintenanceCategory,
   type MaintenanceDocumentKind,
@@ -222,6 +224,8 @@ export type MaintenanceEditValues = {
   vendor: string;
   assignedManagerId: string;
   estimate: string;
+  /** Dash mileage as typed; "" means not recorded (sent as null). */
+  odometer: string;
 };
 
 export type AssigneeOption = { id: string; label: string };
@@ -236,6 +240,7 @@ export function editValuesFromItem(item: MaintenanceItemJson): MaintenanceEditVa
     vendor: item.vendor ?? "",
     assignedManagerId: item.assignedManagerId === null ? "" : String(item.assignedManagerId),
     estimate: item.estimateCents === null ? "" : centsToDollarInput(item.estimateCents),
+    odometer: item.odometerMi === null || item.odometerMi === undefined ? "" : String(item.odometerMi),
   };
 }
 
@@ -285,6 +290,8 @@ export function maintenanceEditPatch(
   if (!values.category) fields.category = "Choose a category.";
   const estimate = parseEstimateInput(values.estimate);
   if (!estimate.ok) fields.estimateCents = "Enter a dollar amount, or leave it blank.";
+  const odometerMi = parseOdometerInput(values.odometer ?? "");
+  if (odometerMi === undefined) fields.odometerMi = ODOMETER_INPUT_ERROR;
   let assignedManagerId: number | null = null;
   if (values.assignedManagerId !== "") {
     if (!/^[1-9]\d*$/.test(values.assignedManagerId)) fields.assignedManagerId = "Choose a manager.";
@@ -303,6 +310,7 @@ export function maintenanceEditPatch(
       vendor: values.vendor.trim().replace(/\s+/g, " ") || null,
       assignedManagerId,
       estimateCents: estimate.cents,
+      odometerMi: odometerMi ?? null,
     },
   };
 }

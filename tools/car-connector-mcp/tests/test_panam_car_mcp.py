@@ -788,6 +788,15 @@ def test_add_and_link_maintenance_bodies():
     assert seen[2].url.path == "/api/portal/team/maintenance/9/links/3"
 
 
+def test_add_maintenance_sends_optional_odometer():
+    seen = []
+    pm.add_maintenance(2, "Oil change", "oil_fluids", odometer_mi=64200,
+                       transport=_transport(201, {"item": {}}, seen))
+    assert json.loads(seen[0].content)["odometerMi"] == 64200
+    pm.add_maintenance(2, "Oil change", "oil_fluids", transport=_transport(201, {"item": {}}, seen))
+    assert "odometerMi" not in json.loads(seen[1].content)
+
+
 def test_link_maintenance_refuses_reimbursement_before_sending():
     seen = []
     with pytest.raises(pm.CarConnectorError, match="reimbursement"):

@@ -25,6 +25,8 @@ import {
   maintenancePriorityLabel,
 } from "@/lib/portal/maintenance-activity";
 import { formatUsdFromCents } from "@/lib/portal/ledger";
+import { nextOilChangeDueMi } from "@/lib/portal/maintenance";
+import { formatMiles } from "@/components/portal/maintenance/maintenance-row";
 import type { MaintenanceDetailJson } from "@/lib/portal/types";
 
 const secondaryButton =
@@ -174,11 +176,21 @@ export function MaintenanceDetail({
             </span>
           ) : null}
         </p>
-        {detail.item.vendor || detail.item.estimateCents !== null || detail.item.dueDate ? (
+        {detail.item.vendor || detail.item.estimateCents !== null || detail.item.dueDate || detail.item.odometerMi !== null ? (
           <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-white/70" data-maintenance-detail-facts>
             {detail.item.vendor ? <span>Vendor: {detail.item.vendor}</span> : null}
             {detail.item.estimateCents !== null ? <span>Estimate: {formatUsdFromCents(detail.item.estimateCents)}</span> : null}
             {detail.item.dueDate ? <span>Due {detail.item.dueDate}</span> : null}
+            {detail.item.odometerMi !== null && detail.item.odometerMi !== undefined ? (
+              <span data-maintenance-odometer-readout>Odometer: {formatMiles(detail.item.odometerMi)}</span>
+            ) : null}
+          </p>
+        ) : null}
+        {detail.item.status === "completed" && nextOilChangeDueMi(detail.item) !== null ? (
+          <p>
+            <span className="inline-block rounded-full bg-gold/20 px-3 py-1 text-sm font-semibold text-gold" data-next-oil-change-due>
+              Next oil change due: {formatMiles(nextOilChangeDueMi(detail.item) as number)}
+            </span>
           </p>
         ) : null}
         {detail.item.description ? (
