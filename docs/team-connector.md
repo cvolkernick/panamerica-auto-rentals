@@ -44,7 +44,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET, PATCH | `/cars/:id` | PATCH: year, make, model, color, licensePlate, vin. No ownerId. No DELETE. |
 | GET, POST | `/cars/:id/expenses` | `?month=YYYY-MM`. No `commission`; no emails or phone numbers in notes. |
 | GET, PATCH, DELETE | `/cars/:id/expenses/:eid` | DELETE only for connector-created rows |
-| GET, POST | `/cars/:id/income` | POST adds manual income (platform `manual`): startDate, endDate, payoutCents (platform net payout), optional grossCents, platformFeesCents, taxCents |
+| GET, POST | `/cars/:id/income` | GET `?month=YYYY-MM` lists trips that count in that month and a `summary` of monthly totals (`tripCount`, `payoutCents`, `taxCents`, `incomeCents`). Wheelbase trips from November 1, 2026 with stored payments count in each deposit month; Turo and trips with no stored payments count in the month they end. POST adds manual income (platform `manual`): startDate, endDate, payoutCents (platform net payout), optional grossCents, platformFeesCents, taxCents |
 | GET, PATCH, DELETE | `/cars/:id/income/:tid` | manual rows only; DELETE only for connector-created rows |
 | GET | `/cars/:id/statement` | read-only; the fee, carry-forward and payout due come from `statement.ts` |
 | GET, POST | `/expense-batches` | expense token only for POST: propose 1 to 20 expenses. Writes nothing. GET lists batches (any team token) |

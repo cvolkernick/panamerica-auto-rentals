@@ -329,16 +329,17 @@ describe("carMoneyReport and Wheelbase reimbursements", () => {
       platforms: { platform: string; incomeCents: number }[];
       trips: { externalTripId: string; reimbursementCents: number }[];
     };
-    // Trip payout 500.00 less the 6.49 toll deposit; the 90.00 add-on is not touched.
-    assert.equal(report.monthTotals.payoutCents, 50000);
-    assert.equal(report.monthTotals.incomeCents, 49351);
-    assert.equal(report.toDate.incomeCents, 49351);
-    assert.equal(report.allTime.incomeCents, 49351);
-    assert.equal(report.platforms.find((row) => row.platform === "wheelbase")?.incomeCents, 49351);
+    // Payment-based from the cutover: stored payments 400.00 + 90.00 + 6.49 toll, not the trip row 500.00.
+    assert.equal(report.monthTotals.payoutCents, 40000 + 9000 + 649);
+    assert.equal(report.monthTotals.incomeCents, 40000 + 9000);
+    assert.equal(report.toDate.incomeCents, 40000 + 9000);
+    assert.equal(report.allTime.incomeCents, 40000 + 9000);
+    assert.equal(report.platforms.find((row) => row.platform === "wheelbase")?.incomeCents, 40000 + 9000);
     assert.equal(report.trips.find((row) => row.externalTripId === "WB1")?.reimbursementCents, 649);
     // Statements count the stored payments (400.00 + 90.00), not the trip row total, so the toll is out of both.
     const statement = (await call(env, "GET", `/api/portal/admin/cars/${carId}/statement?month=2026-12`)).data?.statement as { incomeCents: number };
     assert.equal(statement.incomeCents, 40000 + 9000);
+    assert.equal(report.monthTotals.incomeCents, statement.incomeCents);
     // Another month is untouched.
     const nov = (await call(env, "GET", `/api/portal/admin/cars/${carId}/report?month=2026-11`)).data as { monthTotals: { incomeCents: number } };
     assert.equal(nov.monthTotals.incomeCents, 0);

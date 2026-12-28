@@ -9,8 +9,14 @@ import {
   wheelbaseRetainedExtrasCents,
   withoutReimbursementWrite,
 } from "./reimbursements";
-import { WHEELBASE_PAYMENT_CUTOVER } from "./payout-statements";
-import { paymentInputsForTrips } from "./wheelbase-payments";
+import {
+  attributeCarMoney,
+  incomeOfLines,
+  linesInRange,
+  loadCarMoneyTrips,
+  sumMoneyLines,
+  sumPlatformLines,
+} from "./payment-month-money";
 import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
@@ -122,15 +128,6 @@ type SumRow = {
   platform_fees_cents: number | null;
   pending_payout_cents: number;
   pending_trip_count: number;
-};
-
-type PlatformSumRow = {
-  platform: string;
-  payout_cents: number;
-  tax_cents: number | null;
-  delivery_cents: number | null;
-  reimbursement_cents?: number | null;
-  extras_cents?: number | null;
 };
 
 function num(value: unknown): number | null {
@@ -879,63 +876,7 @@ export function expenseWithReceiptJson(row: ExpenseRow) {
   };
 }
 
-const TRIP_SUM_SQL = `SELECT
-  COUNT(*) AS trip_count,
-  COALESCE(SUM(payout_cents), 0) AS payout_cents,
-  SUM(tax_cents) AS tax_cents,
-  COALESCE(SUM(delivery_cents), 0) AS delivery_cents,
-  COALESCE(SUM(reimbursement_cents), 0) AS reimbursement_cents,
-  SUM(gross_cents) AS gross_cents,
-  SUM(platform_fees_cents) AS platform_fees_cents,
-  COALESCE(SUM(CASE WHEN has_pending = 1 THEN COALESCE(pending_payout_cents, 0) ELSE 0 END), 0) AS pending_payout_cents,
-  COALESCE(SUM(CASE WHEN has_pending = 1 THEN 1 ELSE 0 END), 0) AS pending_trip_count
-FROM trips
-WHERE car_id = ? AND counts_as_income = 1`;
-
-/**
- * Matched Wheelbase toll/fuel Manual Charge deposits (see reimbursements.ts), per counted Wheelbase trip, so the
- * report agrees with statements and manager pay. Same rule as statements: only trips on the payment method
- * (counted income, on or after the cutover) are adjusted, and the trip counts in the month it ends.
- */
-async function wheelbaseReimbursements(
-  db: PortalD1,
-  carId: number,
-  from: string,
-  viewEnd: string | null
-): Promise<{ externalTripId: string; date: string; cents: number }[]> {
-  const floor = from > WHEELBASE_PAYMENT_CUTOVER ? from : WHEELBASE_PAYMENT_CUTOVER;
-  const rows = (
-    await db
-      .prepare(
-        `SELECT external_trip_id, COALESCE(end_date, start_date) AS date FROM trips
-          WHERE car_id = ? AND platform = 'wheelbase' AND counts_as_income = 1 AND COALESCE(end_date, start_date) >= ?
-          ORDER BY id`
-      )
-      .bind(carId, floor)
-      .all<{ external_trip_id: string; date: string }>()
-  ).results.filter((row) => viewEnd === null || row.date < viewEnd);
-  if (rows.length === 0) return [];
-  const payments = await paymentInputsForTrips(
-    db,
-    rows.map((row) => ({ platform: "wheelbase", externalTripId: row.external_trip_id }))
-  );
-  const out: { externalTripId: string; date: string; cents: number }[] = [];
-  for (const row of rows) {
-    const cents = (payments.get(row.external_trip_id) ?? [])
-      .filter((payment) => payment.reimbursement)
-      .reduce((sum, payment) => sum + payment.payoutCents, 0);
-    if (cents !== 0) out.push({ externalTripId: row.external_trip_id, date: row.date, cents });
-  }
-  return out;
-}
-
-function extraIn(extra: readonly { date: string; cents: number }[], start: string | undefined, end: string | undefined): number {
-  return extra
-    .filter((row) => (start === undefined || row.date >= start) && (end === undefined || row.date < end))
-    .reduce((sum, row) => sum + row.cents, 0);
-}
-
-function totalsFrom(sum: SumRow | null, expenseCents: number, extraReimbursementCents = 0) {
+function totalsFrom(sum: SumRow | null, expenseCents: number, extraReimbursementCents = 0, incomeOverride?: number) {
   const tripCount = Number(sum?.trip_count ?? 0);
   const payoutCents = Number(sum?.payout_cents ?? 0);
   const taxCents = tripCount === 0 || sum?.tax_cents === null || sum?.tax_cents === undefined
@@ -945,7 +886,7 @@ function totalsFrom(sum: SumRow | null, expenseCents: number, extraReimbursement
   const reimbursementCents = Math.max(0, Number(sum?.reimbursement_cents ?? 0)) + Math.max(0, Number(sum?.extras_cents ?? 0)) + extraReimbursementCents;
   // Owner income excludes delivery (company/manager money) and reimbursements (tolls, gas, EV charging):
   // both are inside payout but are not the owner's. payout = income + tax + delivery + reimbursements.
-  const incomeCents = payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents;
+  const incomeCents = incomeOverride ?? payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents;
   return {
     payoutCents,
     taxCents,
@@ -996,25 +937,6 @@ async function expenseSum(
   return Number(row?.expense_cents ?? 0);
 }
 
-async function tripSum(
-  db: PortalD1,
-  carId: number,
-  ledgerStart: string,
-  bounds?: { start?: string; end: string }
-): Promise<SumRow | null> {
-  const range = countedRange(ledgerStart, bounds);
-  if (range.end) {
-    return db
-      .prepare(`${selectReimbursement(TRIP_SUM_SQL, await tripMoneyColumns(db))} AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?`)
-      .bind(carId, range.start, range.end)
-      .first<SumRow>();
-  }
-  return db
-    .prepare(`${selectReimbursement(TRIP_SUM_SQL, await tripMoneyColumns(db))} AND COALESCE(end_date, start_date) >= ?`)
-    .bind(carId, range.start)
-    .first<SumRow>();
-}
-
 export async function carMoneyReport(db: PortalD1, carId: number, month: string, monthRange: { start: string; end: string }) {
   const ready = await tripMoneyColumns(db);
   const ledgerStart = await carLedgerStart(db, carId);
@@ -1023,89 +945,64 @@ export async function carMoneyReport(db: PortalD1, carId: number, month: string,
   const bounds = { start: monthRange.start, end: capEnd(monthRange.end, viewEnd)! };
   const allTime = viewEnd === null ? undefined : { end: viewEnd };
   const counted = clampToLedgerStart(bounds, ledgerStart);
-  const wheelbaseExtra = await wheelbaseReimbursements(db, carId, ledgerStart, viewEnd);
-  const [monthSum, toDateSum, allSum, monthExpenses, toDateExpenses, allExpenses, trips, expenses, platforms] =
-    await Promise.all([
-      tripSum(db, carId, ledgerStart, bounds),
-      tripSum(db, carId, ledgerStart, { end: bounds.end }),
-      tripSum(db, carId, ledgerStart, allTime),
-      expenseSum(db, carId, ledgerStart, bounds),
-      expenseSum(db, carId, ledgerStart, { end: bounds.end }),
-      expenseSum(db, carId, ledgerStart, allTime),
-      db
-        .prepare(
-          selectReimbursement(`SELECT id, platform, external_trip_id, start_at, end_at, start_date, end_date, status,
-                  counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents,
-                  delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
-           FROM trips
-           WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
-           ORDER BY COALESCE(end_date, start_date), id`, ready)
-        )
-        .bind(carId, counted.start, counted.end)
-        .all<ReportTripRow>(),
-      listExpenses(db, carId, bounds, ledgerStart),
-      db
-        .prepare(
-          selectReimbursement(`SELECT platform, COALESCE(SUM(payout_cents), 0) AS payout_cents, SUM(tax_cents) AS tax_cents,
-                  COALESCE(SUM(delivery_cents), 0) AS delivery_cents,
-                  COALESCE(SUM(reimbursement_cents), 0) AS reimbursement_cents
-           FROM trips
-           WHERE car_id = ? AND counts_as_income = 1 AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
-           GROUP BY platform
-           ORDER BY platform`, ready)
-        )
-        .bind(carId, counted.start, counted.end)
-        .all<PlatformSumRow>(),
-    ]);
+  const [tripRows, monthExpenses, toDateExpenses, allExpenses, expenses] = await Promise.all([
+    loadCarMoneyTrips(db, carId, ledgerStart, viewEnd, ready),
+    expenseSum(db, carId, ledgerStart, bounds),
+    expenseSum(db, carId, ledgerStart, { end: bounds.end }),
+    expenseSum(db, carId, ledgerStart, allTime),
+    listExpenses(db, carId, bounds, ledgerStart),
+  ]);
+  const attributed = await attributeCarMoney(db, tripRows, { floor: ledgerStart });
+  const monthLines = linesInRange(attributed, counted.start, counted.end);
+  const toDateLines = linesInRange(attributed, ledgerStart, bounds.end);
+  const allLines = linesInRange(attributed, ledgerStart, allTime?.end);
+  const monthSum = sumMoneyLines(monthLines);
+  const toDateSum = sumMoneyLines(toDateLines);
+  const allSum = sumMoneyLines(allLines);
 
   return {
     month,
-    attribution: "A trip counts entirely in the month it ends. Trips are not split across months.",
+    attribution:
+      "A trip counts entirely in the month it ends. Direct bookings from November 1, 2026 count in the month each payment was deposited.",
     ledgerStartDate: ledgerStart,
-    monthTotals: totalsFrom(monthSum, monthExpenses, extraIn(wheelbaseExtra, counted.start, counted.end)),
-    toDate: totalsFrom(toDateSum, toDateExpenses, extraIn(wheelbaseExtra, ledgerStart, bounds.end)),
-    allTime: totalsFrom(allSum, allExpenses, extraIn(wheelbaseExtra, ledgerStart, allTime?.end)),
-    platforms: platforms.results.map((row) => {
+    monthTotals: totalsFrom(monthSum, monthExpenses, 0, incomeOfLines(monthLines)),
+    toDate: totalsFrom(toDateSum, toDateExpenses, 0, incomeOfLines(toDateLines)),
+    allTime: totalsFrom(allSum, allExpenses, 0, incomeOfLines(allLines)),
+    platforms: sumPlatformLines(monthLines).map((row) => {
       const payoutCents = Number(row.payout_cents);
       const taxCents = row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents);
       const deliveryCents = Number(row.delivery_cents ?? 0);
-      const reimbursementCents =
-        Math.max(0, Number(row.reimbursement_cents ?? 0)) +
-        Math.max(0, Number(row.extras_cents ?? 0)) +
-        (row.platform === "wheelbase" ? extraIn(wheelbaseExtra, counted.start, counted.end) : 0);
       return {
         platform: row.platform,
         payoutCents,
         taxCents,
         deliveryCents,
-        incomeCents: payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents,
+        incomeCents: incomeOfLines(monthLines.filter((line) => line.row.platform === row.platform)),
       };
     }),
-    trips: trips.results.map((row) => ({
-      id: Number(row.id),
-      platform: row.platform,
-      externalTripId: row.external_trip_id,
-      startAt: row.start_at,
-      endAt: row.end_at,
-      startDate: row.start_date,
-      endDate: row.end_date,
-      status: row.status,
-      countsAsIncome: Number(row.counts_as_income) === 1,
-      grossCents: num(row.gross_cents),
-      platformFeesCents: num(row.platform_fees_cents),
-      payoutCents: Number(row.payout_cents),
-      taxCents: num(row.tax_cents),
-      deliveryCents: num(row.delivery_cents),
-      reimbursementCents:
-        Math.max(0, Number(row.reimbursement_cents ?? 0)) +
-        Math.max(0, Number(row.extras_cents ?? 0)) +
-        (row.platform === "wheelbase" && Number(row.counts_as_income) === 1
-          ? wheelbaseExtra.filter((extra) => extra.externalTripId === row.external_trip_id).reduce((sum, extra) => sum + extra.cents, 0)
-          : 0),
-      extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
-      pendingPayoutCents: num(row.pending_payout_cents),
-      hasPending: Number(row.has_pending) === 1,
-    })),
+    trips: monthLines
+      .slice()
+      .sort((a, b) => (a.statementDate < b.statementDate ? -1 : a.statementDate > b.statementDate ? 1 : Number(a.row.id) - Number(b.row.id)))
+      .map((line) => ({
+        id: Number(line.row.id),
+        platform: line.row.platform,
+        externalTripId: line.row.external_trip_id,
+        startAt: line.row.start_at,
+        endAt: line.row.end_at,
+        startDate: line.row.start_date,
+        endDate: line.row.end_date,
+        status: line.row.status,
+        countsAsIncome: line.countsAsIncome,
+        grossCents: line.grossCents,
+        platformFeesCents: line.platformFeesCents,
+        payoutCents: line.payoutCents,
+        taxCents: line.taxCents,
+        deliveryCents: line.deliveryCents,
+        reimbursementCents: line.reimbursementCents,
+        extraMileageCents: line.extraMileageCents,
+        pendingPayoutCents: line.pendingPayoutCents,
+        hasPending: line.hasPending,
+      })),
     expenses: expenses.map(expenseWithReceiptJson),
   };
 }

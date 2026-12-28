@@ -366,10 +366,19 @@ describe("wheelbase import", () => {
     assert.equal(stored?.status, "On Vacation");
     assert.equal(Number(stored?.counts_as_income), 1);
     const vacation = await call(env, "GET", `/api/portal/admin/cars/${ids[1]}/report?month=2026-11`);
-    const vacationTotals = vacation.data?.monthTotals as { payoutCents: number; taxCents: number; incomeCents: number };
-    assert.equal(vacationTotals.payoutCents, 52530);
-    assert.equal(vacationTotals.taxCents, 4750);
-    assert.equal(vacationTotals.incomeCents, 47780);
+    const vacationTotals = vacation.data?.monthTotals as {
+      payoutCents: number;
+      taxCents: number;
+      incomeCents: number;
+      pendingPayoutCents: number;
+    };
+    // Payment-based: only the deposited 286.15 counts; the 239.15 Manual Charge is still pending.
+    assert.equal(vacationTotals.payoutCents, 28615);
+    const vacationStatement = (await call(env, "GET", `/api/portal/admin/cars/${ids[1]}/statement?month=2026-11`)).data as {
+      statement: { incomeCents: number };
+    };
+    assert.equal(vacationTotals.incomeCents, vacationStatement.statement.incomeCents);
+    assert.equal(vacationTotals.pendingPayoutCents, 23915);
     const report = await call(env, "GET", `/api/portal/admin/cars/${ids[0]}/report?month=2026-11`);
     const totals = report.data?.monthTotals as {
       payoutCents: number;
