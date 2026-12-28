@@ -47,7 +47,7 @@ import { SHORT_BALANCE_FLAG_DAYS, wheelbaseReconciliation } from "./reconcile";
 import type { CsvFile, ImportUpload } from "./import/types";
 import {
   carStatement,
-  deletePayout,
+  deleteOwnerPayout,
   fleetStatement,
   getOwnerPayout,
   getPayout,
@@ -342,8 +342,8 @@ async function fleetResponse(
 
 /**
  * Payouts are made once per owner for all their cars. A new owner-level payout is stored on the owner's
- * lowest-id car (car_id is NOT NULL) and, since migration 0022, tagged with payouts.owner_id. Reads select
- * by owner_id, so the row stays with this owner even if that car later changes owner.
+ * lowest-id car when one exists and tagged with payouts.owner_id. Reads select by owner_id, so the row
+ * stays with this owner even if that car later changes owner or is removed (migration 0049).
  */
 async function ownerPayoutRoutes(
   request: Request,
@@ -361,7 +361,7 @@ async function ownerPayoutRoutes(
     if (method !== "DELETE") return methodNotAllowed("DELETE");
     const existing = await getOwnerPayout(db, ownerId, payoutId);
     if (!existing) return notFound();
-    await deletePayout(db, Number(existing.car_id), payoutId);
+    await deleteOwnerPayout(db, ownerId, payoutId);
     return json({ ok: true });
   }
   const list = path.match(/^\/api\/portal\/admin\/owners\/([1-9]\d*)\/(payouts|fleet-statement)$/);

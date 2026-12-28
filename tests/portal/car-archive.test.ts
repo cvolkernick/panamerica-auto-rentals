@@ -126,7 +126,7 @@ describe("closing snapshots: reproducible and verified", () => {
     assert.equal((await call(as(fx, MGR_ONLY), "GET", `/api/portal/admin/cars/${fx.ids.carA1}/archive`)).status, 403);
     assert.equal((await call(as(fx, ADMIN), "GET", `/api/portal/admin/cars/${fx.ids.carA1}/snapshots/99`)).status, 404);
     assert.equal((await call(as(fx, ADMIN), "POST", `/api/portal/admin/cars/${fx.ids.carA1}/archive`, {})).status, 405);
-    const old = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql"] });
+    const old = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql", "0049_owner_level_payouts.sql"] });
     const res = await call(as(old, ADMIN), "GET", `/api/portal/admin/cars/${old.ids.carA1}/history`);
     assert.equal(res.status, 409);
     assert.equal((res.data as { reason: string }).reason, "migration_pending");

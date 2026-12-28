@@ -16,6 +16,8 @@ const primaryButton =
   "h-11 bg-red px-6 font-heading tracking-[0.18em] text-white uppercase hover:bg-red/90";
 const secondaryButton =
   "h-11 border-white/25 bg-transparent px-5 font-heading tracking-[0.16em] text-white uppercase hover:bg-white/10 hover:text-white";
+const compactButton =
+  "h-9 border-white/25 bg-transparent px-3 font-heading text-xs tracking-[0.12em] text-white uppercase hover:bg-white/10 hover:text-white";
 const controlClass = `${portalInputClass} w-full min-w-0 [color-scheme:dark]`;
 
 function subscribeToNothing() {
@@ -28,6 +30,77 @@ function useEasternToday(): string {
 
 function signed(cents: number): string {
   return cents < 0 ? `(${formatUsdFromCents(-cents)})` : formatUsdFromCents(cents);
+}
+
+type FleetPayoutRow = FleetStatementJson["payouts"]["all"][number];
+
+/** Owner-level payouts that count through the selected month. No car column: one payout covers the fleet. */
+function OwnerPayoutsTable({
+  payouts,
+  admin,
+  saving,
+  onDelete,
+}: {
+  payouts: FleetPayoutRow[];
+  admin: boolean;
+  saving: boolean;
+  onDelete: (id: number) => void;
+}) {
+  const rows = [...payouts].sort((a, b) =>
+    a.paidDate === b.paidDate ? a.id - b.id : a.paidDate < b.paidDate ? -1 : 1
+  );
+  return (
+    <div className="mt-2 max-w-full min-w-0 overflow-x-auto rounded-xl ring-1 ring-white/10" data-owner-payouts-table>
+      <table className="w-full min-w-[28rem] text-left text-sm text-white">
+        <caption className="sr-only">Owner payouts through the selected month</caption>
+        <thead className="bg-white/5 text-white/70">
+          <tr>
+            {["Paid on", "Period", "Amount", "Note"].map((heading, index) => (
+              <th
+                key={heading}
+                className={`px-3 py-2 font-heading text-xs tracking-[0.12em] uppercase ${index === 2 ? "text-right" : ""}`}
+              >
+                {heading}
+              </th>
+            ))}
+            {admin ? (
+              <th className="px-3 py-2 font-heading text-xs tracking-[0.12em] uppercase" aria-label="Delete" />
+            ) : null}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.length === 0 ? (
+            <tr className="border-t border-white/10">
+              <td className="px-3 py-2 text-white/70" colSpan={admin ? 5 : 4}>
+                None recorded.
+              </td>
+            </tr>
+          ) : null}
+          {rows.map((payout) => (
+            <tr key={payout.id} className="border-t border-white/10 tabular-nums" data-owner-payout={payout.id}>
+              <td className="whitespace-nowrap px-3 py-2">{payout.paidDate}</td>
+              <td className="whitespace-nowrap px-3 py-2">{payout.periodMonth}</td>
+              <td className="whitespace-nowrap px-3 py-2 text-right">{formatUsdFromCents(payout.amountCents)}</td>
+              <td className="px-3 py-2 text-white/80">{payout.note ?? "—"}</td>
+              {admin ? (
+                <td className="whitespace-nowrap px-3 py-2 text-right">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className={compactButton}
+                    disabled={saving}
+                    onClick={() => onDelete(payout.id)}
+                  >
+                    Delete
+                  </Button>
+                </td>
+              ) : null}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
 }
 
 export function fleetPath(ownerId: number | null, month: string): string {
@@ -349,7 +422,7 @@ export function FleetSummary({
             </>
           )}
 
-          <div className="mt-8 rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" data-fleet-payout>
+          <div className="mt-8 min-w-0 max-w-full rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" data-fleet-payout>
             <h3 className="font-heading text-xs tracking-[0.16em] text-gold uppercase">Payout, all cars</h3>
             <dl className="mt-4 grid gap-3 text-sm text-white tabular-nums">
               <div className="flex justify-between gap-4">
@@ -372,30 +445,14 @@ export function FleetSummary({
               ) : null}
             </dl>
             <h4 className="mt-6 font-heading text-xs tracking-[0.16em] text-white/55 uppercase">
-              Payouts for {monthLabel}
+              Payouts through {monthLabel}
             </h4>
-            <ul className="mt-2 divide-y divide-white/10 text-sm text-white">
-              {data.payouts.thisMonth.length === 0 ? <li className="py-2 text-white/70">None recorded.</li> : null}
-              {data.payouts.thisMonth.map((payout) => (
-                <li key={payout.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
-                  <span>
-                    {payout.paidDate} · {formatUsdFromCents(payout.amountCents)}
-                    {payout.note ? ` · ${payout.note}` : ""}
-                  </span>
-                  {admin ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      className={secondaryButton}
-                      disabled={saving}
-                      onClick={() => removePayout(payout.id)}
-                    >
-                      Delete
-                    </Button>
-                  ) : null}
-                </li>
-              ))}
-            </ul>
+            <OwnerPayoutsTable
+              payouts={data.payouts.all.filter((payout) => payout.periodMonth <= data.month)}
+              admin={admin}
+              saving={saving}
+              onDelete={removePayout}
+            />
 
             {admin ? (
               data.month <= data.currentMonth ? (

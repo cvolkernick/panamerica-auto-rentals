@@ -209,11 +209,14 @@ Superseding notes for sections 3 to 5 above:
   `amount due = max(0, sum of car net to date - payouts with period month <= selected month)`.
   A car with a shortfall now nets against the owner's other cars (this replaces rule 3 in section 1
   for payouts only; each car's own statement is still self-contained).
-- **Storage, no schema change.** `payouts` is still keyed by `car_id`. A new payout is recorded at
-  owner level (`POST /api/portal/admin/owners/:id/payouts`, `DELETE .../payouts/:payoutId`) and is
-  stored on that owner's lowest-id car. Reads always sum across all of the owner's cars, so existing
-  per-car payout rows keep counting and no data migration is needed. The old per-car payout routes
-  (admin and owner) are removed. A car holding a payout row still cannot be deleted.
+- **Storage.** A new payout is recorded at owner level (`POST /api/portal/admin/owners/:id/payouts`,
+  `DELETE .../payouts/:payoutId`) and tagged with `payouts.owner_id` (migration 0022). Reads select
+  by owner, so a car that later changes owner leaves its stored payouts with the owner they were
+  paid to. Migration 0049 makes `car_id` nullable (`ON DELETE SET NULL`): removing the storing car
+  keeps the payout with that owner. New rows still record the owner's lowest-id car when one exists,
+  because the team write log still needs a car. The old per-car payout routes (admin and owner) are
+  removed. The fleet summary lists these payouts in an owner-level table (paid on, period, amount,
+  note). Apply 0049 by hand; do not run it from a deploy.
 - Month close: there is no month-close or locking in the portal beyond the "open" flag on the
   current month; the fleet summary shows "(month open)" when the selected month is still open.
 

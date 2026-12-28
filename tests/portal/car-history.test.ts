@@ -439,7 +439,7 @@ describe("partyCarWindows (the central access helper)", () => {
   });
 
   test("before 0022 it falls back to today's rules", async () => {
-    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql"] });
+    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql", "0049_owner_level_payouts.sql"] });
     assert.deepEqual(await partyWindowsForCar(fx.db, "owner", fx.ids.a, fx.ids.carA1), [
       { carId: fx.ids.carA1, start: "2026-11-01", end: null, readOnly: false },
     ]);

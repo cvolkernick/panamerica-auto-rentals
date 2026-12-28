@@ -39,7 +39,8 @@ import { extraMileageOf, extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumn
 
 export type PayoutRow = {
   id: number;
-  car_id: number;
+  /** Storage car. Null after migration 0049 when that car was removed; the payout stays with the owner. */
+  car_id: number | null;
   period_month: string;
   paid_date: string;
   amount_cents: number;
@@ -138,10 +139,32 @@ export async function deletePayout(db: PortalD1, carId: number, id: number): Pro
   return result.meta.changes > 0;
 }
 
-export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: number; createdAt: string } {
+/** Delete a payout that belongs to this owner, even if its storage car was later removed. */
+export async function deleteOwnerPayout(db: PortalD1, ownerId: number, id: number): Promise<boolean> {
+  try {
+    const result = await db
+      .prepare(
+        `DELETE FROM payouts
+         WHERE id = ?
+           AND (owner_id = ? OR (owner_id IS NULL AND car_id IN (SELECT id FROM cars WHERE owner_id = ?)))`
+      )
+      .bind(id, ownerId, ownerId)
+      .run();
+    return result.meta.changes > 0;
+  } catch (error) {
+    if (!isMissingPayoutOwnerColumn(error)) throw error;
+  }
+  const result = await db
+    .prepare(`DELETE FROM payouts WHERE id = ? AND car_id IN (SELECT id FROM cars WHERE owner_id = ?)`)
+    .bind(id, ownerId)
+    .run();
+  return result.meta.changes > 0;
+}
+
+export function payoutJson(row: PayoutRow): StatementPayoutInput & { carId: number | null; createdAt: string } {
   return {
     id: Number(row.id),
-    carId: Number(row.car_id),
+    carId: row.car_id === null || row.car_id === undefined ? null : Number(row.car_id),
     periodMonth: row.period_month,
     paidDate: row.paid_date,
     amountCents: Number(row.amount_cents),

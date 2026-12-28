@@ -370,7 +370,8 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
     months,
     cars,
     // Defense in depth: a payout that is not on one of this owner's cars is ignored.
-    payouts: input.payouts.filter((payout) => carIds.has(payout.carId)),
+    // After every car is gone, owner-tagged payouts (already scoped by the loader) still count.
+    payouts: carIds.size === 0 ? input.payouts : input.payouts.filter((payout) => carIds.has(payout.carId)),
     ...(input.repayments ? { repayments: input.repayments } : {}),
   };
 }

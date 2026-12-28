@@ -21,6 +21,7 @@ import type { ExpenseCategory } from "./expenses";
 import { plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
+import { payoutsCarIdIsNullable } from "./owner-payouts";
 import { closedPeriodLines, type SkippedImportLine } from "./import-closed-periods";
 import { isMissingSchema, receiptJson } from "./receipts";
 import { commitImportPayments } from "./wheelbase-payments";
@@ -1021,11 +1022,27 @@ export async function carDeleteConflict(
     .bind(carId)
     .first<{ ok: number }>();
   if (expenses) return "car_has_expenses";
-  const payouts = await db
-    .prepare(`SELECT 1 AS ok FROM payouts WHERE car_id = ? LIMIT 1`)
-    .bind(carId)
-    .first<{ ok: number }>();
-  if (payouts) return "car_has_payouts";
+  // Owner-tagged payouts belong to the owner, not the car (0049). Legacy rows with no owner_id still
+  // follow the car, and before 0049 car_id is NOT NULL so any payout still blocks the delete.
+  try {
+    const payouts = await db
+      .prepare(`SELECT owner_id FROM payouts WHERE car_id = ?`)
+      .bind(carId)
+      .all<{ owner_id: number | null }>();
+    if (payouts.results.length > 0) {
+      const nullable = await payoutsCarIdIsNullable(db);
+      const legacy = payouts.results.some((row) => row.owner_id === null || row.owner_id === undefined);
+      if (!nullable || legacy) return "car_has_payouts";
+    }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/no such column:?\s*(\w+\.)?owner_id/i.test(message)) throw error;
+    const payouts = await db
+      .prepare(`SELECT 1 AS ok FROM payouts WHERE car_id = ? LIMIT 1`)
+      .bind(carId)
+      .first<{ ok: number }>();
+    if (payouts) return "car_has_payouts";
+  }
   const history = await db
     .prepare(`SELECT 1 AS ok FROM team_write_log WHERE car_id = ? LIMIT 1`)
     .bind(carId)
