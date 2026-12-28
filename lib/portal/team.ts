@@ -111,6 +111,7 @@ import {
   incomeJson,
   insertExpenseStatement,
   insertManualIncomeStatement,
+  incomeMonthSummary,
   listIncome,
   listWriteLog,
   MANUAL_PLATFORM,
@@ -828,8 +829,10 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     if (method === "GET") {
       const month = monthParam(request);
       if (!month.ok) return month.response;
-      const rows = await listIncome(db, carId, month.value ? monthBounds(month.value) : undefined);
-      return json({ income: rows.map(incomeJson), month: month.value });
+      const bounds = month.value ? monthBounds(month.value) : undefined;
+      const rows = await listIncome(db, carId, bounds);
+      const summary = bounds ? await incomeMonthSummary(db, carId, bounds) : undefined;
+      return json({ income: rows.map(incomeJson), month: month.value, ...(summary ? { summary } : {}) });
     }
     if (method === "POST") {
       const body = await readJson(request);

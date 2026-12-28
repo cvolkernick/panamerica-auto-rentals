@@ -31,10 +31,11 @@ manager view (`managers.ts`, `manager-view.ts`), admin business financials (mana
 through `carStatementTotals` and `managerAccrual`), Wheelbase payment lines (`payout-statements.ts`
 `withoutReimbursements`), and utilization ADR.
 
-The admin/owner car money report (`carMoneyReport`) agrees with statements: it sums trips in SQL (Turo
-`reimbursement_cents`) and adds the matched Wheelbase Manual Charge deposits of counted Wheelbase trips on the
-payment method (on or after the November 1 cutover), in the month the trip ends, for the month, to-date and
-all-time totals, the platform rows and the trip rows.
+The admin/owner car money report (`carMoneyReport`) and the team-store monthly income summaries agree with
+statements: Turo trips and Wheelbase trips with no stored payments count in the month they end; Wheelbase trips
+on the payment method (on or after the November 1 cutover) count deposited money in each deposit month. Matched
+Wheelbase Manual Charge deposits come out of owner income in that same deposit month. Totals, platform rows and
+trip rows all use that rule.
 
 ## Business Financials
 

@@ -4,6 +4,14 @@ import { carLedgerStart, clampToLedgerStart } from "./ledger-start";
 import { adminEmailSet } from "./db";
 import type { PortalEnv } from "./env";
 import { isMissingAccountColumn } from "./managers";
+import {
+  attributeCarMoney,
+  incomeOfLines,
+  linesInRange,
+  loadCarMoneyTrips,
+  sumMoneyLines,
+  tripIdsInRange,
+} from "./payment-month-money";
 
 /** Platform label for income entered through the team connector. Imports never use it. */
 export const MANUAL_PLATFORM = "manual";
@@ -273,20 +281,47 @@ export async function listIncome(
   // Income lists only trips that count: on or after the car's ledger start.
   const ledgerStart = await carLedgerStart(db, carId);
   const counted = bounds ? clampToLedgerStart(bounds, ledgerStart) : null;
-  const result = counted
-    ? await db
-        .prepare(
-          `SELECT ${INCOME_COLUMNS} FROM trips
-           WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
-           ORDER BY COALESCE(end_date, start_date), id`
-        )
-        .bind(carId, counted.start, counted.end)
-        .all<IncomeRow>()
-    : await db
-        .prepare(`SELECT ${INCOME_COLUMNS} FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? ORDER BY COALESCE(end_date, start_date), id`)
-        .bind(carId, ledgerStart)
-        .all<IncomeRow>();
-  return result.results;
+  const result = await db
+    .prepare(
+      `SELECT ${INCOME_COLUMNS} FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? ORDER BY COALESCE(end_date, start_date), id`
+    )
+    .bind(carId, ledgerStart)
+    .all<IncomeRow>();
+  if (!counted) return result.results;
+  // Wheelbase trips from the cutover can have deposits in a month other than the end month.
+  const attributed = await attributeCarMoney(db, await loadCarMoneyTrips(db, carId, ledgerStart, null), { floor: ledgerStart });
+  const ids = tripIdsInRange(attributed, counted.start, counted.end);
+  return result.results.filter((row) => ids.has(Number(row.id)));
+}
+
+export type IncomeMonthSummary = {
+  tripCount: number;
+  payoutCents: number;
+  taxCents: number | null;
+  incomeCents: number;
+};
+
+/**
+ * Connector monthly totals for one car. Same payment-month rule as carMoneyReport and the owner
+ * statement: Wheelbase trips from the cutover count deposits in each month; Turo and trips with
+ * no stored payments keep the trip-end rule. A split trip counts once (countsAsTrip).
+ */
+export async function incomeMonthSummary(
+  db: PortalD1,
+  carId: number,
+  bounds: { start: string; end: string }
+): Promise<IncomeMonthSummary> {
+  const ledgerStart = await carLedgerStart(db, carId);
+  const counted = clampToLedgerStart(bounds, ledgerStart);
+  const attributed = await attributeCarMoney(db, await loadCarMoneyTrips(db, carId, ledgerStart, null), { floor: ledgerStart });
+  const lines = linesInRange(attributed, counted.start, counted.end);
+  const sum = sumMoneyLines(lines);
+  return {
+    tripCount: sum.trip_count,
+    payoutCents: sum.payout_cents,
+    taxCents: sum.tax_cents,
+    incomeCents: incomeOfLines(lines),
+  };
 }
 
 export async function getIncome(db: PortalD1, carId: number, id: number): Promise<IncomeRow | null> {

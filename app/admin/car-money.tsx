@@ -314,7 +314,7 @@ export function CarMoney({
       <h3 className="mt-10 text-xl font-bold text-white">Trips</h3>
       <div className="mt-4 min-w-0 overflow-hidden rounded-xl ring-1 ring-white/10">
         <table className="w-full min-w-0 text-left text-sm text-white">
-          <caption className="sr-only">Trips ending in {monthLabel}</caption>
+          <caption className="sr-only">Trips counted in {monthLabel}</caption>
           <thead className="bg-white/5 text-white/70">
             <tr>
               <th className="px-3 py-3 font-heading text-xs tracking-[0.14em] uppercase">Trip</th>
@@ -326,7 +326,7 @@ export function CarMoney({
             {report && report.trips.length === 0 ? (
               <tr>
                 <td colSpan={3} className="px-3 py-4 text-white/70">
-                  No trips end this month.
+                  No trips count this month.
                 </td>
               </tr>
             ) : null}
