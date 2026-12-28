@@ -71,7 +71,7 @@ export function PurchasePrice({
   }
 
   return (
-    <form className="mt-6 border-t border-white/10 pt-6" onSubmit={onSubmit}>
+    <form data-owner-mutation className="mt-6 border-t border-white/10 pt-6" onSubmit={onSubmit}>
       <PortalField id={fieldId} label="Purchase price" error={error}>
         <Input
           id={fieldId}

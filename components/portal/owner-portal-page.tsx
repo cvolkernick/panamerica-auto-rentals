@@ -111,7 +111,7 @@ export function OwnerPortalPage<T extends MonthModel>({
   if (gate.kind === "forbidden") return <PortalForbidden email={gate.email} />;
 
   const session = gate.kind === "ready" || gate.kind === "not-found" ? gate.session : null;
-  const ownerName = session ? session.owner.name || session.email : "Owner";
+  const ownerName = session ? session.viewAs?.name || session.owner.name || session.email : "Owner";
   const data = gate.kind === "ready" ? gate.data : null;
   const month = data?.month ?? query?.month ?? null;
   const logout = session ? (

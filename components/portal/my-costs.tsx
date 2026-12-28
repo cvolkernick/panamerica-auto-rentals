@@ -116,7 +116,7 @@ export function CostForm({
     onSubmit?.(v);
   }
   return (
-    <form data-my-costs-form={mode} onSubmit={submit} className="mt-4 rounded-md bg-navy p-4 ring-1 ring-white/10" noValidate>
+    <form data-owner-mutation data-my-costs-form={mode} onSubmit={submit} className="mt-4 rounded-md bg-navy p-4 ring-1 ring-white/10" noValidate>
       <p className="font-heading text-xs tracking-[0.16em] text-gold uppercase">{mode === "add" ? "Add a cost" : "Correct this entry"}</p>
       {mode === "correct" ? (
         <p className="mt-1 text-xs text-white/55">This rewrites the entry for every month it covers. To change a recurring amount from a date forward, use Change amount instead.</p>
@@ -197,6 +197,7 @@ export function ChangeAmountForm({
   const [date, setDate] = useState(today > entry.startDate ? today.slice(0, 8) + "01" : "");
   return (
     <form
+      data-owner-mutation
       data-my-costs-form="change"
       onSubmit={(e) => {
         e.preventDefault();
@@ -327,7 +328,7 @@ function EntryActions({
   const canCorrect = !readOnly || entry.correctable;
   if (!canCorrect) return null;
   return (
-    <span className={className}>
+    <span className={className} data-owner-mutation>
       {entry.frequency !== "once" && !ended ? (
         <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "change", entryId: entry.id })}>
           Change amount
@@ -404,7 +405,7 @@ export function MyCostsView({
           </p>
         </div>
         {data.readOnly || editing.kind === "add" ? null : (
-          <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "add" })} data-my-costs-add>
+          <button type="button" className={ghostButton} onClick={() => onEdit?.({ kind: "add" })} data-my-costs-add data-owner-mutation>
             Add a cost
           </button>
         )}

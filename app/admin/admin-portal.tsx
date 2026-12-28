@@ -611,6 +611,13 @@ export function AdminPortal() {
                   >
                     {inviteLinks.pendingId === owner.id ? "Creating link" : "Create invite link"}
                   </Button>
+                  <a
+                    href={"/owner/?ownerId=" + owner.id}
+                    data-view-as-owner={owner.id}
+                    className={secondaryButton + " inline-flex h-11 items-center rounded-md px-4 font-heading text-xs tracking-[0.16em] uppercase ring-1"}
+                  >
+                    View as owner
+                  </a>
                   <Button
                     type="button"
                     variant="outline"

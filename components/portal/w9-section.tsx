@@ -228,7 +228,7 @@ export function W9Section() {
       ) : null}
 
       {loaded === "ready" && editing ? (
-        <form className="mt-6 grid max-w-2xl gap-5" onSubmit={onSubmit} noValidate>
+        <form data-owner-mutation className="mt-6 grid max-w-2xl gap-5" onSubmit={onSubmit} noValidate>
           <PortalField id={field("legalName")} label="Name (as shown on your income tax return)" error={err("legalName")}>
             <Input id={field("legalName")} autoComplete="name" value={form.legalName} onChange={(e) => set("legalName", e.target.value)} className={portalInputClass} />
           </PortalField>

@@ -159,7 +159,7 @@ export function MakeMeSell({ car }: { car: Car }) {
           This car is no longer on your account, so this is read-only.
         </p>
       ) : (
-        <form className="mt-5" onSubmit={onSubmit}>
+        <form data-owner-mutation className="mt-5" onSubmit={onSubmit}>
           <PortalField id={fieldId} label="Asking price" error={error}>
             <div className="flex max-w-xs items-center gap-2">
               <span aria-hidden className="text-white/50">

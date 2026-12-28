@@ -154,6 +154,8 @@ export type SessionJson = {
   email: string;
   owner: OwnerJson;
   csrfToken: string;
+  /** Present only when an admin reads the session with ?ownerId= (View as owner preview). */
+  viewAs?: { ownerId: number; name: string; readOnly: true };
 } & Partial<SessionRoles>;
 
 export type PortalAuth = {

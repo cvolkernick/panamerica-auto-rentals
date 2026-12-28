@@ -195,7 +195,7 @@ export function OwnerMaintenanceApprovalsView({
                     </p>
                   ) : null}
 
-                  <div className="mt-4 flex flex-wrap items-center gap-3">
+                  <div data-owner-mutation className="mt-4 flex flex-wrap items-center gap-3">
                     <Button
                       type="button"
                       className={primaryButton}
@@ -220,7 +220,7 @@ export function OwnerMaintenanceApprovalsView({
                   </div>
 
                   {isDeclining ? (
-                    <div className="mt-4 grid gap-2 rounded-lg bg-navy p-3 ring-1 ring-white/15" data-decline-form={item.id}>
+                    <div data-owner-mutation className="mt-4 grid gap-2 rounded-lg bg-navy p-3 ring-1 ring-white/15" data-decline-form={item.id}>
                       <label
                         htmlFor={`decline-reason-${item.id}`}
                         className="font-heading text-xs tracking-[0.14em] text-white/80 uppercase"

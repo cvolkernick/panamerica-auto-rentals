@@ -61,12 +61,16 @@ describe("owner analytics API", () => {
     }
   });
 
-  test("identity comes only from the session: ownerId and email query parameters change nothing", async () => {
+  test("identity comes only from the session: email and carId query parameters change nothing; another owner's ownerId is refused", async () => {
     const fx = await seed();
     const env = as(fx, OWNER_A);
     const plain = await call(env, "GET", FLEET("overview"));
-    const spoof = await call(env, "GET", `${FLEET("overview")}&ownerId=${fx.ids.b}&email=${OWNER_B}&carId=${fx.ids.carB1}`);
+    const spoof = await call(env, "GET", `${FLEET("overview")}&email=${OWNER_B}&carId=${fx.ids.carB1}`);
     assert.equal(spoof.text, plain.text);
+    // Admin "View as owner": a non-admin ownerId for another owner is an explicit 403, never B's data.
+    const other = await call(env, "GET", `${FLEET("overview")}&ownerId=${fx.ids.b}&email=${OWNER_B}&carId=${fx.ids.carB1}`);
+    assert.equal(other.status, 403);
+    assert.ok(!other.text.includes("SENTINEL-B"));
   });
 
   test("only GET is served; a signed-out request is rejected", async () => {
