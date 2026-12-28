@@ -23,6 +23,8 @@ import { ownerHref } from "@/lib/portal/owner-app-paths";
 import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
 import { MyCosts } from "@/components/portal/my-costs";
 
+import { OwnerMaintenanceView } from "@/components/portal/owner-maintenance-view";
+
 import { MakeMeSell } from "./make-me-sell";
 
 /**
@@ -191,6 +193,8 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
       </div>
 
       <MyCosts carId={data.car.carId} month={data.month} ownerShareCents={s.ownerNetCents} />
+
+      <OwnerMaintenanceView carId={data.car.carId} />
 
       <MakeMeSell car={data.car} />
 

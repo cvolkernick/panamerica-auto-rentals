@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { carAdminHref, carIdFromAdminKey, normalizePlateKey, plateKeyFromPath } from "../../lib/portal/car-path";
+import { carAdminHref, carIdFromAdminKey, carMaintenanceHref, maintenancePathFromAdminPath, normalizePlateKey, plateKeyFromPath } from "../../lib/portal/car-path";
 import { insertCar } from "../../lib/portal/db";
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
@@ -60,6 +60,12 @@ describe("admin car page keys", () => {
     assert.equal(carAdminHref({ id: 4, licensePlate: "   " }), "/admin/cars/id-4/");
     assert.equal(plateKeyFromPath("/admin/cars/AB%20C-12/"), "AB C-12");
     assert.equal(plateKeyFromPath("/admin/cars/"), null);
+    assert.equal(plateKeyFromPath("/admin/cars/AB%20C-12/maintenance/"), null);
+    assert.equal(carMaintenanceHref({ id: 4, licensePlate: "AB C-12" }), "/admin/cars/AB%20C-12/maintenance/");
+    assert.equal(carMaintenanceHref({ id: 4, licensePlate: "   " }), "/admin/cars/id-4/maintenance/");
+    assert.equal(maintenancePathFromAdminPath("/admin/cars/AB%20C-12/maintenance/"), "AB C-12");
+    assert.equal(maintenancePathFromAdminPath("/admin/cars/id-4/maintenance/"), "id-4");
+    assert.equal(maintenancePathFromAdminPath("/admin/cars/AB%20C-12/"), null);
     assert.equal(carIdFromAdminKey("id-12"), 12);
     assert.equal(carIdFromAdminKey("ID-12"), 12);
     assert.equal(carIdFromAdminKey("id-01"), null);

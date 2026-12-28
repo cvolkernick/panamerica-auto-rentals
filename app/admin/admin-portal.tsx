@@ -28,6 +28,7 @@ import { addDays } from "@/lib/portal/statement";
 
 import { sessionRoleFlags, type PortalRoleFlags } from "@/lib/portal/destinations";
 import type { StorageStatusJson } from "@/lib/portal/receipts-usage";
+import type { UpcomingCarJson } from "@/lib/portal/car-maintenance-page-shared";
 import type { AdminAccountJson, CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/portal/types";
 import { parseCarCreate, parseCarPatch, parseOwnerCreate, parseOwnerPatch } from "@/lib/portal/validate";
 
@@ -127,6 +128,7 @@ export function AdminPortal() {
   const [existingForm, setExistingForm] = useState({ accountId: "", confirm: false });
   const [existingErrors, setExistingErrors] = useState<Record<string, string>>({});
   const [storageStatus, setStorageStatus] = useState<StorageStatusJson | null>(null);
+  const [upcomingByCar, setUpcomingByCar] = useState<Record<number, UpcomingCarJson>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -171,6 +173,12 @@ export function AdminPortal() {
       // Receipt storage level for the banner. Best effort: any failure just shows no banner.
       const storage = await portalRequest<{ storage: StorageStatusJson | null }>("/api/portal/admin/receipts-storage");
       if (!cancelled) setStorageStatus(storage.ok ? (storage.data?.storage ?? null) : null);
+      const upcoming = await portalRequest<{ cars: UpcomingCarJson[] }>("/api/portal/admin/maintenance/upcoming");
+      if (!cancelled && upcoming.ok && upcoming.data) {
+        const next: Record<number, UpcomingCarJson> = {};
+        for (const row of upcoming.data.cars) next[row.carId] = row;
+        setUpcomingByCar(next);
+      }
     })();
     return () => {
       cancelled = true;
@@ -786,6 +794,16 @@ export function AdminPortal() {
                 <p className="mt-3">
                   <CarInsuranceBadge insuranceStatus={car.insuranceStatus} insuranceType={car.insuranceType} />
                 </p>
+                {upcomingByCar[car.id]?.upcoming ? (
+                  <p className="mt-3">
+                    <span
+                      className="rounded-full bg-gold/20 px-3 py-1 text-xs text-gold"
+                      data-upcoming-maintenance={car.id}
+                    >
+                      {upcomingByCar[car.id].overdue ? "Maintenance overdue" : "Upcoming maintenance"}
+                    </span>
+                  </p>
+                ) : null}
                 <div className="mt-6 flex flex-wrap gap-x-4 gap-y-2">
                   <Button variant="outline" className={secondaryButton} asChild>
                     <a href={href}>Ledger</a>

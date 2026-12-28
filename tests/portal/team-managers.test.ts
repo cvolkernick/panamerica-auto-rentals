@@ -219,13 +219,54 @@ describe("team connector car-to-manager lookup", async () => {
     // FE-189: POST and DELETE /cars/:id/manager now assign/unassign (full token). With no body, POST is a
     // 400 validation error and writes nothing; DELETE on a car with no open manager is an idempotent no-op.
     assert.equal((await team(env, "PATCH", `/cars/${cars.startsToday}/manager`)).status, 405);
+    assert.equal((await team(env, "PUT", `/cars/${cars.startsToday}/manager`)).status, 405);
     assert.equal((await team(env, "POST", `/cars/${cars.startsToday}/manager`)).status, 400);
-    for (const method of ["POST", "PATCH", "DELETE"]) {
+    for (const method of ["POST", "PUT", "PATCH", "DELETE"]) {
       assert.equal((await team(env, method, "/managers/assignments")).status, 405);
     }
 
     const log = await requireDb(env).prepare(`SELECT COUNT(*) AS n FROM team_write_log`).first<{ n: number }>();
     assert.equal(Number(log?.n), 0);
+  });
+
+  test("successful manager reads write nothing to team_write_log", async () => {
+    const { env, cars } = await fleet();
+    const one = await team(env, "GET", `/cars/${cars.startsToday}/manager`);
+    assert.equal(one.status, 200, one.text);
+    const list = await team(env, "GET", "/managers/assignments");
+    assert.equal(list.status, 200, list.text);
+    const log = await requireDb(env).prepare(`SELECT COUNT(*) AS n FROM team_write_log`).first<{ n: number }>();
+    assert.equal(Number(log?.n), 0);
+  });
+
+  test("overlapping covering assignments pick the latest start, then the highest id", async () => {
+    const env = devEnv(PANAMERICA, { PORTAL_TEAM_TOKEN: TOKEN, ADMIN_EMAILS: ADMIN_LIST_EMAIL });
+    const carId = await seedCar(env, 9, 1);
+    const today = todayEastern();
+    const earlier = await seedManager(env, "Dana Test");
+    const later = await seedManager(env, "Evan Test");
+    const tied = await seedManager(env, "Fay Test");
+    await assign(env, carId, earlier, addDays(today, -20), addDays(today, 10));
+    await assign(env, carId, later, addDays(today, -3), addDays(today, 10));
+    const one = await team(env, "GET", `/cars/${carId}/manager`);
+    assert.equal(one.status, 200, one.text);
+    assert.equal((one.data?.manager as { name: string } | null)?.name, "Evan Test");
+    const list = await team(env, "GET", "/managers/assignments");
+    const items = (list.data?.assignments as Item[]).filter((item) => item.car_id === carId);
+    assert.equal(items.length, 1);
+    assert.equal(items[0]?.manager?.name, "Evan Test");
+    assert.deepEqual({ ...one.data, as_of: undefined }, { ...items[0], as_of: undefined });
+
+    const tieCar = await seedCar(env, 10, 1);
+    await assign(env, tieCar, later, addDays(today, -4), addDays(today, 8));
+    await assign(env, tieCar, tied, addDays(today, -4), addDays(today, 8));
+    const tiedOne = await team(env, "GET", `/cars/${tieCar}/manager`);
+    assert.equal((tiedOne.data?.manager as { name: string } | null)?.name, "Fay Test");
+    const tiedList = ((await team(env, "GET", "/managers/assignments")).data?.assignments as Item[]).filter(
+      (item) => item.car_id === tieCar
+    );
+    assert.equal(tiedList.length, 1);
+    assert.equal(tiedList[0]?.manager?.name, "Fay Test");
   });
 
   test("cookie sessions do not reach the team lookup", async () => {

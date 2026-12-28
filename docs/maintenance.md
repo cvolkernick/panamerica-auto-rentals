@@ -192,7 +192,7 @@ Connector (service token; events use `actor_type` `connector`; not `team_write_l
 - Tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
 - `panam_add_maintenance` accepts `assigned_manager_id`, `due_date`, `vendor`, and a $0 `estimate_cents`. `panam_update_maintenance` clears a field only when it is named in `clear` (sent as `null`); omitted fields stay unchanged.
 
-Owners have no route. Owner car JSON does not grow a maintenance field.
+The per-car admin page is `/admin/cars/<plate>/maintenance/` (or `/admin/cars/id-<id>/maintenance/`). It lists service history, recurring intervals, and downtime. Admin writes service logs and intervals. Downtime uses the existing `car_blocks` routes. Owners can read their own car at `GET /api/portal/cars/:id/maintenance-page`. The admin fleet list shows an upcoming-maintenance badge.
 
 List query: `status` (`open`, `all`, or one status), `priority`, `carId`, `managerId`, `assignedManagerId`, `rentalImpact`, `overdue=1`, `needsRecord=1`. Response: `{ items, summary, truncated }`. Items include a car label and the current manager's name and the assignee's name. They never include an owner name or email.
 
@@ -200,7 +200,7 @@ Item GET adds `events` (oldest first) and `links`.
 
 ## Portal UI
 
-The per-car panel is on the admin car page and inside a manager's current car card. The fleet page uses the same detail. Owners have no maintenance UI.
+The per-car panel is on the admin car page and inside a manager's current car card. The fleet page uses the same detail. The dedicated history page is linked from the admin car page. Owners see a read-only maintenance section on `/owner/vehicle/`.
 
 An admin, or a manager on a car they currently manage, can edit an existing item: title, category, priority, due date, vendor, assignee, estimate, and rental impact. Save sends `PATCH .../maintenance/:itemId` with `expectedVersion`. A `409` `stale` answer shows "This item was changed by someone else. Reload to see the latest." and a Reload action. A `409` `bad_transition` and field validation errors are shown as plain text. The form keeps what was typed.
 

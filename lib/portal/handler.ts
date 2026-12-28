@@ -67,6 +67,7 @@ import { accountRoles } from "./roles";
 import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
 import { ADMIN_CAR_BLOCKS_PATH, routeAdminCarBlocks } from "./car-blocks";
+import { routeAdminMaintenancePage, routeOwnerMaintenancePage } from "./car-maintenance-page";
 import { routeAdminBusinessFinancials } from "./business-financials";
 import { RENTER_CHARGES_ADMIN_PREFIX, routeRenterCharges } from "./renter-charges";
 import { routeOwnerAnalytics } from "./owner-analytics-routes";
@@ -316,6 +317,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   const ownerMaintenanceApprovals = await routeOwnerMaintenanceApprovals(request, db, path, method, viewOwner.id, env);
   if (ownerMaintenanceApprovals) return ownerMaintenanceApprovals;
 
+  const ownerMaintenancePage = await routeOwnerMaintenancePage(request, ownerDb, path, method, viewOwner.id);
+  if (ownerMaintenancePage) return ownerMaintenancePage;
+
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
   if (ownedCar) {
     if (method !== "GET" && method !== "PATCH") return methodNotAllowed("GET, PATCH");
@@ -463,6 +467,9 @@ async function routeAdmin(
 
   const maintenance = await routeAdminMaintenance(request, db, path, method, actorId, env);
   if (maintenance) return maintenance;
+
+  const maintenancePage = await routeAdminMaintenancePage(request, db, path, method, actorId);
+  if (maintenancePage) return maintenancePage;
 
   if (path === "/api/portal/admin/connector-capabilities") {
     if (method !== "GET") return methodNotAllowed("GET");
