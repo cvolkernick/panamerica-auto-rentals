@@ -503,7 +503,7 @@ describe("statement API", () => {
     assert.equal((await call(env, "DELETE", `/api/portal/admin/owners/2/payouts/${payout.id}`)).status, 200);
     const after = await call(env, "GET", "/api/portal/admin/owners/2/fleet-statement?month=2025-11");
     assert.equal(after.data?.amountDueCents, 16000);
-    // A car that holds a payout row cannot be deleted.
+    // A car that still has trips cannot be deleted. Owner-tagged payouts alone no longer block it (0049).
     await call(env, "POST", "/api/portal/admin/owners/2/payouts", {
       periodMonth: "2025-11",
       paidDate: "2025-12-05",

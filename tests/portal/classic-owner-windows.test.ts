@@ -130,7 +130,7 @@ describe("classic owner routes on the owner windows (A1b)", () => {
   });
 
   test("before 0022: classic routes keep today's rules (current cars only)", async () => {
-    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql"] });
+    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql", "0049_owner_level_payouts.sql"] });
     const a = as(fx, OWNER_A);
     assert.equal((await call(a, "GET", `/api/portal/cars/${fx.ids.carA1}/report?month=2026-11`)).status, 200);
     assert.equal((await call(a, "GET", `/api/portal/cars/${fx.ids.carB1}/report?month=2026-11`)).status, 404);

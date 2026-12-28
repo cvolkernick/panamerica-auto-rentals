@@ -419,12 +419,15 @@ export async function carOwnerSince(db: PortalD1, id: number): Promise<string | 
  * Retiring a real car is a status change (A2), never this.
  */
 export async function deleteCar(db: PortalD1, id: number): Promise<void> {
+  const { detachOwnerPayoutsStatement, payoutsCarIdIsNullable } = await import("./owner-payouts");
+  const detach = (await payoutsCarIdIsNullable(db)) ? [detachOwnerPayoutsStatement(db, id)] : [];
   const segment = await openSegment(db, id);
   if (segment === "missing_table" || typeof db.batch !== "function") {
+    for (const statement of detach) await statement.run();
     await db.prepare(`DELETE FROM cars WHERE id = ?`).bind(id).run();
     return;
   }
-  await db.batch([deleteCarHistoryStatement(db, id), db.prepare(`DELETE FROM cars WHERE id = ?`).bind(id)]);
+  await db.batch([...detach, deleteCarHistoryStatement(db, id), db.prepare(`DELETE FROM cars WHERE id = ?`).bind(id)]);
 }
 
 export async function getPasswordHash(db: PortalD1, ownerId: number): Promise<string | null> {

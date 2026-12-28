@@ -444,5 +444,7 @@ describe("fleet summary API", () => {
     }
     const fleetSource = readFileSync(new URL("../../app/owner/fleet-summary.tsx", import.meta.url), "utf8");
     assert.equal(/Net amount due, all cars/.test(fleetSource), true);
+    assert.equal(/data-owner-payouts-table/.test(fleetSource), true);
+    assert.equal(/Payouts through/.test(fleetSource), true);
   });
 });

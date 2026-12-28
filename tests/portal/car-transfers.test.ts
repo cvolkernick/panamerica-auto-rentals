@@ -298,7 +298,7 @@ describe("import pre-filter for closed periods", () => {
   });
 
   test("before 0022 nothing is skipped", async () => {
-    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql"] });
+    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql", "0049_owner_level_payouts.sql"] });
     const skipped = await closedPeriodLines(fx.db, "turo", [
       { id: 1, row_number: 2, external_trip_id: "X", start_date: "2026-11-10", end_date: "2026-11-12", car_id: fx.ids.carA1 },
     ]);
@@ -308,7 +308,7 @@ describe("import pre-filter for closed periods", () => {
 
 describe("before 0022", () => {
   test("transfer routes answer 409 migration_pending", async () => {
-    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql"] });
+    const fx = await seed({ skip: ["0022_car_history.sql", "0023_car_history_backfill.sql", "0049_owner_level_payouts.sql"] });
     const res = await call(as(fx, ADMIN), "GET", `/api/portal/admin/cars/${fx.ids.carA1}/reconcile?action=retire&date=${DATE}`);
     assert.equal(res.status, 409);
     assert.equal((res.data as { reason: string }).reason, "migration_pending");

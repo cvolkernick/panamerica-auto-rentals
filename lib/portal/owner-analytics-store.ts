@@ -70,7 +70,7 @@ type ExpenseRowOut = {
 
 type PayoutRowOut = {
   id: number;
-  car_id: number;
+  car_id: number | null;
   period_month: string;
   paid_date: string;
   amount_cents: number;
@@ -205,6 +205,7 @@ async function loadPayouts(
   } catch (error) {
     if (!isMissingPayoutOwnerColumn(error)) throw error;
   }
+  if (ids.length === 0) return { rows: [], byOwner: false };
   const rows = (
     await db
       .prepare(
@@ -231,13 +232,19 @@ export function ownedPayoutRows(
 ): PayoutRowOut[] {
   const carIds = new Set(windows.map((w) => w.carId));
   if (!loaded.byOwner) {
-    assertOwned(carIds, loaded.rows);
-    return loaded.rows.filter((r) => windows.some((w) => w.carId === Number(r.car_id) && monthInWindow(w, r.period_month)));
+    assertOwned(carIds, loaded.rows as { car_id: number }[]);
+    return loaded.rows.filter((r) => r.car_id !== null && windows.some((w) => w.carId === Number(r.car_id) && monthInWindow(w, r.period_month)));
+  }
+  if (carIds.size === 0) {
+    return loaded.rows.map((row) => {
+      if (Number(row.paid_owner_id) !== ownerId) throw new OwnerScopeViolation();
+      return row;
+    });
   }
   const anchor = Math.min(...carIds);
   return loaded.rows.map((row) => {
     if (Number(row.paid_owner_id) !== ownerId) throw new OwnerScopeViolation();
-    return carIds.has(Number(row.car_id)) ? row : { ...row, car_id: anchor };
+    return row.car_id !== null && carIds.has(Number(row.car_id)) ? row : { ...row, car_id: anchor };
   });
 }
 
@@ -248,7 +255,23 @@ export async function loadOwnerData(
   knownPromo?: string | null | OwnerPromoSettings
 ): Promise<OwnerDataInput> {
   const windows = await ownerCarWindows(db, ownerId);
-  if (windows.length === 0) return { cars: [], trips: [], expenses: [], payouts: [] };
+  if (windows.length === 0) {
+    // Payouts belong to the owner (0022/0049), so they still count after every car is gone.
+    const loaded = await loadPayouts(db, ownerId, [], DEFAULT_LEDGER_START_DATE);
+    const payoutRows = ownedPayoutRows(ownerId, windows, loaded);
+    return {
+      cars: [],
+      trips: [],
+      expenses: [],
+      payouts: payoutRows.map((row) => ({
+        id: Number(row.id),
+        carId: row.car_id === null ? 0 : Number(row.car_id),
+        periodMonth: row.period_month,
+        paidDate: row.paid_date,
+        amountCents: Number(row.amount_cents),
+      })),
+    };
+  }
   const cars = await loadCars(db, windows);
   const ids = [...new Set(windows.map((w) => w.carId))];
   const floor = windows.map((w) => w.start).sort()[0];
@@ -302,7 +325,7 @@ export async function loadOwnerData(
   }));
   const payouts: OwnerPayoutInput[] = payoutRows.map((row) => ({
     id: Number(row.id),
-    carId: Number(row.car_id),
+    carId: row.car_id === null ? 0 : Number(row.car_id),
     periodMonth: row.period_month,
     paidDate: row.paid_date,
     amountCents: Number(row.amount_cents),
