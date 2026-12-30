@@ -56,6 +56,7 @@ describe("partner cars: explicit portal car id -> fleet slug link", () => {
       6: "r1s-2023",
       7: "model-3-2020",
       8: "bmw-330i-xdrive-2019",
+      11: "optima-2015",
     });
   });
 
