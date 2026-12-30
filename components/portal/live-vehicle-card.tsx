@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { LiveVehicleMap } from "@/components/portal/live-vehicle-map";
 import type {
   TelemetryFreshness,
+  TelemetryStoredCodes,
   TelemetryValue,
   VehicleTelemetryPayload,
 } from "@/lib/portal/integrations/types";
@@ -137,6 +138,102 @@ function numericTile(
   );
 }
 
+const STORED_CODES_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function isRecentCode(reportedAt: string, now?: Date): boolean {
+  const reported = Date.parse(reportedAt);
+  return Number.isFinite(reported) && (now ?? new Date()).getTime() - reported <= STORED_CODES_WINDOW_MS;
+}
+
+export function StoredCodesHistory({ codes, now }: { codes: TelemetryStoredCodes | null; now?: Date }) {
+  const list = codes?.codes ?? [];
+  if (!codes || list.length === 0) {
+    return <p className="mt-4 text-sm text-white/75">No codes reported.</p>;
+  }
+  const older = !isRecentCode(codes.reportedAt, now);
+  return (
+    <ul className="mt-4 divide-y divide-white/10" data-stored-codes-history>
+      {list.map((code, index) => (
+        <li key={`${code}-${index}`} className="flex flex-wrap items-center justify-between gap-2 py-3" data-code-age={older ? "older" : "recent"}>
+          <span className="font-mono text-base font-bold text-white">{code}</span>
+          <span className="flex flex-wrap items-center gap-2 text-sm text-white/75">
+            <time dateTime={codes.reportedAt}>Reported {formatCodeDate(codes.reportedAt)}</time>
+            <span className="rounded-full px-2 py-0.5 text-xs text-white/80 ring-1 ring-white/20">
+              {older ? "Older than 7 days" : "Last 7 days"}
+            </span>
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function StoredCodesTile({
+  codes,
+  now,
+  defaultOpen = false,
+}: {
+  codes: TelemetryStoredCodes | null;
+  now?: Date;
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const dialogRef = useRef<HTMLDialogElement | null>(null);
+  const titleId = useId();
+  const recent = codes !== null && isRecentCode(codes.reportedAt, now);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (open && dialog && !dialog.open) {
+      if (typeof dialog.showModal === "function") dialog.showModal();
+      else dialog.setAttribute("open", "");
+    }
+  }, [open]);
+
+  return (
+    <div className="h-full" data-signal="stored-codes">
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        onClick={() => setOpen(true)}
+        className="h-full w-full cursor-pointer rounded-lg bg-navy/60 p-3.5 text-left ring-1 ring-white/10 hover:ring-white/30 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gold"
+      >
+        <span className="block text-xs text-white/60">Stored codes</span>
+        <span className={`mt-1 block font-heading font-bold tabular-nums text-white ${recent ? "text-lg" : "text-base"}`}>
+          {recent && codes ? `Codes reported ${formatCodeDate(codes.reportedAt)}` : "No codes reported in the last 7 days."}
+        </span>
+        <span className="mt-2 block text-xs text-gold">View code history</span>
+      </button>
+      {open ? (
+        <dialog
+          ref={dialogRef}
+          aria-labelledby={titleId}
+          onClose={() => setOpen(false)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setOpen(false);
+          }}
+          {...(defaultOpen ? { open: true } : {})}
+          className="m-auto max-h-[80vh] w-[calc(100%-2rem)] max-w-lg overflow-y-auto rounded-xl bg-navy-mid p-5 text-left text-white ring-1 ring-white/15 backdrop:bg-black/70 sm:p-6"
+        >
+          <div className="flex items-center justify-between gap-4">
+            <h3 id={titleId} className="font-heading text-lg font-bold text-white">Code history</h3>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="rounded-lg px-3 py-1.5 text-sm text-white ring-1 ring-white/20 hover:bg-white/10"
+            >
+              Close
+            </button>
+          </div>
+          <p className="mt-2 text-sm text-white/60">Codes in the latest stored list reported by the vehicle.</p>
+          <StoredCodesHistory codes={codes} now={now} />
+        </dialog>
+      ) : null}
+    </div>
+  );
+}
+
 export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
   const [state, setState] = useState<
     | { kind: "loading" }
@@ -171,6 +268,27 @@ export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
   }, [carId, mode]);
 
   if (state.kind === "hidden") return null;
+
+  return <LiveVehicleView carId={carId} mode={mode} payload={state.kind === "ready" ? state.payload : state.kind === "error" ? "error" : null} />;
+}
+
+/** Shared presentation for the admin and owner cards. */
+export function LiveVehicleView({
+  carId,
+  mode,
+  payload,
+  now,
+  defaultCodeHistoryOpen = false,
+}: LiveVehicleCardProps & {
+  payload: VehicleTelemetryPayload | "error" | null;
+  now?: Date;
+  defaultCodeHistoryOpen?: boolean;
+}) {
+  const state = payload === null
+    ? ({ kind: "loading" } as const)
+    : payload === "error"
+      ? ({ kind: "error" } as const)
+      : ({ kind: "ready", payload } as const);
 
   return (
     <section
@@ -231,17 +349,7 @@ export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
                 formatMilesExact,
                 "dtc-clear-distance"
               )}
-              <SignalTile
-                label="Stored codes"
-                valueText={
-                  state.payload.signals.storedCodes
-                    ? `Codes reported ${formatCodeDate(state.payload.signals.storedCodes.reportedAt)}`
-                    : "—"
-                }
-                timestamp={state.payload.signals.storedCodes?.reportedAt ?? null}
-                freshness={state.payload.signals.storedCodes?.freshness ?? null}
-                testId="stored-codes"
-              />
+              <StoredCodesTile key={carId} codes={state.payload.signals.storedCodes} now={now} defaultOpen={defaultCodeHistoryOpen} />
             </div>
 
             {mode === "admin" && state.payload.location ? (

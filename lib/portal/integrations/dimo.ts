@@ -244,7 +244,7 @@ function parseNumericSignal(
   };
 }
 
-function parseStoredCodes(node: RawSignalNode, now: Date): TelemetryStoredCodes | null {
+function parseStoredCodes(node: RawSignalNode): TelemetryStoredCodes | null {
   if (!node || typeof node !== "object") return null;
   const ts = typeof node.timestamp === "string" && node.timestamp.trim() ? node.timestamp.trim() : null;
   if (!ts) return null;
@@ -253,10 +253,16 @@ function parseStoredCodes(node: RawSignalNode, now: Date): TelemetryStoredCodes 
   if (!trimmed || trimmed === "[]" || trimmed.toLowerCase() === "null" || trimmed.toLowerCase() === "none") {
     return null;
   }
-  return {
-    reportedAt: ts,
-    freshness: computeFreshness(ts, now),
-  };
+  let codes: string[];
+  try {
+    const parsed: unknown = trimmed.startsWith("[") ? JSON.parse(trimmed) : null;
+    codes = Array.isArray(parsed)
+      ? parsed.map((item) => String(item ?? "").trim()).filter(Boolean)
+      : trimmed.split(/[\s,;]+/).filter(Boolean);
+  } catch {
+    codes = trimmed.split(/[\s,;[\]"]+/).filter(Boolean);
+  }
+  return codes.length > 0 ? { reportedAt: ts, codes } : null;
 }
 
 function parseLocation(node: RawLocationNode, now: Date): TelemetryLocation | null {
@@ -303,7 +309,7 @@ function normalizeSignalsLatest(
       now,
       (km) => round1(km * KM_TO_MILES)
     ),
-    storedCodes: parseStoredCodes(latest.obdDTCList as RawSignalNode, now),
+    storedCodes: parseStoredCodes(latest.obdDTCList as RawSignalNode),
   };
 
   const location = includeLocation
@@ -318,7 +324,6 @@ function normalizeSignalsLatest(
     signals.coolantTempF?.timestamp ?? null,
     signals.distanceWithMilMiles?.timestamp ?? null,
     signals.distanceSinceDtcClearMiles?.timestamp ?? null,
-    signals.storedCodes?.reportedAt ?? null,
     location?.timestamp ?? null,
   ].filter((t): t is string => t !== null && Number.isFinite(Date.parse(t)));
 
