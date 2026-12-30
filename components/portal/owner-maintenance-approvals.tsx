@@ -356,34 +356,46 @@ export function OwnerMaintenanceApprovals({ compact = false }: { compact?: boole
   }, [load]);
 
   async function handleApprove(itemId: number) {
+    const target = data?.pending.find((item) => item.id === itemId);
     setBusyId(itemId);
     setError("");
     setNotice("");
     const res = await portalRequest<{ item: OwnerMaintenanceApprovalJson }>(
       `/api/portal/owner/maintenance-approvals/${itemId}/approve`,
-      { method: "POST" }
+      { method: "POST", body: target?.revision ? { revision: target.revision } : {} }
     );
     setBusyId(null);
     if (!res.ok) {
-      setError(res.error?.reason === "already_approved" ? "This estimate was already approved." : "Could not approve this estimate.");
+      setError(
+        res.error?.reason === "stale_revision"
+          ? "A newer estimate was submitted for this item. The list has been refreshed."
+          : res.error?.reason === "already_approved"
+            ? "This estimate was already approved."
+            : "Could not approve this estimate."
+      );
       await load();
       return;
     }
-    setNotice("Estimate approved. Panamerica admin has been notified to coordinate payment and release the work.");
+    setNotice("Estimate approved. Panamerica admin has been notified for final sign-off.");
     await load();
   }
 
   async function handleDecline(itemId: number, reason: string) {
+    const target = data?.pending.find((item) => item.id === itemId);
     setBusyId(itemId);
     setError("");
     setNotice("");
     const res = await portalRequest<{ item: OwnerMaintenanceApprovalJson }>(
       `/api/portal/owner/maintenance-approvals/${itemId}/decline`,
-      { method: "POST", body: { reason } }
+      { method: "POST", body: { reason, ...(target?.revision ? { revision: target.revision } : {}) } }
     );
     setBusyId(null);
     if (!res.ok) {
-      setError(res.error?.fields?.reason ?? "Could not decline this estimate.");
+      setError(
+        res.error?.reason === "stale_revision"
+          ? "A newer estimate was submitted for this item. The list has been refreshed."
+          : (res.error?.fields?.reason ?? "Could not decline this estimate.")
+      );
       await load();
       return;
     }

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 
 import { portalRequest } from "@/components/portal/api";
 import { AdminNav } from "@/components/portal/admin-nav";
+import { AdminMaintenanceApprovalQueue } from "@/components/portal/maintenance/admin-approval-queue";
 import { MaintenanceFleet } from "@/components/portal/maintenance/maintenance-fleet";
 import { PortalLogin, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
@@ -60,6 +61,7 @@ export function MaintenanceAdmin() {
         </>
       }
     >
+      <AdminMaintenanceApprovalQueue />
       <MaintenanceFleet today={todayEastern()} />
     </PortalShell>
   );

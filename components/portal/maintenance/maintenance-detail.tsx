@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useState, type FormEvent } from "react";
 
 import { portalRequest } from "@/components/portal/api";
@@ -59,8 +60,16 @@ export function MaintenanceDetail({
   const [editMessage, setEditMessage] = useState("");
   const [stale, setStale] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [confirmingPayment, setConfirmingPayment] = useState(false);
-  const [paymentMessage, setPaymentMessage] = useState("");
+  const [estimateInput, setEstimateInput] = useState(
+    detail.item.estimateCents !== null ? (detail.item.estimateCents / 100).toFixed(2) : ""
+  );
+  const [submittingEstimate, setSubmittingEstimate] = useState(false);
+  const [estimateMessage, setEstimateMessage] = useState("");
+  const [estimateError, setEstimateError] = useState("");
+  const [adminBusy, setAdminBusy] = useState(false);
+  const [adminDeclineOpen, setAdminDeclineOpen] = useState(false);
+  const [adminDeclineReason, setAdminDeclineReason] = useState("");
+  const [adminActionError, setAdminActionError] = useState("");
   const [seenId, setSeenId] = useState(detail.item.id);
   const [seenVersion, setSeenVersion] = useState(detail.item.version);
   if (seenId !== detail.item.id || seenVersion !== detail.item.version) {
@@ -95,17 +104,80 @@ export function MaintenanceDetail({
     if (saved.ok) onChanged();
   }
 
-  async function markPaidReady() {
-    setConfirmingPayment(true);
-    setPaymentMessage("");
-    const saved = await portalRequest(`${apiBase}/maintenance/${detail.item.id}/mark-paid-ready`, {
-      method: "POST",
-    });
-    setConfirmingPayment(false);
-    if (!saved.ok) {
-      setPaymentMessage("Could not confirm payment. Refresh and try again.");
+  async function submitEstimate(event: FormEvent) {
+    event.preventDefault();
+    setEstimateError("");
+    setEstimateMessage("");
+    const cleaned = estimateInput.replace(/[$,\s]/g, "");
+    const dollars = Number(cleaned);
+    if (!cleaned || !Number.isFinite(dollars) || dollars < 0 || dollars > 50000) {
+      setEstimateError("Enter a valid non-negative dollar estimate.");
       return;
     }
+    const estimateCents = Math.round(dollars * 100);
+    setSubmittingEstimate(true);
+    const result = await portalRequest<{ item: MaintenanceDetailJson["item"] }>(
+      `${apiBase}/maintenance/${detail.item.id}/estimate`,
+      {
+        method: "POST",
+        body: { estimateCents, expectedVersion: detail.item.version },
+      }
+    );
+    setSubmittingEstimate(false);
+    if (!result.ok) {
+      setEstimateError(
+        result.error?.reason === "stale_version"
+          ? "This item changed while you were editing. Reloading."
+          : (result.error?.fields?.estimateCents ?? result.error?.reason ?? "Could not submit estimate.")
+      );
+      if (result.error?.reason === "stale_version") onChanged();
+      return;
+    }
+    setEstimateMessage(
+      estimateCents > 30000
+        ? "Estimate submitted. Sent to the car owner for approval first, then admin."
+        : "Estimate submitted. Sent to Panamerica admin for approval."
+    );
+    onChanged();
+  }
+
+  async function adminApproveRound() {
+    const rev = detail.item.approvalRound?.revision;
+    if (!rev) return;
+    setAdminBusy(true);
+    setAdminActionError("");
+    const result = await portalRequest(
+      `/api/portal/admin/maintenance/${detail.item.id}/approve`,
+      { method: "POST", body: { revision: rev } }
+    );
+    setAdminBusy(false);
+    if (!result.ok) {
+      setAdminActionError(result.error?.reason ?? "Could not approve estimate.");
+      return;
+    }
+    onChanged();
+  }
+
+  async function adminDeclineRound() {
+    const rev = detail.item.approvalRound?.revision;
+    if (!rev) return;
+    if (!adminDeclineReason.trim()) {
+      setAdminActionError("Enter a reason for declining.");
+      return;
+    }
+    setAdminBusy(true);
+    setAdminActionError("");
+    const result = await portalRequest(
+      `/api/portal/admin/maintenance/${detail.item.id}/decline`,
+      { method: "POST", body: { revision: rev, reason: adminDeclineReason.trim() } }
+    );
+    setAdminBusy(false);
+    if (!result.ok) {
+      setAdminActionError(result.error?.fields?.reason ?? result.error?.reason ?? "Could not decline estimate.");
+      return;
+    }
+    setAdminDeclineOpen(false);
+    setAdminDeclineReason("");
     onChanged();
   }
 
@@ -202,52 +274,153 @@ export function MaintenanceDetail({
           Version {detail.item.version}
         </p>
       </header>
-      {detail.item.ownerApprovalStatus ? (
-        <div
-          className="grid gap-2 rounded-lg bg-white/5 p-4 ring-1 ring-white/10"
-          data-owner-approval-panel={detail.item.ownerApprovalStatus}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-heading text-xs tracking-[0.14em] text-white/60 uppercase">
-              Owner approval
-            </span>
+      <div
+        className="grid gap-3 rounded-lg bg-white/5 p-4 ring-1 ring-white/10"
+        data-approval-chain-panel={detail.item.approvalRound?.status ?? "none"}
+        data-owner-approval-panel={detail.item.ownerApprovalStatus ?? undefined}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-heading text-xs tracking-[0.14em] text-white/60 uppercase">
+            Estimate approval{detail.item.approvalRound ? ` · Rev #${detail.item.approvalRound.revision}` : ""}
+          </span>
+          {detail.item.ownerApprovalStatus ? (
             <span
               className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${ownerApprovalBadgeClass(detail.item.ownerApprovalStatus)}`}
             >
               {OWNER_APPROVAL_LABELS[detail.item.ownerApprovalStatus]}
             </span>
+          ) : (
+            <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs font-medium text-white/70">
+              No estimate submitted
+            </span>
+          )}
+        </div>
+        {detail.item.approvalRound ? (
+          <p className="text-sm text-white/80">
+            Submitted estimate:{" "}
+            <strong className="text-white tabular-nums">
+              {formatUsdFromCents(detail.item.approvalRound.estimateCents)}
+            </strong>
+            {detail.item.approvalRound.estimateCents > 30000
+              ? " · Over $300 (owner → admin)"
+              : " · $300 or under (admin only)"}
+          </p>
+        ) : null}
+        {(detail.item.approvalRound?.status === "declined" || detail.item.ownerApprovalStatus === "owner_declined") &&
+        (detail.item.approvalRound?.declineReason || detail.item.ownerDeclineReason) ? (
+          <p className="rounded-md bg-red/15 px-3 py-2 text-sm text-red-100 ring-1 ring-red/40" data-detail-decline-reason>
+            <span className="font-semibold text-white">Decline reason:</span>{" "}
+            {detail.item.approvalRound?.declineReason ?? detail.item.ownerDeclineReason}
+          </p>
+        ) : null}
+        {detail.item.status !== "completed" && detail.item.status !== "canceled" && detail.item.approvalRound?.status !== "approved" ? (
+          <p className="text-xs text-amber-200/90" data-work-gate-notice>
+            Work cannot move to In Progress or Completed until an estimate is approved.
+          </p>
+        ) : null}
+        {detail.item.approvalRound?.status === "approved" ? (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs text-emerald-200/85">
+              Approved for service. Overruns above 15%, $100, or crossing $300 require a revised estimate.
+            </p>
+            {actor === "manager" ? (
+              <Link
+                href={`/manager/expenses/?carId=${detail.item.carId}&maintenanceItemId=${detail.item.id}`}
+                className="inline-flex h-9 items-center rounded-md bg-gold px-3 font-heading text-xs font-bold tracking-[0.14em] text-navy uppercase hover:bg-gold/90"
+                data-submit-reimbursement-link
+              >
+                Submit for reimbursement
+              </Link>
+            ) : null}
           </div>
-          {detail.item.estimateCents !== null ? (
-            <p className="text-sm text-white/80">
-              Estimate: <strong className="text-white">{formatUsdFromCents(detail.item.estimateCents)}</strong>
-            </p>
-          ) : null}
-          {detail.item.ownerApprovalStatus === "owner_declined" && detail.item.ownerDeclineReason ? (
-            <p className="text-sm text-white/90" data-detail-decline-reason>
-              <span className="font-semibold text-white">Decline reason:</span> {detail.item.ownerDeclineReason}
-            </p>
-          ) : null}
-          {detail.item.ownerApprovalStatus === "pending_admin_payment" && actor === "admin" ? (
-            <div className="mt-1 flex flex-wrap items-center gap-3">
+        ) : null}
+        {actor === "admin" && detail.item.approvalRound?.status === "pending_admin" ? (
+          <div className="grid gap-2 border-t border-white/10 pt-3">
+            <div className="flex flex-wrap items-center gap-3">
               <Button
                 type="button"
                 className="h-10 bg-gold px-4 font-heading text-xs font-bold tracking-[0.16em] text-navy uppercase hover:bg-gold/90"
-                disabled={confirmingPayment}
-                data-mark-paid-ready-btn
-                onClick={markPaidReady}
+                disabled={adminBusy}
+                data-admin-approve-round-btn
+                onClick={() => void adminApproveRound()}
               >
-                {confirmingPayment ? "Confirming…" : "Mark Paid & Ready for Service"}
+                {adminBusy ? "Working…" : "Approve estimate"}
               </Button>
-              {paymentMessage ? <p className="text-xs text-red-300">{paymentMessage}</p> : null}
+              {!adminDeclineOpen ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className={secondaryButton}
+                  disabled={adminBusy}
+                  onClick={() => setAdminDeclineOpen(true)}
+                >
+                  Decline
+                </Button>
+              ) : null}
             </div>
-          ) : null}
-          {detail.item.ownerApprovalStatus === "paid_ready" ? (
-            <p className="text-xs text-emerald-200/80">
-              Payment confirmed by admin. Approved and ready for manager service workflow.
+            {adminDeclineOpen ? (
+              <div className="grid gap-2 rounded-md bg-navy p-3 ring-1 ring-white/15">
+                <Textarea
+                  rows={2}
+                  value={adminDeclineReason}
+                  onChange={(e) => setAdminDeclineReason(e.target.value)}
+                  placeholder="Reason for declining (sent to manager)…"
+                  className={portalInputClass}
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    className="h-9 bg-red px-4 font-heading text-xs tracking-[0.14em] text-white uppercase hover:bg-red/90"
+                    disabled={adminBusy}
+                    onClick={() => void adminDeclineRound()}
+                  >
+                    Confirm decline
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-9 border-white/25 bg-transparent px-4 text-xs text-white"
+                    onClick={() => setAdminDeclineOpen(false)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+            {adminActionError ? <p className="text-xs text-red-300">{adminActionError}</p> : null}
+          </div>
+        ) : null}
+        {detail.item.status !== "completed" && detail.item.status !== "canceled" ? (
+          <form onSubmit={(e) => void submitEstimate(e)} className="grid gap-2 border-t border-white/10 pt-3" data-estimate-submit-form>
+            <label className="font-heading text-xs tracking-[0.14em] text-white/70 uppercase" htmlFor={`estimate-input-${detail.item.id}`}>
+              {detail.item.approvalRound ? "Submit revised estimate (USD)" : "Submit estimate for approval (USD)"}
+            </label>
+            <div className="flex flex-wrap items-center gap-3">
+              <input
+                id={`estimate-input-${detail.item.id}`}
+                type="text"
+                inputMode="decimal"
+                value={estimateInput}
+                onChange={(e) => setEstimateInput(e.target.value)}
+                placeholder="250.00"
+                className={`${portalInputClass} max-w-44`}
+              />
+              <Button
+                type="submit"
+                className="h-11 bg-gold px-5 font-heading text-xs font-bold tracking-[0.16em] text-navy uppercase hover:bg-gold/90"
+                disabled={submittingEstimate}
+              >
+                {submittingEstimate ? "Submitting…" : detail.item.approvalRound ? "Resubmit estimate" : "Submit estimate"}
+              </Button>
+            </div>
+            <p className="text-xs text-white/55">
+              Estimates $300 or under go to admin. Estimates over $300 go to the car owner first, then admin.
             </p>
-          ) : null}
-        </div>
-      ) : null}
+            {estimateError ? <p className="text-xs text-red-300">{estimateError}</p> : null}
+            {estimateMessage ? <p className="text-xs text-emerald-300">{estimateMessage}</p> : null}
+          </form>
+        ) : null}
+      </div>
       {editing ? (
         <MaintenanceEditForm
           item={detail.item}
