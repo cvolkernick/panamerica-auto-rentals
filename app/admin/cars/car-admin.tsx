@@ -27,6 +27,7 @@ import type { CarJson, OwnerJson, PortalErrorJson, SessionJson } from "@/lib/por
 import { parseCarPatch } from "@/lib/portal/validate";
 
 import { CarLedger } from "../car-ledger";
+import { LiveVehicleCard } from "@/components/portal/live-vehicle-card";
 import { MaintenancePanel } from "@/components/portal/maintenance/maintenance-panel";
 import { CarMoney, useEasternToday } from "../car-money";
 import { CarUtilization } from "../car-utilization";
@@ -344,6 +345,8 @@ export function CarAdmin() {
           </div>
         </section>
       </div>
+
+      <LiveVehicleCard carId={car.id} mode="admin" />
 
       <CarLedger car={car} />
       <CarUtilization carId={car.id} month={month} onMonthChange={setMonthOverride} />

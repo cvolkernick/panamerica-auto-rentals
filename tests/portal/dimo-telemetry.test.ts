@@ -1,0 +1,361 @@
+import assert from "node:assert/strict";
+import { describe, it, beforeEach } from "node:test";
+import type { PortalEnv } from "../../lib/portal/env";
+import { handlePortal } from "../../lib/portal/handler";
+import {
+  clearDimoCaches,
+  computeFreshness,
+  NOT_AVAILABLE_MESSAGE,
+  type VehicleTelemetryPayload,
+} from "../../lib/portal/integrations";
+import { bytesToHex, keccak256, personalSign } from "../../lib/portal/integrations/eth-sign";
+import {
+  checkCurrentOwnerAccess,
+  routeAdminTelemetry,
+  routeOwnerTelemetry,
+} from "../../lib/portal/integrations/routes";
+import { createMemoryD1 } from "./memory-d1";
+import { call, devEnv, request } from "./support";
+
+const TEST_PRIV_KEY = "0x" + "11".repeat(32);
+const TEST_CLIENT_ID = "0x1234567890abcdef1234567890abcdef12345678";
+const TEST_REDIRECT_URI = "http://localhost:8796/";
+
+function fakeJwt(expSec: number): string {
+  const header = btoa(JSON.stringify({ alg: "RS256", typ: "JWT" })).replace(/=/g, "");
+  const payload = btoa(JSON.stringify({ exp: expSec })).replace(/=/g, "");
+  return `${header}.${payload}.sig`;
+}
+
+function makeMockDimoFetch(options: {
+  signalsLatest?: Record<string, unknown>;
+  failExchange401Once?: boolean;
+  failTelemetry401Once?: boolean;
+  failStatus?: number;
+  calls?: { url: string; body?: string; auth?: string }[];
+} = {}): typeof fetch {
+  let exchange401Done = false;
+  let telemetry401Done = false;
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  const calls = options.calls ?? [];
+
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const body = typeof init?.body === "string" ? init.body : undefined;
+    const headers = new Headers(init?.headers);
+    calls.push({ url, body, auth: headers.get("authorization") ?? undefined });
+
+    if (url.includes("/auth/web3/generate_challenge")) {
+      return new Response(JSON.stringify({ challenge: "Sign this DIMO challenge", state: "state-123" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("/auth/web3/submit_challenge")) {
+      return new Response(JSON.stringify({ access_token: fakeJwt(exp) }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("/v1/tokens/exchange")) {
+      if (options.failExchange401Once && !exchange401Done) {
+        exchange401Done = true;
+        return new Response("unauthorized", { status: 401 });
+      }
+      if (options.failStatus) {
+        return new Response("error", { status: options.failStatus });
+      }
+      return new Response(JSON.stringify({ token: fakeJwt(exp) }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    if (url.includes("telemetry-api.dimo.zone/query")) {
+      if (options.failTelemetry401Once && !telemetry401Done) {
+        telemetry401Done = true;
+        return new Response("unauthorized", { status: 401 });
+      }
+      if (options.failStatus) {
+        return new Response("error", { status: options.failStatus });
+      }
+      return new Response(JSON.stringify({ data: { signalsLatest: options.signalsLatest ?? {} } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return new Response("not found", { status: 404 });
+  }) as typeof fetch;
+}
+
+async function seedCarAndOwners(db: ReturnType<typeof createMemoryD1>) {
+  await db
+    .prepare("INSERT INTO owners (id, name, email, is_admin) VALUES (101, 'Admin', 'admin@example.com', 1)")
+    .run();
+  await db
+    .prepare("INSERT INTO owners (id, name, email, is_admin) VALUES (102, 'Current Owner', 'current@example.com', 0)")
+    .run();
+  await db
+    .prepare("INSERT INTO owners (id, name, email, is_admin) VALUES (103, 'Past Owner', 'past@example.com', 0)")
+    .run();
+  await db
+    .prepare("INSERT INTO owners (id, name, email, is_admin) VALUES (104, 'Other Owner', 'other@example.com', 0)")
+    .run();
+
+  await db
+    .prepare(
+      "INSERT INTO cars (id, owner_id, make, model, year, color, license_plate, vin, status) VALUES (100, 102, 'Toyota', 'Corolla', 2022, 'White', '24EWUH', 'JTDEPMAE0N0000001', 'active')"
+    )
+    .run();
+
+  // Replace auto-seeded history row with past owner 103 (2025-01-01..2026-01-01) and current owner 102 (2026-01-01..NULL).
+  await db.prepare("DELETE FROM car_assignment_history WHERE car_id = 100").run();
+  await db
+    .prepare(
+      "INSERT INTO car_assignment_history (car_id, owner_id, start_date, end_date, start_kind, end_kind) VALUES (100, 103, '2026-11-01', '2026-12-01', 'initial', 'owner_transfer')"
+    )
+    .run();
+  await db
+    .prepare(
+      "INSERT INTO car_assignment_history (car_id, owner_id, start_date, end_date, start_kind, end_kind) VALUES (100, 102, '2026-12-01', NULL, 'owner_transfer', NULL)"
+    )
+    .run();
+}
+
+describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
+  beforeEach(() => {
+    clearDimoCaches();
+  });
+
+  it("migration 0051 enforces defaults and unique (provider, external_id)", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+
+    await db
+      .prepare("INSERT INTO car_integrations (car_id, provider, external_id) VALUES (100, 'dimo', '131908')")
+      .run();
+
+    const row = await db
+      .prepare("SELECT enabled, owner_location FROM car_integrations WHERE car_id = 100")
+      .first<{ enabled: number; owner_location: number }>();
+    assert.equal(row?.enabled, 0);
+    assert.equal(row?.owner_location, 0);
+
+    await assert.rejects(
+      () =>
+        db
+          .prepare("INSERT INTO car_integrations (car_id, provider, external_id) VALUES (100, 'dimo', '131908')")
+          .run(),
+      /UNIQUE/i
+    );
+  });
+
+  it("keccak256 matches standard Ethereum test vectors", () => {
+    assert.equal(bytesToHex(keccak256(new Uint8Array())), "c5d2460186f7233c927e7db2dcc703c0e500b653ca82273b7bfad8045d85a470");
+    assert.equal(bytesToHex(keccak256(new TextEncoder().encode("abc"))), "4e03657aea45a94fc7d47ba826c8d667c0d1e6e33a64a036ec44f58fa12d6c45");
+  });
+
+  it("personalSign returns a 65-byte EIP-191 hex signature with v in {27, 28}", () => {
+    const sig = personalSign("hello dimo", TEST_PRIV_KEY);
+    assert.match(sig, /^0x[0-9a-f]{130}$/);
+    const v = Number.parseInt(sig.slice(-2), 16);
+    assert.ok(v === 27 || v === 28, `expected v 27 or 28, got ${v}`);
+  });
+
+  it("computes freshness thresholds (<=24h fresh, >24h stale, >7d offline)", () => {
+    const now = new Date("2026-12-29T18:00:00Z");
+    assert.equal(computeFreshness("2026-12-29T12:00:00Z", now), "fresh");
+    assert.equal(computeFreshness("2026-12-28T17:59:00Z", now), "stale");
+    assert.equal(computeFreshness("2026-12-22T17:59:00Z", now), "offline");
+  });
+
+  it("unauthenticated requests to admin and owner telemetry endpoints return 401", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    const env: PortalEnv = { DB: db, ADMIN_EMAILS: "admin@example.com" };
+
+    const adminRes = await handlePortal(request("GET", "/api/portal/admin/cars/100/telemetry", { origin: null }), env);
+    assert.equal(adminRes.status, 401);
+
+    const ownerRes = await handlePortal(request("GET", "/api/portal/cars/100/telemetry", { origin: null }), env);
+    assert.equal(ownerRes.status, 401);
+  });
+
+  it("returns exact not-available message when car has no integration or enabled=0", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    const adminEnv = devEnv("admin@example.com", { DB: db });
+    const ownerEnv = devEnv("current@example.com", { DB: db });
+
+    // No row yet
+    const a1 = await call(adminEnv, "GET", "/api/portal/admin/cars/100/telemetry");
+    assert.equal(a1.status, 200);
+    assert.deepEqual(a1.data, { status: "not_available", message: NOT_AVAILABLE_MESSAGE });
+
+    const o1 = await call(ownerEnv, "GET", "/api/portal/cars/100/telemetry");
+    assert.equal(o1.status, 200);
+    assert.deepEqual(o1.data, { status: "not_available", message: NOT_AVAILABLE_MESSAGE });
+
+    // Row present with enabled = 0
+    await db
+      .prepare("INSERT INTO car_integrations (car_id, provider, external_id, enabled) VALUES (100, 'dimo', '131908', 0)")
+      .run();
+    const a2 = await call(adminEnv, "GET", "/api/portal/admin/cars/100/telemetry");
+    assert.deepEqual(a2.data, { status: "not_available", message: NOT_AVAILABLE_MESSAGE });
+  });
+
+  it("enforces current-owner only: current=200, past=403, unrelated=404, retired=403", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+
+    assert.equal(await checkCurrentOwnerAccess(db, 100, 102), "current");
+    assert.equal(await checkCurrentOwnerAccess(db, 100, 103), "past");
+    assert.equal(await checkCurrentOwnerAccess(db, 100, 104), "none");
+
+    const pastEnv = devEnv("past@example.com", { DB: db });
+    const otherEnv = devEnv("other@example.com", { DB: db });
+
+    const pastRes = await call(pastEnv, "GET", "/api/portal/cars/100/telemetry");
+    assert.equal(pastRes.status, 403);
+    assert.equal(pastRes.data?.reason, "past_owner");
+
+    const otherRes = await call(otherEnv, "GET", "/api/portal/cars/100/telemetry");
+    assert.equal(otherRes.status, 404);
+
+    // Retiring the car turns the current owner into a past owner for live telemetry
+    await db.prepare("UPDATE car_assignment_history SET end_date = '2026-12-20', end_kind = 'retire' WHERE car_id = 100 AND end_date IS NULL").run();
+    await db.prepare("UPDATE cars SET status = 'retired', retired_at = '2026-12-20' WHERE id = 100").run();
+    assert.equal(await checkCurrentOwnerAccess(db, 100, 102), "past");
+  });
+
+  it("admin gets location & privileges [1,3,4]; owner gets privileges [1] and NO location", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    // Even if owner_location=1 in DB, v1 owner endpoint must NEVER return location
+    await db
+      .prepare(
+        "INSERT INTO car_integrations (car_id, provider, external_id, enabled, owner_location) VALUES (100, 'dimo', '131908', 1, 1)"
+      )
+      .run();
+
+    const now = new Date("2026-12-29T18:00:00Z");
+    const env: PortalEnv = {
+      DB: db,
+      DIMO_CLIENT_ID: TEST_CLIENT_ID,
+      DIMO_API_KEY: TEST_PRIV_KEY,
+      DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+    };
+
+    const calls: { url: string; body?: string; auth?: string }[] = [];
+    const mockFetch = makeMockDimoFetch({
+      calls,
+      signalsLatest: {
+        lastSeen: "2026-12-29T17:30:00Z",
+        powertrainTransmissionTravelledDistance: { value: 100000, timestamp: "2026-12-29T17:30:00Z" },
+        powertrainFuelSystemRelativeLevel: { value: 64.4, timestamp: "2026-12-29T17:00:00Z" },
+        lowVoltageBatteryCurrentVoltage: { value: 12.6, timestamp: "2026-12-27T12:00:00Z" }, // stale
+        powertrainCombustionEngineECT: { value: 90, timestamp: "2026-12-29T17:30:00Z" }, // 194 F
+        obdDistanceWithMIL: { value: 0, timestamp: "2026-12-29T17:30:00Z" },
+        obdDistanceSinceDTCClear: { value: 1609.344, timestamp: "2026-12-10T12:00:00Z" }, // offline (~1000 mi)
+        obdDTCList: { value: "P0420", timestamp: "2026-12-20T10:00:00Z" },
+        currentLocationCoordinates: {
+          timestamp: "2026-12-29T17:30:00Z",
+          value: { latitude: 27.9506, longitude: -82.4572 },
+        },
+      },
+    });
+
+    // Admin call
+    const adminRes = await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", {
+      now,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(adminRes);
+    assert.equal(adminRes.status, 200);
+    const adminPayload = (await adminRes.json()) as Extract<VehicleTelemetryPayload, { status: "ok" }>;
+    assert.equal(adminPayload.status, "ok");
+    assert.equal(adminPayload.signals.odometerMiles?.value, 62137.1);
+    assert.equal(adminPayload.signals.fuelPercent?.value, 64.4);
+    assert.equal(adminPayload.signals.batteryVolts?.value, 12.6);
+    assert.equal(adminPayload.signals.batteryVolts?.freshness, "stale");
+    assert.equal(adminPayload.signals.coolantTempF?.value, 194);
+    assert.equal(adminPayload.signals.distanceWithMilMiles?.value, 0);
+    assert.equal(adminPayload.signals.distanceSinceDtcClearMiles?.value, 1000);
+    assert.equal(adminPayload.signals.distanceSinceDtcClearMiles?.freshness, "offline");
+    assert.deepEqual(adminPayload.signals.storedCodes, {
+      reportedAt: "2026-12-20T10:00:00Z",
+      freshness: "offline",
+    });
+    assert.deepEqual(adminPayload.location, {
+      latitude: 27.9506,
+      longitude: -82.4572,
+      timestamp: "2026-12-29T17:30:00Z",
+      freshness: "fresh",
+    });
+
+    const adminExchange = calls.find((c) => c.url.includes("/v1/tokens/exchange"));
+    assert.deepEqual(JSON.parse(adminExchange?.body ?? "{}").privileges, [1, 3, 4]);
+
+    // Second admin call within 2 minutes hits cache (no extra telemetry request)
+    const countBefore = calls.length;
+    const cachedAdmin = await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", {
+      now: new Date(now.getTime() + 60_000),
+      fetchImpl: mockFetch,
+    });
+    assert.equal(cachedAdmin?.status, 200);
+    assert.equal(calls.length, countBefore);
+
+    // Owner call uses privileges [1] only and never requests or returns location
+    const ownerRes = await routeOwnerTelemetry(db, env, "/api/portal/cars/100/telemetry", "GET", 102, {
+      now,
+      fetchImpl: mockFetch,
+    });
+    assert.ok(ownerRes);
+    assert.equal(ownerRes.status, 200);
+    const ownerPayload = (await ownerRes.json()) as Record<string, unknown>;
+    assert.equal(ownerPayload.status, "ok");
+    assert.equal("location" in ownerPayload, false);
+
+    const ownerExchanges = calls.filter((c) => c.url.includes("/v1/tokens/exchange"));
+    assert.deepEqual(JSON.parse(ownerExchanges[ownerExchanges.length - 1]?.body ?? "{}").privileges, [1]);
+    const ownerQuery = calls.filter((c) => c.url.includes("telemetry-api.dimo.zone/query")).pop();
+    assert.equal(ownerQuery?.body?.includes("currentLocationCoordinates"), false);
+  });
+
+  it("retries once on 401 and degrades cleanly to unavailable on 403/consent revoked", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    await db
+      .prepare("INSERT INTO car_integrations (car_id, provider, external_id, enabled) VALUES (100, 'dimo', '131908', 1)")
+      .run();
+
+    const env: PortalEnv = {
+      DB: db,
+      DIMO_CLIENT_ID: TEST_CLIENT_ID,
+      DIMO_API_KEY: TEST_PRIV_KEY,
+      DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+    };
+
+    const retryCalls: { url: string }[] = [];
+    const retryFetch = makeMockDimoFetch({
+      calls: retryCalls,
+      failTelemetry401Once: true,
+      signalsLatest: { lastSeen: "2026-12-29T17:00:00Z" },
+    });
+    const okRes = await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", {
+      fetchImpl: retryFetch,
+    });
+    assert.equal(okRes?.status, 200);
+    assert.equal(((await okRes?.json()) as { status: string }).status, "ok");
+    assert.equal(retryCalls.filter((c) => c.url.includes("telemetry-api.dimo.zone/query")).length, 2);
+
+    clearDimoCaches();
+    const revokedFetch = makeMockDimoFetch({ failStatus: 403 });
+    const unavailRes = await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", {
+      fetchImpl: revokedFetch,
+    });
+    assert.equal(unavailRes?.status, 200);
+    const bodyText = await unavailRes!.text();
+    assert.equal(JSON.parse(bodyText).status, "unavailable");
+    assert.equal(bodyText.includes(TEST_PRIV_KEY), false);
+  });
+});

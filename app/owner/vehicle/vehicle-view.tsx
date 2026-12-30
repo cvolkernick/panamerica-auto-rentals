@@ -21,6 +21,7 @@ import { moneyToneClass } from "@/lib/portal/money-tone";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
 import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
+import { LiveVehicleCard } from "@/components/portal/live-vehicle-card";
 import { MyCosts } from "@/components/portal/my-costs";
 
 import { OwnerMaintenanceView } from "@/components/portal/owner-maintenance-view";
@@ -191,6 +192,8 @@ export function OwnerVehicleView({ data }: { data: OwnerVehicleDetailJson }) {
           </dl>
         </Panel>
       </div>
+
+      <LiveVehicleCard carId={data.car.carId} mode="owner" />
 
       <MyCosts carId={data.car.carId} month={data.month} ownerShareCents={s.ownerNetCents} />
 

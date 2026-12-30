@@ -68,6 +68,7 @@ import { routeAdminMoney, routeOwnerMoney } from "./money-routes";
 import { routeAdminUtilization } from "./admin-utilization";
 import { ADMIN_CAR_BLOCKS_PATH, routeAdminCarBlocks } from "./car-blocks";
 import { routeAdminMaintenancePage, routeOwnerMaintenancePage } from "./car-maintenance-page";
+import { routeAdminTelemetry, routeOwnerTelemetry } from "./integrations/routes";
 import { routeAdminBusinessFinancials } from "./business-financials";
 import { RENTER_CHARGES_ADMIN_PREFIX, routeRenterCharges } from "./renter-charges";
 import { routeOwnerAnalytics } from "./owner-analytics-routes";
@@ -320,6 +321,9 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
   const ownerMaintenancePage = await routeOwnerMaintenancePage(request, ownerDb, path, method, viewOwner.id);
   if (ownerMaintenancePage) return ownerMaintenancePage;
 
+  const ownerTelemetry = await routeOwnerTelemetry(db, env, path, method, viewOwner.id);
+  if (ownerTelemetry) return ownerTelemetry;
+
   const ownedCar = path.match(/^\/api\/portal\/cars\/([1-9]\d*)$/);
   if (ownedCar) {
     if (method !== "GET" && method !== "PATCH") return methodNotAllowed("GET, PATCH");
@@ -470,6 +474,9 @@ async function routeAdmin(
 
   const maintenancePage = await routeAdminMaintenancePage(request, db, path, method, actorId);
   if (maintenancePage) return maintenancePage;
+
+  const adminTelemetry = await routeAdminTelemetry(db, env, path, method);
+  if (adminTelemetry) return adminTelemetry;
 
   if (path === "/api/portal/admin/connector-capabilities") {
     if (method !== "GET") return methodNotAllowed("GET");
