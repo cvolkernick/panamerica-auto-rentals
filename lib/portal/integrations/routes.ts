@@ -3,7 +3,7 @@ import { getCarById } from "../db";
 import type { PortalEnv } from "../env";
 import { json } from "../http";
 import { ownerCarWindow } from "../owner-car-windows";
-import { getVehicleTelemetry } from "./index";
+import { getEnabledCarIntegration, getVehicleTelemetry, NOT_AVAILABLE_MESSAGE } from "./index";
 
 const ADMIN_TELEMETRY_RE = /^\/api\/portal\/admin\/cars\/([1-9]\d*)\/telemetry$/;
 const OWNER_TELEMETRY_RE = /^\/api\/portal\/cars\/([1-9]\d*)\/telemetry$/;
@@ -109,5 +109,21 @@ export async function routeOwnerTelemetry(
     now: options?.now,
     fetchImpl: options?.fetchImpl,
   });
+
+  // Recheck location access after the provider call in case ownership or the flag changed meanwhile.
+  if (payload.status === "ok" && "location" in payload) {
+    const current = await checkCurrentOwnerAccess(db, carId, ownerId);
+    if (current === "none") return notFound();
+    if (current === "past") return noStoreJson({ error: "forbidden", reason: "past_owner" }, 403);
+    const integration = await getEnabledCarIntegration(db, carId);
+    if (!integration) {
+      return noStoreJson({ status: "not_available", message: NOT_AVAILABLE_MESSAGE });
+    }
+    if (Number(integration.owner_location) !== 1 || integration.provider !== payload.provider) {
+      const copy = { ...payload };
+      delete copy.location;
+      return noStoreJson(copy);
+    }
+  }
   return noStoreJson(payload);
 }

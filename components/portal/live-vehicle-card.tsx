@@ -352,7 +352,7 @@ export function LiveVehicleView({
               <StoredCodesTile key={carId} codes={state.payload.signals.storedCodes} now={now} defaultOpen={defaultCodeHistoryOpen} />
             </div>
 
-            {mode === "admin" && state.payload.location ? (
+            {state.payload.location ? (
               <LiveVehicleMap
                 location={state.payload.location}
                 formattedTimestamp={formatTimestamp(state.payload.location.timestamp)}
