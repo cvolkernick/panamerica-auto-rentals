@@ -120,6 +120,27 @@ function categoryLabel(category: string): string {
   return category in EXPENSE_CATEGORY_LABELS ? EXPENSE_CATEGORY_LABELS[category as ExpenseCategory] : category;
 }
 
+export function ExpenseApprovalWarning({
+  request,
+}: {
+  request: Pick<ManagerRequest, "unplannedOverThreshold" | "overrunWarning">;
+}) {
+  if (!request.unplannedOverThreshold && !request.overrunWarning) return null;
+  return (
+    <div
+      className="mt-3 rounded-lg bg-amber-500/15 px-3.5 py-2.5 text-sm text-amber-100 ring-1 ring-amber-400/40"
+      data-expense-warning
+    >
+      <strong className="font-semibold text-amber-200">
+        {request.unplannedOverThreshold ? "Flagged · Unplanned repair over $300: " : "Overrun warning: "}
+      </strong>
+      {request.unplannedOverThreshold
+        ? "No prior approval. Owner has been notified; admin approval required."
+        : request.overrunWarning}
+    </div>
+  );
+}
+
 export function ExpenseApprovals() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -364,18 +385,7 @@ export function ExpenseApprovals() {
                       : ""}
                   </p>
                 ) : null}
-                {request.unplannedOverThreshold || request.overrunWarning ? (
-                  <div
-                    className="mt-3 rounded-lg bg-amber-500/15 px-3.5 py-2.5 text-sm text-amber-100 ring-1 ring-amber-400/40"
-                    data-expense-warning
-                  >
-                    <strong className="font-semibold text-amber-200">
-                      {request.unplannedOverThreshold ? "Flagged · Unplanned repair over $300: " : "Overrun warning: "}
-                    </strong>
-                    {request.overrunWarning ??
-                      "Unplanned repair over $300 with no prior approval. Owner has been notified; admin approval required."}
-                  </div>
-                ) : null}
+                <ExpenseApprovalWarning request={request} />
                 <p className="mt-4 text-sm text-white/80">{request.note ?? "No note"}</p>
                 {request.receipt ? (
                   <p className="mt-3 text-sm">

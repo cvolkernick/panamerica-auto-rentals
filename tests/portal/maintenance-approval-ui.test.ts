@@ -6,6 +6,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { AdminMaintenanceApprovalQueueView } from "../../components/portal/maintenance/admin-approval-queue";
 import { MaintenanceDetail } from "../../components/portal/maintenance/maintenance-detail";
 import type { AdminMaintenanceApprovalListJson, MaintenanceDetailJson } from "../../lib/portal/types";
+import { initialExpenseCategory } from "../../app/manager/expenses/manager-expenses";
+import { ExpenseApprovalWarning } from "../../app/admin/expense-approvals/expense-approvals";
 
 describe("maintenance approval chain UI", () => {
   test("MaintenanceDetail renders estimate form, decline reason, work gate notice, and reimbursement link", () => {
@@ -138,7 +140,7 @@ describe("maintenance approval chain UI", () => {
           managerName: "Manny Manager",
           revision: 1,
           roundStatus: "pending_admin",
-          ownerApprovedAt: "2026-12-29T10:00:00Z",
+          ownerApprovedAt: "2026-12-30T02:00:00Z",
           adminDecidedAt: null,
           declineReason: null,
           createdAt: "2026-12-29T09:00:00Z",
@@ -183,9 +185,54 @@ describe("maintenance approval chain UI", () => {
       })
     );
     assert.match(html, /Alternator replacement/);
-    assert.match(html, /Owner approved 2026-12-29/);
+    assert.match(html, /Owner approved 2026-12-29 ET/);
+    assert.doesNotMatch(html, /Owner approved 2026-12-30/);
+
+    const summer = renderToStaticMarkup(
+      createElement(AdminMaintenanceApprovalQueueView, {
+        data: { ...data, pending: [{ ...data.pending[0], ownerApprovedAt: "2026-07-02T03:59:00Z" }] },
+        busyId: null,
+        error: "",
+        notice: "",
+        onApprove: () => {},
+        onDecline: () => {},
+      })
+    );
+    assert.match(summer, /Owner approved 2026-07-01 ET/);
+    assert.doesNotMatch(summer, /Owner approved 2026-07-02/);
     assert.match(html, /Oil &amp; filter change/);
     assert.match(html, /Owner step skipped/);
     assert.match(html, /data-admin-queue-approve="10"/);
+  });
+});
+
+describe("maintenance approval UI polish", () => {
+  test("reimbursement link preselects maintenance; other visits keep the default", () => {
+    assert.equal(initialExpenseCategory("?carId=7&maintenanceItemId=42"), "maintenance");
+    assert.equal(initialExpenseCategory(""), "cleaning");
+    assert.equal(initialExpenseCategory("?carId=7"), "cleaning");
+    assert.equal(initialExpenseCategory("?maintenanceItemId="), "cleaning");
+  });
+
+  test("flagged expense warning shows its heading once and preserves overrun warnings", () => {
+    const flagged = renderToStaticMarkup(
+      createElement(ExpenseApprovalWarning, {
+        request: {
+          unplannedOverThreshold: true,
+          overrunWarning: "Flagged: unplanned repair over $300.00 with no prior approval. Owner has been notified.",
+        },
+      })
+    );
+    assert.equal((flagged.match(/flagged/gi) ?? []).length, 1);
+    assert.equal((flagged.match(/unplanned repair over/gi) ?? []).length, 1);
+    assert.match(flagged, /No prior approval\. Owner has been notified; admin approval required\./);
+
+    const overrun = renderToStaticMarkup(
+      createElement(ExpenseApprovalWarning, {
+        request: { unplannedOverThreshold: false, overrunWarning: "Actual cost exceeds the estimate." },
+      })
+    );
+    assert.match(overrun, /Overrun warning: .*Actual cost exceeds the estimate\./);
+    assert.equal(renderToStaticMarkup(createElement(ExpenseApprovalWarning, { request: {} })), "");
   });
 });

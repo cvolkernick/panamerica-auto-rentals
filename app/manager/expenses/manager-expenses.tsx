@@ -118,6 +118,10 @@ function when(iso: string): string {
   });
 }
 
+export function initialExpenseCategory(search: string): ExpenseCategory {
+  return new URLSearchParams(search).get("maintenanceItemId") ? "maintenance" : "cleaning";
+}
+
 export function ManagerExpenses() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
@@ -126,7 +130,9 @@ export function ManagerExpenses() {
     typeof window !== "undefined" ? (new URLSearchParams(window.location.search).get("carId") ?? "") : ""
   );
   const [entryDate, setEntryDate] = useState(todayEastern());
-  const [category, setCategory] = useState<ExpenseCategory>("cleaning");
+  const [category, setCategory] = useState<ExpenseCategory>(() =>
+    initialExpenseCategory(typeof window !== "undefined" ? window.location.search : "")
+  );
   const [amount, setAmount] = useState("");
   const [note, setNote] = useState("");
   const [billing, setBilling] = useState<"" | "owner" | "internal">("");

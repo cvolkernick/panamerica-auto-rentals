@@ -16,9 +16,7 @@ import {
   OWNER_APPROVAL_LABELS,
   carHrefFromLabel,
   doNotRentCars,
-  formatThresholdDollars,
   maintenanceListQuery,
-  parseThresholdDollarsInput,
   type MaintenanceListFilters,
 } from "@/lib/portal/maintenance-display";
 import { MAINTENANCE_IMPACTS, MAINTENANCE_STATUSES } from "@/lib/portal/maintenance";
@@ -28,7 +26,6 @@ import {
   maintenanceItemIdFromSearch,
 } from "@/lib/portal/maintenance-link";
 import type {
-  MaintenanceApprovalSettingsJson,
   MaintenanceDetailJson,
   MaintenanceItemJson,
   MaintenanceListJson,
@@ -44,14 +41,9 @@ export function MaintenanceFleetView({
   filters,
   detail,
   today,
-  thresholdCents = null,
-  thresholdSaving = false,
-  thresholdMessage = "",
-  thresholdError = "",
   paymentBusyId = null,
   linkNotice = "",
   highlightDetail = false,
-  onSaveThreshold,
   onMarkPaidReady,
   onFilters,
   onSelect,
@@ -64,31 +56,16 @@ export function MaintenanceFleetView({
   filters: MaintenanceListFilters;
   detail: MaintenanceDetailJson | null;
   today: string;
-  thresholdCents?: number | null;
-  thresholdSaving?: boolean;
-  thresholdMessage?: string;
-  thresholdError?: string;
   paymentBusyId?: number | null;
   /** Uniform non-leaking message when a shared ?item= link cannot be opened. */
   linkNotice?: string;
   highlightDetail?: boolean;
-  onSaveThreshold?: (cents: number) => void;
   onMarkPaidReady?: (itemId: number) => void;
   onFilters: (filters: MaintenanceListFilters) => void;
   onSelect: (id: number) => void;
   onChanged: () => void;
   onStatus?: (item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) => void;
 }) {
-  const [thresholdInput, setThresholdInput] = useState(
-    thresholdCents !== null ? formatThresholdDollars(thresholdCents) : ""
-  );
-  const [seenThreshold, setSeenThreshold] = useState(thresholdCents);
-  const [localThresholdError, setLocalThresholdError] = useState("");
-  if (seenThreshold !== thresholdCents) {
-    setSeenThreshold(thresholdCents);
-    if (thresholdCents !== null) setThresholdInput(formatThresholdDollars(thresholdCents));
-  }
-
   const blocked = doNotRentCars(blockItems);
   const pendingPayment = blockItems.filter((item) => item.ownerApprovalStatus === "pending_admin_payment");
 
@@ -100,72 +77,6 @@ export function MaintenanceFleetView({
         </p>
       ) : null}
       <MaintenanceSummary summary={summary} />
-      {thresholdCents !== null && onSaveThreshold ? (
-        <section
-          aria-labelledby="owner-approval-threshold-title"
-          data-owner-approval-threshold
-          className="rounded-xl bg-navy-mid p-5 ring-1 ring-white/10"
-        >
-          <div className="flex flex-wrap items-end justify-between gap-4">
-            <div>
-              <p className="font-heading text-[0.65rem] tracking-[0.2em] text-gold uppercase">
-                Owner approval rule
-              </p>
-              <h2 id="owner-approval-threshold-title" className="mt-1 text-lg font-bold text-white">
-                Owner approval threshold
-              </h2>
-              <p className="mt-1 text-sm text-white/65">
-                Maintenance estimates strictly above this amount require owner approval before service.
-              </p>
-            </div>
-            <form
-              className="flex flex-wrap items-end gap-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                const parsed = parseThresholdDollarsInput(thresholdInput);
-                if (!parsed.ok) {
-                  setLocalThresholdError(parsed.error);
-                  return;
-                }
-                setLocalThresholdError("");
-                onSaveThreshold(parsed.cents);
-              }}
-            >
-              <label className="grid gap-1 text-xs text-white/70">
-                Threshold (USD)
-                <input
-                  className={`${portalInputClass} w-36`}
-                  inputMode="decimal"
-                  data-threshold-input
-                  value={thresholdInput}
-                  onChange={(event) => {
-                    setThresholdInput(event.target.value);
-                    if (localThresholdError) setLocalThresholdError("");
-                  }}
-                />
-              </label>
-              <Button
-                type="submit"
-                disabled={thresholdSaving}
-                data-threshold-save
-                className="h-11 bg-gold px-4 font-heading text-xs font-bold tracking-[0.16em] text-navy uppercase hover:bg-gold/90"
-              >
-                {thresholdSaving ? "Saving…" : "Save threshold"}
-              </Button>
-            </form>
-          </div>
-          {localThresholdError || thresholdError ? (
-            <p role="alert" className="mt-2 text-xs text-red-300">
-              {localThresholdError || thresholdError}
-            </p>
-          ) : null}
-          {thresholdMessage ? (
-            <p role="status" className="mt-2 text-xs text-emerald-200">
-              {thresholdMessage}
-            </p>
-          ) : null}
-        </section>
-      ) : null}
       {pendingPayment.length > 0 ? (
         <section
           aria-labelledby="pending-admin-payment-title"
@@ -364,10 +275,6 @@ export function MaintenanceFleet({ today }: { today: string }) {
   const [list, setList] = useState<MaintenanceListJson | null>(null);
   const [detail, setDetail] = useState<MaintenanceDetailJson | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [thresholdCents, setThresholdCents] = useState<number | null>(null);
-  const [thresholdSaving, setThresholdSaving] = useState(false);
-  const [thresholdMessage, setThresholdMessage] = useState("");
-  const [thresholdError, setThresholdError] = useState("");
   const [paymentBusyId, setPaymentBusyId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
@@ -392,10 +299,9 @@ export function MaintenanceFleet({ today }: { today: string }) {
     let cancelled = false;
     (async () => {
       const query = maintenanceListQuery({ ...filters, status: filters.status || "open" });
-      const [open, filtered, settings] = await Promise.all([
+      const [open, filtered] = await Promise.all([
         portalRequest<MaintenanceListJson>("/api/portal/admin/maintenance?status=open"),
         portalRequest<MaintenanceListJson>(`/api/portal/admin/maintenance${query}`),
-        portalRequest<MaintenanceApprovalSettingsJson>("/api/portal/admin/settings/maintenance"),
       ]);
       if (cancelled) return;
       if (!open.ok || !open.data || !filtered.ok || !filtered.data) {
@@ -409,9 +315,6 @@ export function MaintenanceFleet({ today }: { today: string }) {
       setError("");
       setBlockItems(open.data.items);
       setList(filtered.data);
-      if (settings.ok && settings.data) {
-        setThresholdCents(settings.data.ownerApprovalThresholdCents);
-      }
       if (selectedId !== null) {
         const loaded = await portalRequest<MaintenanceDetailJson>(`/api/portal/admin/maintenance/${selectedId}`);
         if (cancelled) return;
@@ -448,23 +351,6 @@ export function MaintenanceFleet({ today }: { today: string }) {
     return () => clearTimeout(timer);
   }, [detail, linkTargetId, list]);
 
-  async function handleSaveThreshold(cents: number) {
-    setThresholdSaving(true);
-    setThresholdMessage("");
-    setThresholdError("");
-    const res = await portalRequest<MaintenanceApprovalSettingsJson>("/api/portal/admin/settings/maintenance", {
-      method: "PATCH",
-      body: { ownerApprovalThresholdCents: cents },
-    });
-    setThresholdSaving(false);
-    if (!res.ok || !res.data) {
-      setThresholdError(res.error?.fields?.ownerApprovalThresholdCents ?? "Could not save threshold.");
-      return;
-    }
-    setThresholdCents(res.data.ownerApprovalThresholdCents);
-    setThresholdMessage(`Saved. Estimates over ${formatUsdFromCents(res.data.ownerApprovalThresholdCents)} now require owner approval.`);
-  }
-
   async function handleStatus(item: MaintenanceItemJson, status: MaintenanceStatus, odometerMi?: number) {
     const body: Record<string, unknown> = { status, expectedVersion: item.version };
     if (odometerMi !== undefined) body.odometerMi = odometerMi;
@@ -496,10 +382,6 @@ export function MaintenanceFleet({ today }: { today: string }) {
       filters={filters}
       detail={detail}
       today={today}
-      thresholdCents={thresholdCents}
-      thresholdSaving={thresholdSaving}
-      thresholdMessage={thresholdMessage}
-      thresholdError={thresholdError}
       paymentBusyId={paymentBusyId}
       linkNotice={
         (linkParamPresent && linkedId === null) || (linkTargetId !== null && linkLoadFailed)
@@ -507,7 +389,6 @@ export function MaintenanceFleet({ today }: { today: string }) {
           : ""
       }
       highlightDetail={!highlightDone && linkTargetId !== null && detail?.item.id === linkTargetId}
-      onSaveThreshold={handleSaveThreshold}
       onMarkPaidReady={handleMarkPaidReady}
       onFilters={setFilters}
       onSelect={(id) => {

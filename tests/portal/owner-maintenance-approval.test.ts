@@ -568,7 +568,7 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     );
     assert.doesNotMatch(mgrDetailHtml, /Mark Paid &amp; Ready for Service/);
 
-    // Admin MaintenanceFleetView renders threshold control + pending payment queue
+    // Admin MaintenanceFleetView has no editable threshold and still renders the pending payment queue
     const pendingPayItem = sampleItem({ ownerApprovalStatus: "pending_admin_payment" });
     const fleetHtml = renderToStaticMarkup(
       createElement(MaintenanceFleetView, {
@@ -578,15 +578,14 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
         filters: { status: "open" },
         detail: null,
         today: "2026-12-20",
-        thresholdCents: 30000,
-        onSaveThreshold: () => undefined,
         onMarkPaidReady: () => undefined,
         onFilters: () => undefined,
         onSelect: () => undefined,
         onChanged: () => undefined,
       })
     );
-    assert.match(fleetHtml, /Owner approval threshold/);
+    assert.doesNotMatch(fleetHtml, /Owner approval threshold/);
+    assert.doesNotMatch(fleetHtml, /data-threshold-input|data-threshold-save|Threshold \(USD\)/);
     assert.match(fleetHtml, /Owner approved — pending payment/);
     assert.match(fleetHtml, /Mark Paid &amp; Ready for Service/);
   });
