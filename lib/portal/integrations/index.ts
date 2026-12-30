@@ -11,7 +11,7 @@ import {
 
 export * from "./types";
 export { clearDimoCaches, DIMO_ADMIN_PRIVILEGES, DIMO_OWNER_PRIVILEGES } from "./dimo";
-export { getEnabledCarIntegration, listCarIntegrations } from "./store";
+export { createCarIntegration, DEFAULT_OWNER_LOCATION, getEnabledCarIntegration, listCarIntegrations } from "./store";
 
 const PROVIDERS: Record<string, TelemetryProvider> = {
   dimo: dimoProvider,
@@ -37,8 +37,9 @@ export async function getVehicleTelemetry(
     return { status: "unavailable", provider: integration.provider, message: UNAVAILABLE_MESSAGE };
   }
 
-  // Owners never receive location in v1 (even though owner_location column exists and defaults to 0).
-  const includeLocation = options.role === "admin";
+  // The owner route checks that the requester is the current owner before calling this.
+  const includeLocation =
+    options.role === "admin" || (options.role === "owner" && Number(integration.owner_location) === 1);
   const result = await provider.fetchTelemetry({
     externalId: integration.external_id,
     includeLocation,
@@ -47,7 +48,7 @@ export async function getVehicleTelemetry(
     fetchImpl: options.fetchImpl,
   });
 
-  if (options.role === "owner" && result.status === "ok" && "location" in result) {
+  if (options.role !== "admin" && !includeLocation && result.status === "ok" && "location" in result) {
     const copy = { ...result };
     delete copy.location;
     return copy;

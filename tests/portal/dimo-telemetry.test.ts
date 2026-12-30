@@ -1,3 +1,4 @@
+import { createCarIntegration } from "../../lib/portal/integrations/store";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { LiveVehicleView } from "../../components/portal/live-vehicle-card";
@@ -231,13 +232,13 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     assert.equal(await checkCurrentOwnerAccess(db, 100, 102), "past");
   });
 
-  it("admin gets location & privileges [1,3,4]; owner gets privileges [1] and NO location", async () => {
+  it("with owner_location=0, admin gets location & privileges [1,3,4]; owner gets privileges [1] and NO location", async () => {
     const db = createMemoryD1();
     await seedCarAndOwners(db);
-    // Even if owner_location=1 in DB, v1 owner endpoint must NEVER return location
+    // With owner_location=0, the owner endpoint must not return location
     await db
       .prepare(
-        "INSERT INTO car_integrations (car_id, provider, external_id, enabled, owner_location) VALUES (100, 'dimo', '131908', 1, 1)"
+        "INSERT INTO car_integrations (car_id, provider, external_id, enabled, owner_location) VALUES (100, 'dimo', '131908', 1, 0)"
       )
       .run();
 
@@ -538,5 +539,144 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     const bodyText = await unavailRes!.text();
     assert.equal(JSON.parse(bodyText).status, "unavailable");
     assert.equal(bodyText.includes(TEST_PRIV_KEY), false);
+  });
+  it("application inserts show location to owners by default and allow explicit opt-out", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    await createCarIntegration(db, { carId: 100, provider: "dimo", externalId: "131908" });
+    await createCarIntegration(db, { carId: 100, provider: "dimo", externalId: "131909", ownerLocation: false });
+    const rows = await db
+      .prepare("SELECT external_id, enabled, owner_location FROM car_integrations WHERE car_id = 100 ORDER BY id")
+      .all<{ external_id: string; enabled: number; owner_location: number }>();
+    assert.deepEqual(rows.results.map((r) => ({ ...r })), [
+      { external_id: "131908", enabled: 0, owner_location: 1 },
+      { external_id: "131909", enabled: 0, owner_location: 0 },
+    ]);
+  });
+
+  it("shows the current owner location and map by default, and hides them as soon as the flag is off", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    await createCarIntegration(db, { carId: 100, provider: "dimo", externalId: "131908", enabled: true });
+    const now = new Date("2026-12-29T18:00:00Z");
+    const env: PortalEnv = {
+      DB: db,
+      DIMO_CLIENT_ID: TEST_CLIENT_ID,
+      DIMO_API_KEY: TEST_PRIV_KEY,
+      DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+    };
+    const calls: { url: string; body?: string; auth?: string }[] = [];
+    const fetchImpl = makeMockDimoFetch({
+      calls,
+      signalsLatest: {
+        lastSeen: "2026-12-29T17:30:00Z",
+        powertrainFuelSystemRelativeLevel: { value: 64, timestamp: "2026-12-29T17:30:00Z" },
+        currentLocationCoordinates: {
+          timestamp: "2026-12-29T17:30:00Z",
+          value: { latitude: 27.9506, longitude: -82.4572 },
+        },
+      },
+    });
+    const owner = async (ownerId = 102) => {
+      const res = await routeOwnerTelemetry(db, env, "/api/portal/cars/100/telemetry", "GET", ownerId, { now, fetchImpl });
+      assert.ok(res);
+      return res;
+    };
+
+    // Cached location data must not bypass the ownership check.
+    const adminRes = await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", { now, fetchImpl });
+    assert.ok(adminRes);
+    const admin = (await adminRes.json()) as Extract<VehicleTelemetryPayload, { status: "ok" }>;
+
+    const onRes = await owner();
+    assert.equal(onRes.status, 200);
+    const on = (await onRes.json()) as Extract<VehicleTelemetryPayload, { status: "ok" }>;
+    assert.equal(on.status, "ok");
+    assert.deepEqual(on.location, {
+      latitude: 27.9506,
+      longitude: -82.4572,
+      timestamp: "2026-12-29T17:30:00Z",
+      freshness: "fresh",
+    });
+    assert.deepEqual(on.location, admin.location);
+    const onHtml = renderToStaticMarkup(createElement(LiveVehicleView, { carId: 100, mode: "owner", payload: on, now }));
+    assert.match(onHtml, /data-live-vehicle-map/);
+    assert.match(onHtml, /Last GPS fix/);
+    assert.match(onHtml, /Dec 29, 2026, 12:30 PM EST/);
+
+    clearDimoCaches();
+    calls.length = 0;
+    const freshOn = await owner();
+    assert.equal(freshOn.status, 200);
+    const exchange = calls.find((c) => c.url.includes("/v1/tokens/exchange"));
+    assert.deepEqual(JSON.parse(exchange?.body ?? "{}").privileges, [1, 3, 4]);
+    assert.equal(calls.filter((c) => c.url.includes("telemetry-api.dimo.zone/query")).at(-1)?.body?.includes("currentLocationCoordinates"), true);
+
+    const beforePast = calls.length;
+    for (const flag of [1, 0]) {
+      await db.prepare("UPDATE car_integrations SET owner_location = ? WHERE car_id = 100").bind(flag).run();
+      const past = await owner(103);
+      assert.equal(past.status, 403);
+      const pastText = await past.text();
+      assert.deepEqual(JSON.parse(pastText), { error: "forbidden", reason: "past_owner" });
+      assert.doesNotMatch(pastText, /latitude|longitude|location/);
+    }
+    assert.equal(calls.length, beforePast);
+
+    calls.length = 0;
+    const offRes = await owner();
+    assert.equal(offRes.status, 200);
+    const off = (await offRes.json()) as Extract<VehicleTelemetryPayload, { status: "ok" }>;
+    assert.equal(off.status, "ok");
+    assert.equal("location" in off, false);
+    assert.equal(off.signals.fuelPercent?.value, 64);
+    const offHtml = renderToStaticMarkup(createElement(LiveVehicleView, { carId: 100, mode: "owner", payload: off, now }));
+    assert.doesNotMatch(offHtml, /data-live-vehicle-map|Last GPS fix|27\.9506|82\.4572/);
+    const offExchange = calls.find((c) => c.url.includes("/v1/tokens/exchange"));
+    assert.deepEqual(JSON.parse(offExchange?.body ?? "{}").privileges, [1]);
+
+    const stillAdmin = await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", { now, fetchImpl });
+    assert.ok(stillAdmin);
+    assert.ok(((await stillAdmin.json()) as typeof admin).location);
+  });
+
+  it("does not return location when access is removed during the telemetry request", async () => {
+    for (const change of ["flag", "owner"] as const) {
+      clearDimoCaches();
+      const db = createMemoryD1();
+      await seedCarAndOwners(db);
+      await createCarIntegration(db, { carId: 100, provider: "dimo", externalId: "131908", enabled: true });
+      const env: PortalEnv = {
+        DB: db,
+        DIMO_CLIENT_ID: TEST_CLIENT_ID,
+        DIMO_API_KEY: TEST_PRIV_KEY,
+        DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+      };
+      const base = makeMockDimoFetch({
+        signalsLatest: {
+          currentLocationCoordinates: {
+            timestamp: "2026-12-29T17:30:00Z",
+            value: { latitude: 27.9506, longitude: -82.4572 },
+          },
+        },
+      });
+      const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+        const response = await base(input, init);
+        if (String(input).includes("telemetry-api.dimo.zone/query")) {
+          if (change === "flag") {
+            await db.prepare("UPDATE car_integrations SET owner_location = 0 WHERE car_id = 100").run();
+          } else {
+            await db.prepare("UPDATE car_assignment_history SET end_date = '2026-12-29', end_kind = 'owner_transfer' WHERE car_id = 100 AND end_date IS NULL").run();
+            await db.prepare("INSERT INTO car_assignment_history (car_id, owner_id, start_date, end_date, start_kind) VALUES (100, 104, '2026-12-29', NULL, 'owner_transfer')").run();
+            await db.prepare("UPDATE cars SET owner_id = 104 WHERE id = 100").run();
+          }
+        }
+        return response;
+      }) as typeof fetch;
+      const res = await routeOwnerTelemetry(db, env, "/api/portal/cars/100/telemetry", "GET", 102, { fetchImpl });
+      assert.ok(res);
+      assert.equal(res.status, change === "flag" ? 200 : 403);
+      assert.doesNotMatch(await res.text(), /latitude|longitude/);
+    }
   });
 });
