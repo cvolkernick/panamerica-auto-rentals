@@ -180,7 +180,7 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     });
     assert.equal(eqRes.status, 201);
     const eqItem = eqRes.data?.item as MaintenanceItemJson;
-    assert.equal(eqItem.ownerApprovalStatus, null);
+    assert.equal(eqItem.ownerApprovalStatus, "pending_admin");
 
     // 2. Estimate > threshold (30001) -> enters pending_owner.
     const gtRes = await call(mgrEnv, "POST", `/api/portal/manager/cars/${carA}/maintenance`, {
@@ -208,22 +208,22 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     assert.equal(raised.status, 200);
     assert.equal((raised.data?.item as MaintenanceItemJson).ownerApprovalStatus, "pending_owner");
 
-    // 4. Lowering eqItem estimate back down to 25000 clears unacted pending_owner.
+    // 4. Lowering eqItem estimate back down to 25000 routes it to pending_admin and hides it from owner.
     const lowered = await call(mgrEnv, "PATCH", `/api/portal/manager/maintenance/${eqItem.id}`, {
       expectedVersion: (raised.data?.item as MaintenanceItemJson).version,
       estimateCents: 25000,
     });
     assert.equal(lowered.status, 200);
-    assert.equal((lowered.data?.item as MaintenanceItemJson).ownerApprovalStatus, null);
+    assert.equal((lowered.data?.item as MaintenanceItemJson).ownerApprovalStatus, "pending_admin");
 
-    // 5. Admin lowers threshold to 20000 -> eqItem ($250) now surfaces in owner pending queue immediately.
+    // 5. Threshold is fixed at $300.00 regardless of portal_settings -> eqItem ($250) stays hidden from owner.
     await call(admin, "PATCH", "/api/portal/admin/settings/maintenance", {
       ownerApprovalThresholdCents: 20000,
     });
     const queue2 = await call(ownerAEnv, "GET", "/api/portal/owner/maintenance-approvals");
     assert.equal(queue2.status, 200);
-    const pending2 = (queue2.data?.pending as Array<{ id: number }>).map((x) => x.id).sort((a, b) => a - b);
-    assert.deepEqual(pending2, [eqItem.id, gtItem.id].sort((a, b) => a - b));
+    const pending2 = (queue2.data?.pending as Array<{ id: number }>).map((x) => x.id);
+    assert.deepEqual(pending2, [gtItem.id]);
   });
 
   test("owner ownership isolation: Owner B cannot view, approve, or decline Owner A's item", async () => {
@@ -286,9 +286,9 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
       hookCalls.push(ctx);
     });
     try {
-      const approved = await call(ownerEnv, "POST", `/api/portal/owner/maintenance-approvals/${item.id}/approve`);
+      const approved = await call(ownerEnv, "POST", `/api/portal/owner/maintenance-approvals/${item.id}/approve`, { revision: 1 });
       assert.equal(approved.status, 200);
-      assert.equal((approved.data?.item as { approvalStatus: string }).approvalStatus, "pending_admin_payment");
+      assert.equal((approved.data?.item as { approvalStatus: string }).approvalStatus, "pending_admin");
       assert.equal(hookCalls.length, 1);
       assert.equal(hookCalls[0].itemId, item.id);
       assert.equal(hookCalls[0].carId, carA);
@@ -301,51 +301,49 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     }
 
     // Second approve is rejected with 409 already_approved
-    const dup = await call(ownerEnv, "POST", `/api/portal/owner/maintenance-approvals/${item.id}/approve`);
+    const dup = await call(ownerEnv, "POST", `/api/portal/owner/maintenance-approvals/${item.id}/approve`, { revision: 1 });
     assert.equal(dup.status, 409);
     assert.equal(dup.data?.reason, "already_approved");
 
-    // Admin sees item in pending_admin_payment filter
+    // Admin sees item in pending_admin filter
     const adminPending = await call(
       admin,
       "GET",
-      "/api/portal/admin/maintenance?ownerApprovalStatus=pending_admin_payment"
+      "/api/portal/admin/maintenance?ownerApprovalStatus=pending_admin"
     );
     assert.equal(adminPending.status, 200);
     assert.equal((adminPending.data?.items as MaintenanceItemJson[]).length, 1);
     assert.equal((adminPending.data?.items as MaintenanceItemJson[])[0].id, item.id);
 
-    // Manager & Owner cannot call mark-paid-ready
-    const mgrMark = await call(mgrEnv, "POST", `/api/portal/manager/maintenance/${item.id}/mark-paid-ready`);
-    assert.equal(mgrMark.status, 404);
-    const ownerMark = await call(ownerEnv, "POST", `/api/portal/admin/maintenance/${item.id}/mark-paid-ready`);
-    assert.equal(ownerMark.status, 403);
+    // Legacy mark-paid-ready is retired (410) for admin; manager & owner cannot call admin approve
+    const legacyMark = await call(admin, "POST", `/api/portal/admin/maintenance/${item.id}/mark-paid-ready`);
+    assert.equal(legacyMark.status, 410);
+    const ownerAdminApprove = await call(ownerEnv, "POST", `/api/portal/admin/maintenance/${item.id}/approve`, { revision: 1 });
+    assert.equal(ownerAdminApprove.status, 403);
 
-    // Admin marks Paid & Ready for Service
-    const paid = await call(admin, "POST", `/api/portal/admin/maintenance/${item.id}/mark-paid-ready`);
-    assert.equal(paid.status, 200);
-    const paidItem = paid.data?.item as MaintenanceItemJson;
-    assert.equal(paidItem.ownerApprovalStatus, "paid_ready");
-    assert.ok(typeof paidItem.ownerPaymentConfirmedAt === "string");
-    assert.equal(paidItem.version, item.version + 1);
+    // Admin approves -> go-ahead for manager
+    const adminApproved = await call(admin, "POST", `/api/portal/admin/maintenance/${item.id}/approve`, { revision: 1 });
+    assert.equal(adminApproved.status, 200);
+    const approvedVersion = (adminApproved.data as { version: number }).version;
+    assert.equal(approvedVersion, item.version + 1);
 
-    // Calling mark-paid-ready a second time returns 409 not_pending_payment
-    const paidAgain = await call(admin, "POST", `/api/portal/admin/maintenance/${item.id}/mark-paid-ready`);
+    // Calling admin approve a second time returns 409 already_approved
+    const paidAgain = await call(admin, "POST", `/api/portal/admin/maintenance/${item.id}/approve`, { revision: 1 });
     assert.equal(paidAgain.status, 409);
-    assert.equal(paidAgain.data?.reason, "not_pending_payment");
+    assert.equal(paidAgain.data?.reason, "already_approved");
 
-    // Manager sees paid_ready and resumes normal maintenance workflow without clobbering approval
+    // Manager sees approved and resumes normal maintenance workflow
     const mgrView = await call(mgrEnv, "GET", `/api/portal/manager/maintenance/${item.id}`);
     assert.equal(mgrView.status, 200);
-    assert.equal((mgrView.data?.item as MaintenanceItemJson).ownerApprovalStatus, "paid_ready");
+    assert.equal((mgrView.data?.item as MaintenanceItemJson).ownerApprovalStatus, "approved");
 
     const inProg = await call(mgrEnv, "PATCH", `/api/portal/manager/maintenance/${item.id}`, {
-      expectedVersion: paidItem.version,
+      expectedVersion: approvedVersion,
       status: "in_progress",
     });
     assert.equal(inProg.status, 200);
     assert.equal((inProg.data?.item as MaintenanceItemJson).status, "in_progress");
-    assert.equal((inProg.data?.item as MaintenanceItemJson).ownerApprovalStatus, "paid_ready");
+    assert.equal((inProg.data?.item as MaintenanceItemJson).ownerApprovalStatus, "approved");
 
     const done = await call(mgrEnv, "PATCH", `/api/portal/manager/maintenance/${item.id}`, {
       expectedVersion: (inProg.data?.item as MaintenanceItemJson).version,
@@ -355,7 +353,7 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     });
     assert.equal(done.status, 200);
     assert.equal((done.data?.item as MaintenanceItemJson).status, "completed");
-    assert.equal((done.data?.item as MaintenanceItemJson).ownerApprovalStatus, "paid_ready");
+    assert.equal((done.data?.item as MaintenanceItemJson).ownerApprovalStatus, "approved");
   });
 
   test("Owner Decline requires non-empty reason, surfaces to manager/admin, and re-requests on revised estimate", async () => {
@@ -388,18 +386,19 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     // Valid reason -> stored & visible to owner, manager, and admin
     const reasonText = "Please get a second quote from Costco Tire Center first.";
     const declined = await call(ownerEnv, "POST", `/api/portal/owner/maintenance-approvals/${item.id}/decline`, {
+      revision: 1,
       reason: reasonText,
     });
     assert.equal(declined.status, 200);
-    assert.equal((declined.data?.item as { approvalStatus: string }).approvalStatus, "owner_declined");
+    assert.equal((declined.data?.item as { approvalStatus: string }).approvalStatus, "declined");
     assert.equal((declined.data?.item as { declineReason: string }).declineReason, reasonText);
 
     const mgrDetail = await call(mgrEnv, "GET", `/api/portal/manager/maintenance/${item.id}`);
-    assert.equal((mgrDetail.data?.item as MaintenanceItemJson).ownerApprovalStatus, "owner_declined");
+    assert.equal((mgrDetail.data?.item as MaintenanceItemJson).ownerApprovalStatus, "declined");
     assert.equal((mgrDetail.data?.item as MaintenanceItemJson).ownerDeclineReason, reasonText);
 
     const adminDetail = await call(admin, "GET", `/api/portal/admin/maintenance/${item.id}`);
-    assert.equal((adminDetail.data?.item as MaintenanceItemJson).ownerApprovalStatus, "owner_declined");
+    assert.equal((adminDetail.data?.item as MaintenanceItemJson).ownerApprovalStatus, "declined");
     assert.equal((adminDetail.data?.item as MaintenanceItemJson).ownerDeclineReason, reasonText);
 
     // Manager revises estimate -> re-enters pending_owner
@@ -417,12 +416,19 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
     const ownerA = await seedOwner(db, "Owner A", "ownera@example.com", 0);
     const carA = await seedCar(db, "AUD-1", "1HGCM82633A000040", ownerA);
     const admin = adminEnv(db);
-    await call(admin, "POST", `/api/portal/admin/cars/${carA}/maintenance`, {
+    const createdRes = await call(admin, "POST", `/api/portal/admin/cars/${carA}/maintenance`, {
       title: "Windshield replacement",
       category: "body_glass",
       status: "quoted",
       estimateCents: 55000,
     });
+    const createdId = (createdRes.data?.item as { id: number }).id;
+    await db
+      .prepare(
+        "INSERT INTO owner_maintenance_approval_events (item_id, car_id, action, actor_type, actor_user_id, estimate_cents, threshold_cents) VALUES (?, ?, 'requested', 'admin', 1, 55000, 30000)"
+      )
+      .bind(createdId, carA)
+      .run();
     await assert.rejects(
       db.prepare("UPDATE owner_maintenance_approval_events SET reason = 'tamper'").run(),
       /history_is_permanent/
@@ -432,7 +438,7 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
       /history_is_permanent/
     );
 
-    const skippedDb = createMemoryD1({ skip: ["0042_owner_maintenance_approval.sql"] });
+    const skippedDb = createMemoryD1({ skip: ["0042_owner_maintenance_approval.sql", "0052_maintenance_approval_chain.sql"] });
     const res = await call(adminEnv(skippedDb), "GET", "/api/portal/admin/settings/maintenance");
     assert.equal(res.status, 409);
     assert.equal(res.data?.reason, "migration_pending");

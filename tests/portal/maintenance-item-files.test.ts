@@ -196,6 +196,13 @@ describe("maintenance item files", () => {
     const url = up.data!.file.fileUrl as string;
     assert.equal((await portal(f.env, PANAMERICA, "GET", url)).status, 200);
     assert.equal((await portal(f.env, f.managerEmail, "GET", url)).status, 200);
+    // Under the visibility rule, owner cannot open attachments on an open item with no >$300 estimate.
+    assert.equal((await portal(f.env, f.ownerEmail, "GET", url)).status, 404);
+    const detail = await portal(f.env, PANAMERICA, "GET", `/api/portal/admin/maintenance/${f.item}`);
+    const est = await portal(f.env, PANAMERICA, "POST", `/api/portal/admin/maintenance/${f.item}/estimate`, {
+      body: { estimateCents: 45000, expectedVersion: detail.data!.item.version },
+    });
+    assert.equal(est.status, 200);
     assert.equal((await portal(f.env, f.ownerEmail, "GET", url)).status, 200);
     assert.equal((await portal(f.env, f.otherManagerEmail, "GET", url)).status, 404);
     assert.equal((await portal(f.env, f.otherOwnerEmail, "GET", url)).status, 404);
@@ -245,7 +252,11 @@ describe("maintenance item files", () => {
     const f = await fixture();
     const up = await portal(f.env, f.managerEmail, "POST", `/api/portal/manager/maintenance/${f.item}/files`, { form: form(file(PDF(), "estimate.pdf")) });
     assert.equal(up.status, 201, JSON.stringify(up.data));
-    await f.db.prepare(`UPDATE maintenance_items SET estimate_cents = 45000, status = 'quoted' WHERE id = ?`).bind(f.item).run();
+    const detail = await portal(f.env, PANAMERICA, "GET", `/api/portal/admin/maintenance/${f.item}`);
+    const est = await portal(f.env, f.managerEmail, "POST", `/api/portal/manager/maintenance/${f.item}/estimate`, {
+      body: { estimateCents: 45000, expectedVersion: detail.data!.item.version },
+    });
+    assert.equal(est.status, 200, JSON.stringify(est.data));
     const list = await portal(f.env, f.ownerEmail, "GET", "/api/portal/owner/maintenance-approvals");
     assert.equal(list.status, 200, JSON.stringify(list.data));
     const row = [...list.data!.pending, ...list.data!.history].find((x: any) => x.id === f.item);

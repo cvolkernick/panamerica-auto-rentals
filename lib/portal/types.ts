@@ -238,10 +238,70 @@ export type MaintenanceItemJson = {
   ownerDeclinedAt?: string | null;
   ownerDeclineReason?: string | null;
   ownerPaymentConfirmedAt?: string | null;
+  approvalRound?: MaintenanceApprovalRoundJson | null;
+};
+
+export type ApprovalRoundStatus =
+  | "pending_owner"
+  | "pending_admin"
+  | "approved"
+  | "declined"
+  | "superseded";
+
+export type MaintenanceApprovalRoundJson = {
+  id: number;
+  itemId: number;
+  revision: number;
+  estimateCents: number;
+  ownerId: number;
+  status: ApprovalRoundStatus;
+  submittedBy: number;
+  ownerDecidedBy: number | null;
+  ownerDecidedAt: string | null;
+  adminDecidedBy: number | null;
+  adminDecidedAt: string | null;
+  declineReason: string | null;
+  createdAt: string;
+};
+
+export type AdminMaintenanceApprovalJson = {
+  id: number;
+  carId: number;
+  carLabel: string;
+  title: string;
+  description: string | null;
+  category: import("./maintenance").MaintenanceCategory;
+  priority: import("./maintenance").MaintenancePriority;
+  rentalImpact: import("./maintenance").MaintenanceImpact;
+  maintenanceStatus: import("./maintenance").MaintenanceStatus;
+  vendor: string | null;
+  estimateCents: number;
+  actualCents: number | null;
+  linkedTotalCents: number;
+  dueDate: string | null;
+  scheduledDate: string | null;
+  managerName: string | null;
+  revision: number;
+  roundStatus: ApprovalRoundStatus;
+  ownerApprovedAt: string | null;
+  adminDecidedAt: string | null;
+  declineReason: string | null;
+  createdAt: string;
+  version: number;
+  files?: import("./maintenance-files").MaintenanceItemFileJson[];
+};
+
+export type AdminMaintenanceApprovalListJson = {
+  thresholdCents: number;
+  pending: AdminMaintenanceApprovalJson[];
+  history: AdminMaintenanceApprovalJson[];
 };
 
 export type OwnerApprovalStatus =
   | "pending_owner"
+  | "pending_admin"
+  | "approved"
+  | "declined"
   | "owner_declined"
   | "pending_admin_payment"
   | "paid_ready";
@@ -274,6 +334,7 @@ export type OwnerMaintenanceApprovalJson = {
   declinedAt: string | null;
   declineReason: string | null;
   paymentConfirmedAt: string | null;
+  revision?: number;
   version: number;
   /** Active files attached to the maintenance item, so the owner can open the quote. */
   files?: import("./maintenance-files").MaintenanceItemFileJson[];

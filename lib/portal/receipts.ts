@@ -8,6 +8,7 @@
  * 503 receipts_unavailable. Everything else on the expense routes keeps working.
  */
 import { inWindow, ownerCarWindows } from "./owner-car-windows";
+import { isMaintenanceItemVisibleToOwner } from "./maintenance-approval-chain";
 import { managerCarWindows, writableWindow, type PartyCarWindow } from "./party-windows";
 import type { PortalD1 } from "./d1";
 import { DriveClient, DriveError, driveConfigFromEnv } from "./drive";
@@ -429,11 +430,15 @@ export async function canOpenReceipt(db: PortalD1, fileId: number, accountId: nu
   if (windows.length > 0) {
     const linked = (
       await db
-        .prepare(`SELECT e.car_id, e.entry_date FROM expenses e WHERE e.file_id = ?`)
+        .prepare(`SELECT e.id, e.car_id, e.entry_date FROM expenses e WHERE e.file_id = ?`)
         .bind(fileId)
-        .all<{ car_id: number; entry_date: string }>()
+        .all<{ id: number; car_id: number; entry_date: string }>()
     ).results;
-    if (linked.some((e) => windows.some((w) => w.carId === Number(e.car_id) && inWindow(w, e.entry_date)))) return true;
+    for (const e of linked) {
+      if (!windows.some((w) => w.carId === Number(e.car_id) && inWindow(w, e.entry_date))) continue;
+      if (await expenseLinkedToOpenMaintenance(db, Number(e.id))) continue;
+      return true;
+    }
   }
   const submitted = await db
     .prepare(
@@ -454,20 +459,57 @@ export async function canOpenReceipt(db: PortalD1, fileId: number, accountId: nu
  *  - an owner with a window on the attachment's car (ownerCarWindows: the current owner, and a past owner read-only).
  * Everyone else cannot open it.
  */
+async function expenseLinkedToOpenMaintenance(db: PortalD1, expenseId: number): Promise<boolean> {
+  try {
+    const viaLink = await db
+      .prepare(
+        `SELECT 1 AS ok
+           FROM maintenance_links l
+           JOIN maintenance_items i ON i.id = l.item_id
+          WHERE l.link_type = 'expense' AND l.target_id = ? AND l.unlinked_at IS NULL
+            AND i.status <> 'completed'
+          LIMIT 1`
+      )
+      .bind(expenseId)
+      .first<{ ok: number }>();
+    if (viaLink) return true;
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+  }
+  try {
+    const viaEntry = await db
+      .prepare(
+        `SELECT 1 AS ok
+           FROM expense_request_entries e
+           JOIN maintenance_items i ON i.id = e.maintenance_item_id
+          WHERE e.expense_id = ? AND e.maintenance_item_id IS NOT NULL
+            AND i.status <> 'completed'
+          LIMIT 1`
+      )
+      .bind(expenseId)
+      .first<{ ok: number }>();
+    if (viaEntry) return true;
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+  }
+  return false;
+}
+
 async function canOpenMaintenanceItemFile(db: PortalD1, fileId: number, accountId: number): Promise<boolean> {
   if (!(await maintenanceItemFilesReady(db))) return false;
   const rows = (
     await db
-      .prepare(`SELECT car_id, uploaded_by FROM maintenance_item_files WHERE file_id = ? AND removed_at IS NULL`)
+      .prepare(`SELECT item_id, car_id, uploaded_by FROM maintenance_item_files WHERE file_id = ? AND removed_at IS NULL`)
       .bind(fileId)
-      .all<{ car_id: number; uploaded_by: number }>()
+      .all<{ item_id: number; car_id: number; uploaded_by: number }>()
   ).results;
   if (rows.length === 0) return false;
   if (rows.some((row) => Number(row.uploaded_by) === accountId)) return true;
   const carIds = new Set(rows.map((row) => Number(row.car_id)));
 
-  const ownerWindows = await ownerCarWindows(db, accountId);
-  if (ownerWindows.some((w) => carIds.has(w.carId))) return true;
+  for (const row of rows) {
+    if (await isMaintenanceItemVisibleToOwner(db, Number(row.item_id), accountId)) return true;
+  }
 
   let manager: { id: number } | null = null;
   try {

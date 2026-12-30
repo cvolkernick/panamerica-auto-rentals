@@ -140,8 +140,9 @@ describe("Generalized Email Notifications", () => {
     const w = await world();
 
     const small = await createQuoted(w, 10000, "Wiper blades");
-    assert.equal(small.ownerApprovalStatus, null);
-    assert.equal(mock.sent.length, 0);
+    assert.equal(small.ownerApprovalStatus, "pending_admin");
+    assert.equal(mock.sent.filter((m) => m.to === "olive@example.com").length, 0);
+    mock.sent = [];
 
     const item = await createQuoted(w, 45000);
     assert.equal(item.ownerApprovalStatus, "pending_owner");
@@ -169,7 +170,8 @@ describe("Generalized Email Notifications", () => {
       estimateCents: 47000,
     });
     assert.equal(raised.status, 200);
-    assert.equal(mock.sent.length, 1);
+    // Changing an estimate creates a new revision and re-notifies the owner.
+    assert.equal(mock.sent.length, 2);
 
     const up = await call(w.manager, "PATCH", "/api/portal/manager/maintenance/" + small.id, {
       expectedVersion: small.version,
@@ -177,9 +179,9 @@ describe("Generalized Email Notifications", () => {
     });
     assert.equal(up.status, 200);
     assert.equal((up.data?.item as MaintenanceItemJson).ownerApprovalStatus, "pending_owner");
-    assert.equal(mock.sent.length, 2);
-    assert.equal(mock.sent[1].to, "olive@example.com");
-    assert.match(mock.sent[1].subject, /Wiper blades/);
+    assert.equal(mock.sent.length, 3);
+    assert.equal(mock.sent[2].to, "olive@example.com");
+    assert.match(mock.sent[2].subject, /Wiper blades/);
   });
 
   test("admin-created items also notify the owner", async () => {
@@ -206,6 +208,7 @@ describe("Generalized Email Notifications", () => {
     mock.sent = [];
 
     const declined = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/decline", {
+      revision: 1,
       reason: "Too expensive, get a second quote",
     });
     assert.equal(declined.status, 200);
@@ -219,6 +222,7 @@ describe("Generalized Email Notifications", () => {
     }
 
     const again = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/decline", {
+      revision: 1,
       reason: "again",
     });
     assert.equal(again.status, 409);
@@ -244,6 +248,7 @@ describe("Generalized Email Notifications", () => {
     const item = await createQuoted(w, 45000);
     mock.sent = [];
     const declined = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/decline", {
+      revision: 1,
       reason: "<b>no</b> & nope",
     });
     assert.equal(declined.status, 200);
@@ -251,30 +256,30 @@ describe("Generalized Email Notifications", () => {
     assert.match(mock.sent[0].html, /&lt;b&gt;no&lt;\/b&gt; &amp; nope/);
   });
 
-  test("paid_ready_for_service emails the assigned manager once", async () => {
+  test("admin approve emails the assigned manager once", async () => {
     const mock = new MockTransport();
     setEmailTransportOverride(mock);
     const w = await world();
     const item = await createQuoted(w, 45000);
-    const approved = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/approve");
+    const approved = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/approve", {
+      revision: 1,
+    });
     assert.equal(approved.status, 200);
     mock.sent = [];
 
-    const paid = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item.id + "/mark-paid-ready", {});
-    assert.equal(paid.status, 200);
-    assert.equal((paid.data?.item as MaintenanceItemJson).ownerApprovalStatus, "paid_ready");
+    const goAhead = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item.id + "/approve", { revision: 1 });
+    assert.equal(goAhead.status, 200);
+    assert.equal((goAhead.data?.approvalRound as { status: string }).status, "approved");
     assert.equal(mock.sent.length, 1);
     assert.equal(mock.sent[0].to, "manny@example.com");
-    assert.equal(mock.sent[0].subject, "Paid & ready for service: Front brakes for 2024 Tesla Model 3 (NTF-1)");
-    assert.match(mock.sent[0].text, /Payment is cleared/);
-    assert.match(mock.sent[0].text, /ready for service/);
+    assert.match(mock.sent[0].subject, /Go-ahead approved: Front brakes/);
 
-    const repeat = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item.id + "/mark-paid-ready", {});
+    const repeat = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item.id + "/approve", { revision: 1 });
     assert.equal(repeat.status, 409);
     assert.equal(mock.sent.length, 1);
   });
 
-  test("paid_ready_for_service with no assigned manager sends nothing and still succeeds", async () => {
+  test("admin approve with no assigned manager notifies admins and still succeeds", async () => {
     const mock = new MockTransport();
     setEmailTransportOverride(mock);
     const w = await world();
@@ -288,11 +293,11 @@ describe("Generalized Email Notifications", () => {
     });
     assert.equal(res.status, 201);
     const item = res.data?.item as MaintenanceItemJson;
-    await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/approve");
+    await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/approve", { revision: 1 });
     mock.sent = [];
-    const paid = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item.id + "/mark-paid-ready", {});
-    assert.equal(paid.status, 200);
-    if (item.assignedManagerId === null) assert.equal(mock.sent.length, 0);
+    const goAhead = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item.id + "/approve", { revision: 1 });
+    assert.equal(goAhead.status, 200);
+    assert.ok(mock.sent.every((m) => m.to !== "manny@example.com"));
   });
 
   test("unconfigured transport (no provider key) degrades gracefully: requests succeed", async () => {
@@ -300,13 +305,14 @@ describe("Generalized Email Notifications", () => {
     const item = await createQuoted(w, 45000);
     assert.equal(item.ownerApprovalStatus, "pending_owner");
     const declined = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/decline", {
+      revision: 1,
       reason: "Need more detail",
     });
     assert.equal(declined.status, 200);
     const item2 = await createQuoted(w, 46000, "Alternator");
-    assert.equal((await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item2.id + "/approve")).status, 200);
-    const paid = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item2.id + "/mark-paid-ready", {});
-    assert.equal(paid.status, 200);
+    assert.equal((await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item2.id + "/approve", { revision: 1 })).status, 200);
+    const goAhead = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item2.id + "/approve", { revision: 1 });
+    assert.equal(goAhead.status, 200);
   });
 
   test("transport errors (throw or provider failure) never fail the API request", async () => {
@@ -316,14 +322,15 @@ describe("Generalized Email Notifications", () => {
       const item = await createQuoted(w, 45000);
       assert.equal(item.ownerApprovalStatus, "pending_owner");
       const declined = await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item.id + "/decline", {
+        revision: 1,
         reason: "No thanks",
       });
       assert.equal(declined.status, 200);
       const item2 = await createQuoted(w, 46000, "Alternator");
-      assert.equal((await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item2.id + "/approve")).status, 200);
-      const paid = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item2.id + "/mark-paid-ready", {});
-      assert.equal(paid.status, 200);
-      assert.equal((paid.data?.item as MaintenanceItemJson).ownerApprovalStatus, "paid_ready");
+      assert.equal((await call(w.owner, "POST", "/api/portal/owner/maintenance-approvals/" + item2.id + "/approve", { revision: 1 })).status, 200);
+      const goAhead = await call(w.admin, "POST", "/api/portal/admin/maintenance/" + item2.id + "/approve", { revision: 1 });
+      assert.equal(goAhead.status, 200);
+      assert.equal((goAhead.data?.approvalRound as { status: string }).status, "approved");
     }
   });
 

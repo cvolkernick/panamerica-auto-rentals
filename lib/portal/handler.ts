@@ -49,6 +49,7 @@ import { authenticate, handleLogin, handleLogout, handleSetupPassword, requireCs
 import { routeAdminManagers } from "./manager-routes";
 import { findManagerRole } from "./managers";
 import { routeAdminMaintenance } from "./maintenance-routes";
+import { routeAdminMaintenanceApprovals } from "./maintenance-approval-chain";
 import {
   routeAdminMaintenanceSettings,
   routeOwnerMaintenanceApprovals,
@@ -469,6 +470,9 @@ async function routeAdmin(
     return routeAdminCarPhoto(request, env, db, photoCarId, method, actorId);
   }
 
+  const maintenanceApprovals = await routeAdminMaintenanceApprovals(request, db, path, method, actorId, env);
+  if (maintenanceApprovals) return maintenanceApprovals;
+
   const maintenance = await routeAdminMaintenance(request, db, path, method, actorId, env);
   if (maintenance) return maintenance;
 
@@ -536,7 +540,7 @@ async function routeAdmin(
   const batches = await routeAdminBatches(request, db, path, method, actorId);
   if (batches) return batches;
 
-  const managerExpenses = await routeAdminExpenseRequests(request, db, path, method, actorId);
+  const managerExpenses = await routeAdminExpenseRequests(request, db, path, method, actorId, env);
   if (managerExpenses) return managerExpenses;
 
   const money = await routeAdminMoney(request, db, path, method, actorId, env);

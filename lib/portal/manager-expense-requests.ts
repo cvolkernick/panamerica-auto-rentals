@@ -43,6 +43,24 @@ import {
 } from "./receipts";
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { summaryHash, type BatchEntry } from "./team-expense-batches";
+import {
+  APPROVAL_THRESHOLD_CENTS,
+  approvalChainMigrationPending,
+  approvalChainSchemaReady,
+  evaluateOverrun,
+  loadCumulativeMaintenanceCostCents,
+  loadLatestRound,
+} from "./maintenance-approval-chain";
+import {
+  MAINTENANCE_CATEGORIES,
+  maintenanceCarLabel,
+  type MaintenanceCategory,
+} from "./maintenance";
+import {
+  notifyReimbursementDecided,
+  notifyReimbursementSubmitted,
+  notifyUnplannedOverThreshold,
+} from "./notifications/maintenance";
 import type { FieldErrors } from "./validate";
 import { parseExpenseCreate } from "./validate";
 
@@ -97,13 +115,17 @@ type EntryRow = {
   decided_at: string | null;
   file_id: number | null;
   billing_suggested: number;
+  maintenance_item_id: number | null;
   file_name: string | null;
   file_type: string | null;
   file_size: number | null;
 };
 
+const UNPLANNED_RESOLUTION_NOTE = "Unplanned repair submitted with reimbursement";
+
 type CarRow = {
   id: number;
+  owner_id: number;
   year: number;
   make: string;
   model: string;
@@ -214,7 +236,7 @@ async function loadCar(db: PortalD1, carId: number): Promise<CarRow | null> {
   try {
     return await db
       .prepare(
-        `SELECT id, year, make, model, color, license_plate, status, retired_at FROM cars WHERE id = ?`
+        `SELECT id, owner_id, year, make, model, color, license_plate, status, retired_at FROM cars WHERE id = ?`
       )
       .bind(carId)
       .first<CarRow>();
@@ -257,17 +279,33 @@ async function loadRequest(db: PortalD1, id: number): Promise<RequestRow | null>
 }
 
 async function loadEntry(db: PortalD1, requestId: number): Promise<EntryRow | null> {
-  return db
-    .prepare(
-      `SELECT e.id, e.request_id, e.position, e.car_id, e.entry_date, e.category, e.amount_cents, e.note,
-              e.billing, e.expense_id, e.decision, e.decided_at, e.file_id, e.billing_suggested,
-              f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size
-         FROM expense_request_entries e
-         LEFT JOIN expense_files f ON f.id = e.file_id
-        WHERE e.request_id = ? AND e.position = 1`
-    )
-    .bind(requestId)
-    .first<EntryRow>();
+  try {
+    return await db
+      .prepare(
+        `SELECT e.id, e.request_id, e.position, e.car_id, e.entry_date, e.category, e.amount_cents, e.note,
+                e.billing, e.expense_id, e.decision, e.decided_at, e.file_id, e.billing_suggested, e.maintenance_item_id,
+                f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size
+           FROM expense_request_entries e
+           LEFT JOIN expense_files f ON f.id = e.file_id
+          WHERE e.request_id = ? AND e.position = 1`
+      )
+      .bind(requestId)
+      .first<EntryRow>();
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (!/no such column/i.test(msg)) throw error;
+    return await db
+      .prepare(
+        `SELECT e.id, e.request_id, e.position, e.car_id, e.entry_date, e.category, e.amount_cents, e.note,
+                e.billing, e.expense_id, e.decision, e.decided_at, e.file_id, e.billing_suggested,
+                f.name AS file_name, f.content_type AS file_type, f.size_bytes AS file_size
+           FROM expense_request_entries e
+           LEFT JOIN expense_files f ON f.id = e.file_id
+          WHERE e.request_id = ? AND e.position = 1`
+      )
+      .bind(requestId)
+      .first<EntryRow>();
+  }
 }
 
 function entryReceipt(entry: EntryRow): ReceiptJson | null {
@@ -313,6 +351,32 @@ async function requestJson(
   const child = await childState(db, Number(row.id));
   const status = publicRequestStatus(row.status);
   const suggested = Number(entry.billing_suggested) === 1 ? entry.billing : null;
+  const maintenanceItemId =
+    entry.maintenance_item_id === null || entry.maintenance_item_id === undefined
+      ? null
+      : Number(entry.maintenance_item_id);
+  let maintenanceItemTitle: string | null = null;
+  let approvedEstimateCents: number | null = null;
+  let unplannedOverThreshold = false;
+  let overrunWarning: string | null = null;
+  if (maintenanceItemId !== null) {
+    const mItem = await db
+      .prepare("SELECT title, resolution_note FROM maintenance_items WHERE id = ?")
+      .bind(maintenanceItemId)
+      .first<{ title: string; resolution_note: string | null }>();
+    maintenanceItemTitle = mItem?.title ?? null;
+    const round = await loadLatestRound(db, maintenanceItemId);
+    const isUnplanned = mItem?.resolution_note === UNPLANNED_RESOLUTION_NOTE;
+    if (round && round.status === "approved") {
+      approvedEstimateCents = Number(round.estimate_cents);
+      const otherCost = await loadCumulativeMaintenanceCostCents(db, maintenanceItemId, Number(row.id));
+      const check = evaluateOverrun(approvedEstimateCents, otherCost + Number(entry.amount_cents));
+      if (check.overrun) overrunWarning = check.reason;
+    } else if (isUnplanned && Number(entry.amount_cents) > APPROVAL_THRESHOLD_CENTS) {
+      unplannedOverThreshold = true;
+      overrunWarning = "Flagged: unplanned repair over $300.00 with no prior approval. Owner has been notified.";
+    }
+  }
   return {
     id: Number(row.id),
     version: Number(row.version),
@@ -333,6 +397,11 @@ async function requestJson(
     billingSuggestion: suggested,
     billing: status === "approved" ? entry.billing : null,
     expenseId: entry.expense_id === null ? null : Number(entry.expense_id),
+    maintenanceItemId,
+    maintenanceItemTitle,
+    approvedEstimateCents,
+    unplannedOverThreshold,
+    overrunWarning,
     receipt: entryReceipt(entry),
     ...(extras.managerName ? { managerName: extras.managerName } : {}),
   };
@@ -346,6 +415,13 @@ async function managerName(db: PortalD1, accountId: number): Promise<string> {
   return row?.name ?? "Manager";
 }
 
+type InlineMaintenanceInput = {
+  title: string;
+  category: MaintenanceCategory;
+  description: string | null;
+  vendor: string | null;
+};
+
 type SubmitBody = {
   carId: number;
   entryDate: string;
@@ -354,12 +430,14 @@ type SubmitBody = {
   note: string | null;
   billing: "owner" | "internal" | null;
   resubmitOf: number | null;
+  maintenanceItemId: number | null;
+  inlineMaintenance: InlineMaintenanceInput | null;
 };
 
 function parseSubmit(body: unknown): { ok: true; value: SubmitBody } | { ok: false; fields: FieldErrors } {
   if (!isRecord(body)) return { ok: false, fields: { body: "Expected an object." } };
   const fields: FieldErrors = {};
-  const allowed = new Set(["carId", "entryDate", "category", "amountCents", "note", "billing", "resubmitOf"]);
+  const allowed = new Set(["carId", "entryDate", "category", "amountCents", "note", "billing", "resubmitOf", "maintenanceItemId", "inlineMaintenance"]);
   for (const key of Object.keys(body)) if (!allowed.has(key)) fields[key] = "Not a field a request can set.";
   const carId = typeof body.carId === "number" && Number.isSafeInteger(body.carId) && body.carId > 0 ? body.carId : null;
   if (carId === null) fields.carId = "Choose a car you manage.";
@@ -388,10 +466,78 @@ function parseSubmit(body: unknown): { ok: true; value: SubmitBody } | { ok: fal
     const guard = expenseGuard(parsed.value);
     if (guard) for (const [key, message] of Object.entries(guard)) fields[key] = message;
   }
+  let maintenanceItemId: number | null = null;
+  if ("maintenanceItemId" in body && body.maintenanceItemId !== null && body.maintenanceItemId !== undefined) {
+    if (
+      typeof body.maintenanceItemId !== "number" ||
+      !Number.isSafeInteger(body.maintenanceItemId) ||
+      body.maintenanceItemId <= 0
+    ) {
+      fields.maintenanceItemId = "Choose a valid maintenance item.";
+    } else {
+      maintenanceItemId = body.maintenanceItemId;
+    }
+  }
+  let inlineMaintenance: InlineMaintenanceInput | null = null;
+  if ("inlineMaintenance" in body && body.inlineMaintenance !== null && body.inlineMaintenance !== undefined) {
+    if (!isRecord(body.inlineMaintenance)) {
+      fields.inlineMaintenance = "Send an object with title for the unplanned repair.";
+    } else {
+      const rawTitle = typeof body.inlineMaintenance.title === "string" ? body.inlineMaintenance.title.trim() : "";
+      if (rawTitle.length < 1 || rawTitle.length > 120) {
+        fields["inlineMaintenance.title"] = "Enter a repair title (1 to 120 characters).";
+      } else if (noteLooksLikePii(rawTitle)) {
+        fields["inlineMaintenance.title"] = "Leave out emails and phone numbers.";
+      }
+      const rawCat =
+        typeof body.inlineMaintenance.category === "string" && body.inlineMaintenance.category.trim()
+          ? body.inlineMaintenance.category.trim()
+          : "other";
+      if (!(MAINTENANCE_CATEGORIES as readonly string[]).includes(rawCat)) {
+        fields["inlineMaintenance.category"] = "Choose a maintenance category.";
+      }
+      const rawDesc =
+        typeof body.inlineMaintenance.description === "string" && body.inlineMaintenance.description.trim()
+          ? body.inlineMaintenance.description.trim()
+          : null;
+      if (rawDesc && (rawDesc.length > 1000 || noteLooksLikePii(rawDesc))) {
+        fields["inlineMaintenance.description"] = "Keep description under 1000 characters with no emails or phone numbers.";
+      }
+      const rawVendor =
+        typeof body.inlineMaintenance.vendor === "string" && body.inlineMaintenance.vendor.trim()
+          ? body.inlineMaintenance.vendor.trim()
+          : null;
+      if (rawVendor && (rawVendor.length > 120 || noteLooksLikePii(rawVendor))) {
+        fields["inlineMaintenance.vendor"] = "Keep vendor under 120 characters with no emails or phone numbers.";
+      }
+      if (!fields["inlineMaintenance.title"] && !fields["inlineMaintenance.category"]) {
+        inlineMaintenance = {
+          title: rawTitle,
+          category: rawCat as MaintenanceCategory,
+          description: rawDesc,
+          vendor: rawVendor,
+        };
+      }
+    }
+  }
+  if (parsed.ok && parsed.value.category === "maintenance") {
+    if (maintenanceItemId !== null && inlineMaintenance !== null) {
+      fields.maintenanceItemId = "Choose an existing maintenance item or create one inline, not both.";
+    } else if (maintenanceItemId === null && inlineMaintenance === null) {
+      fields.maintenanceItemId = "Link an approved maintenance item or create an unplanned repair.";
+    }
+  }
   if (Object.keys(fields).length > 0 || !parsed.ok || carId === null) return { ok: false, fields };
   return {
     ok: true,
-    value: { carId, resubmitOf, billing, ...parsed.value },
+    value: {
+      carId,
+      resubmitOf,
+      billing,
+      ...parsed.value,
+      maintenanceItemId: parsed.value.category === "maintenance" ? maintenanceItemId : null,
+      inlineMaintenance: parsed.value.category === "maintenance" ? inlineMaintenance : null,
+    },
   };
 }
 
@@ -583,6 +729,99 @@ async function submit(request: Request, db: PortalD1, env: PortalEnv, accountId:
       throw error;
     }
   }
+  let linkedMaintenanceItemId: number | null = null;
+  let maintTitle = "Maintenance repair";
+  let unplannedOverThreshold = false;
+  const isoNow = new Date().toISOString();
+
+  if (read.value.category === "maintenance") {
+    if (!(await approvalChainSchemaReady(db))) return approvalChainMigrationPending();
+    if (read.value.maintenanceItemId !== null) {
+      const mItem = await db
+        .prepare("SELECT id, car_id, title, status FROM maintenance_items WHERE id = ?")
+        .bind(read.value.maintenanceItemId)
+        .first<{ id: number; car_id: number; title: string; status: string }>();
+      if (!mItem || Number(mItem.car_id) !== read.value.carId) {
+        if (stored && bucket) await discardReceipt(db, bucket, stored);
+        return validationError({ maintenanceItemId: "That maintenance item does not belong to this car." });
+      }
+      const round = await loadLatestRound(db, Number(mItem.id));
+      if (!round || round.status !== "approved") {
+        if (stored && bucket) await discardReceipt(db, bucket, stored);
+        return json(
+          {
+            error: "conflict",
+            reason: "maintenance_not_approved",
+            detail: "This maintenance item does not have an approved estimate yet.",
+          },
+          409
+        );
+      }
+      const cumulative = await loadCumulativeMaintenanceCostCents(db, Number(mItem.id));
+      const overrun = evaluateOverrun(Number(round.estimate_cents), cumulative + read.value.amountCents);
+      if (overrun.overrun) {
+        if (stored && bucket) await discardReceipt(db, bucket, stored);
+        return json(
+          {
+            error: "conflict",
+            reason: "overrun_requires_reapproval",
+            detail:
+              "Total cost exceeds the approved estimate threshold (15%, $100, or crossing $300). Submit a revised estimate for re-approval before submitting this reimbursement.",
+            approvedEstimateCents: Number(round.estimate_cents),
+            cumulativeCents: cumulative + read.value.amountCents,
+            overrunReason: overrun.reason,
+          },
+          409
+        );
+      }
+      linkedMaintenanceItemId = Number(mItem.id);
+      maintTitle = mItem.title;
+    } else if (read.value.inlineMaintenance !== null) {
+      const inline = read.value.inlineMaintenance;
+      maintTitle = inline.title;
+      unplannedOverThreshold = read.value.amountCents > APPROVAL_THRESHOLD_CENTS;
+      const itemInsert = (await db
+        .prepare(
+          `INSERT INTO maintenance_items
+             (car_id, title, category, description, priority, status, vendor, estimate_cents, actual_cents,
+              completed_date, resolution_note, source, assigned_manager_id, created_by, updated_by, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'p2', 'completed', ?, ?, ?, ?, ?, 'manager', ?, ?, ?, ?, ?)`
+        )
+        .bind(
+          read.value.carId,
+          inline.title,
+          inline.category,
+          inline.description,
+          inline.vendor,
+          read.value.amountCents,
+          read.value.amountCents,
+          read.value.entryDate,
+          UNPLANNED_RESOLUTION_NOTE,
+          managerId,
+          accountId,
+          accountId,
+          isoNow,
+          isoNow
+        )
+        .run()) as { meta?: { last_row_id?: number } };
+      linkedMaintenanceItemId = Number(itemInsert.meta?.last_row_id);
+      await db
+        .prepare(
+          `INSERT INTO maintenance_approval_rounds
+             (item_id, revision, estimate_cents, owner_id, status, submitted_by, unplanned, created_at)
+           VALUES (?, 1, ?, ?, 'pending_admin', ?, 1, ?)`
+        )
+        .bind(
+          linkedMaintenanceItemId,
+          read.value.amountCents,
+          Number(car.owner_id),
+          accountId,
+          isoNow
+        )
+        .run();
+    }
+  }
+
   const fileId = stored?.fileId ?? carriedFileId;
   const suggested = read.value.billing !== null;
   const billing = read.value.billing ?? "owner";
@@ -599,8 +838,8 @@ async function submit(request: Request, db: PortalD1, env: PortalEnv, accountId:
       db
         .prepare(
           `INSERT INTO expense_request_entries
-             (request_id, position, car_id, entry_date, category, amount_cents, note, billing, file_id, billing_suggested)
-           VALUES (last_insert_rowid(), 1, ?, ?, ?, ?, ?, ?, ?, ?)`
+             (request_id, position, car_id, entry_date, category, amount_cents, note, billing, file_id, billing_suggested, maintenance_item_id)
+           VALUES (last_insert_rowid(), 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .bind(
           read.value.carId,
@@ -610,13 +849,28 @@ async function submit(request: Request, db: PortalD1, env: PortalEnv, accountId:
           read.value.note,
           billing,
           fileId,
-          suggested ? 1 : 0
+          suggested ? 1 : 0,
+          linkedMaintenanceItemId
         ),
     ])) as { meta?: { last_row_id?: number } }[];
     const id = Number(results[0]?.meta?.last_row_id);
     const row = await loadRequest(db, id);
     const entry = row ? await loadEntry(db, id) : null;
     if (!row || !entry) return json({ error: "server_error" }, 500);
+    if (read.value.category === "maintenance" && linkedMaintenanceItemId !== null) {
+      const carLabel = `${car.year} ${car.make} ${car.model}`;
+      if (unplannedOverThreshold) {
+        await notifyUnplannedOverThreshold(db, env, linkedMaintenanceItemId, read.value.amountCents);
+      }
+      await notifyReimbursementSubmitted(db, env, {
+        requestId: id,
+        carLabel,
+        title: maintTitle,
+        amountCents: read.value.amountCents,
+        managerName: await managerName(db, accountId),
+        unplannedOverThreshold,
+      });
+    }
     return json(
       {
         request: await requestJson(db, row, entry, car),
@@ -688,7 +942,8 @@ export async function routeAdminExpenseRequests(
   db: PortalD1,
   path: string,
   method: string,
-  actorId: number
+  actorId: number,
+  env: PortalEnv | null = null
 ): Promise<Response | null> {
   if (path !== ADMIN_REQUESTS_PATH && !path.startsWith(`${ADMIN_REQUESTS_PATH}/`)) return null;
   try {
@@ -702,7 +957,7 @@ export async function routeAdminExpenseRequests(
     if (method !== "POST") return json({ error: "method_not_allowed" }, 405, { allow: "POST" });
     const id = parsePositiveId(match[1]);
     if (id === null) return notFound();
-    return match[2] === "approve" ? approve(request, db, id, actorId) : decline(request, db, id, actorId);
+    return match[2] === "approve" ? approve(request, db, id, actorId, env) : decline(request, db, id, actorId);
   } catch (error) {
     if (isMissingSchema(error)) return migrationPending();
     const code = guardConflictCode(error);
@@ -751,7 +1006,7 @@ async function listAdmin(request: Request, db: PortalD1): Promise<Response> {
   return json({ requests, pendingCount: count });
 }
 
-async function approve(request: Request, db: PortalD1, id: number, actorId: number): Promise<Response> {
+async function approve(request: Request, db: PortalD1, id: number, actorId: number, env: PortalEnv | null = null): Promise<Response> {
   const body = await readJson(request);
   if (!body.ok) return body.response;
   const parsed = parseVersion(body.value, ["billing", "summaryHash"]);
@@ -783,6 +1038,64 @@ async function approve(request: Request, db: PortalD1, id: number, actorId: numb
 
   const iso = new Date().toISOString();
   const nonce = crypto.randomUUID();
+  let unplannedRoundIdToApprove: number | null = null;
+  let maintTitleForNotify = "Maintenance repair";
+
+  if (entry.category === "maintenance") {
+    const mItemId =
+      entry.maintenance_item_id === null || entry.maintenance_item_id === undefined
+        ? null
+        : Number(entry.maintenance_item_id);
+    if (mItemId === null) {
+      return json(
+        {
+          error: "conflict",
+          reason: "maintenance_item_required",
+          detail: "Maintenance reimbursements must link to an approved maintenance item.",
+        },
+        409
+      );
+    }
+    const mItem = await db
+      .prepare("SELECT id, car_id, title, resolution_note FROM maintenance_items WHERE id = ?")
+      .bind(mItemId)
+      .first<{ id: number; car_id: number; title: string; resolution_note: string | null }>();
+    if (!mItem || Number(mItem.car_id) !== Number(entry.car_id)) {
+      return conflict("wrong_car");
+    }
+    maintTitleForNotify = mItem.title;
+    const round = await loadLatestRound(db, mItemId);
+    const isUnplanned = mItem.resolution_note === UNPLANNED_RESOLUTION_NOTE;
+    if (isUnplanned) {
+      if (round && round.status === "pending_admin") {
+        unplannedRoundIdToApprove = Number(round.id);
+      }
+      // Unplanned over $300: flagged for admin approval, owner already notified; admin may approve here.
+    } else {
+      if (!round || round.status !== "approved" || Number(round.owner_id) !== Number(car.owner_id)) {
+        return json(
+          {
+            error: "conflict",
+            reason: "maintenance_not_approved",
+            detail: "This maintenance item does not have an approved estimate for the current owner.",
+          },
+          409
+        );
+      }
+      const otherCost = await loadCumulativeMaintenanceCostCents(db, mItemId, id);
+      const overrun = evaluateOverrun(Number(round.estimate_cents), otherCost + Number(entry.amount_cents));
+      if (overrun.overrun) {
+        return json(
+          {
+            error: "conflict",
+            reason: "overrun_requires_reapproval",
+            detail: overrun.reason ?? "Expense exceeds approved estimate; re-approval is required.",
+          },
+          409
+        );
+      }
+    }
+  }
   const payDate = todayEastern();
   const description = reimbursementDescription(entry.category, entry.entry_date, entry.note);
   const statements: D1Prepared[] = [
@@ -839,6 +1152,18 @@ async function approve(request: Request, db: PortalD1, id: number, actorId: numb
       )
       .bind(Number(manager.id), plateOrNull(car.license_plate), payDate, description, actorId, id, id, nonce)
   );
+  if (unplannedRoundIdToApprove !== null) {
+    statements.push(
+      db
+        .prepare(
+          `UPDATE maintenance_approval_rounds
+              SET status = 'approved', admin_decided_by = ?, admin_decided_at = ?
+            WHERE id = ? AND status = 'pending_admin'
+              AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND commit_nonce = ?)`
+        )
+        .bind(actorId, iso, unplannedRoundIdToApprove, id, nonce)
+    );
+  }
   if (typeof db.batch !== "function") throw new Error("d1_batch_unavailable");
   let results: { meta?: { changes?: number } }[];
   try {
@@ -862,6 +1187,21 @@ async function approve(request: Request, db: PortalD1, id: number, actorId: numb
   const row = await loadRequest(db, id);
   const saved = row ? await loadEntry(db, id) : null;
   if (!row || !saved) return json({ error: "server_error" }, 500);
+  if (entry.category === "maintenance") {
+    await notifyReimbursementDecided(db, env, Number(existing.submitted_by_account_id), {
+      requestId: id,
+      carLabel: maintenanceCarLabel({
+        year: Number(car.year),
+        make: car.make,
+        model: car.model,
+        licensePlate: car.license_plate,
+      }),
+      title: maintTitleForNotify,
+      amountCents: Number(entry.amount_cents),
+      decision: "approved",
+      reason: null,
+    });
+  }
   return json({
     request: await requestJson(db, row, saved, car, { managerName: manager.name }),
     alreadyApproved: false,
@@ -878,7 +1218,7 @@ async function alreadyApproved(db: PortalD1, row: RequestRow): Promise<Response>
   });
 }
 
-async function decline(request: Request, db: PortalD1, id: number, actorId: number): Promise<Response> {
+async function decline(request: Request, db: PortalD1, id: number, actorId: number, env: PortalEnv | null = null): Promise<Response> {
   const body = await readJson(request);
   if (!body.ok) return body.response;
   const parsed = parseVersion(body.value, ["reason"]);
@@ -925,6 +1265,29 @@ async function decline(request: Request, db: PortalD1, id: number, actorId: numb
   const entry = row ? await loadEntry(db, id) : null;
   const car = entry ? await loadCar(db, Number(entry.car_id)) : null;
   if (!row || !entry || !car || row.submitted_by_account_id === null) return json({ error: "server_error" }, 500);
+  if (entry.category === "maintenance") {
+    let title = "Maintenance repair";
+    if (entry.maintenance_item_id !== null && entry.maintenance_item_id !== undefined) {
+      const m = await db
+        .prepare("SELECT title FROM maintenance_items WHERE id = ?")
+        .bind(Number(entry.maintenance_item_id))
+        .first<{ title: string }>();
+      if (m?.title) title = m.title;
+    }
+    await notifyReimbursementDecided(db, env, Number(row.submitted_by_account_id), {
+      requestId: id,
+      carLabel: maintenanceCarLabel({
+        year: Number(car.year),
+        make: car.make,
+        model: car.model,
+        licensePlate: car.license_plate,
+      }),
+      title,
+      amountCents: Number(entry.amount_cents),
+      decision: "declined",
+      reason,
+    });
+  }
   return json({
     request: await requestJson(db, row, entry, car, { managerName: await managerName(db, Number(row.submitted_by_account_id)) }),
   });
