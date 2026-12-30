@@ -9,7 +9,7 @@ import { Button } from "@/components/ui/button";
 import { cyberfleetNav, nav, signInNav } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
-// The full nav (nine links, Contact, Cyber Fleet, Sign in) is nowrap and shrink-0. Link padding is px-2 and tracking is 0.10em so the row fits in the max-w-6xl bar with at least the pre-Marketplace logo gap. It collapses to the Menu button below 1180px.
+// The full nav (Contact, Cyber Fleet, Sign in) is nowrap and shrink-0. Link padding is px-2 and tracking is 0.10em so the row fits in the max-w-6xl bar with at least the pre-Marketplace logo gap. It collapses to the Menu button below 1180px.
 export function SiteHeader() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
@@ -62,12 +62,6 @@ export function SiteHeader() {
               </Link>
             );
           })}
-          <Button
-            asChild
-            className="ml-2 h-9 shrink-0 whitespace-nowrap bg-red px-4 font-heading tracking-[0.16em] text-white uppercase hover:bg-red/90"
-          >
-            <Link href="/contact">Contact</Link>
-          </Button>
           <Link
             href={cyberfleetNav.href}
             className={cn(
