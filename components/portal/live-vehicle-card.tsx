@@ -138,12 +138,17 @@ function numericTile(
   );
 }
 
-export function StoredCodesTile({ codes }: { codes: TelemetryStoredCodes | null }) {
+const STORED_CODES_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function StoredCodesTile({ codes, now }: { codes: TelemetryStoredCodes | null; now?: Date }) {
+  const reported = codes ? Date.parse(codes.reportedAt) : NaN;
+  const age = (now ?? new Date()).getTime() - reported;
+  const recent = codes !== null && Number.isFinite(reported) && age <= STORED_CODES_WINDOW_MS;
   return (
     <div className="rounded-lg bg-navy/60 p-3.5 ring-1 ring-white/10" data-signal="stored-codes">
       <p className="text-xs text-white/60">Stored codes</p>
-      <p className="mt-1 font-heading text-lg font-bold tabular-nums text-white">
-        {codes ? `Codes reported ${formatCodeDate(codes.reportedAt)}` : "—"}
+      <p className={`mt-1 font-heading font-bold tabular-nums text-white ${recent ? "text-lg" : "text-base"}`}>
+        {recent && codes ? `Codes reported ${formatCodeDate(codes.reportedAt)}` : "No codes reported in the last 7 days."}
       </p>
     </div>
   );
@@ -183,6 +188,22 @@ export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
   }, [carId, mode]);
 
   if (state.kind === "hidden") return null;
+
+  return <LiveVehicleView carId={carId} mode={mode} payload={state.kind === "ready" ? state.payload : state.kind === "error" ? "error" : null} />;
+}
+
+/** Shared presentation for the admin and owner cards. */
+export function LiveVehicleView({
+  carId,
+  mode,
+  payload,
+  now,
+}: LiveVehicleCardProps & { payload: VehicleTelemetryPayload | "error" | null; now?: Date }) {
+  const state = payload === null
+    ? ({ kind: "loading" } as const)
+    : payload === "error"
+      ? ({ kind: "error" } as const)
+      : ({ kind: "ready", payload } as const);
 
   return (
     <section
@@ -243,7 +264,7 @@ export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
                 formatMilesExact,
                 "dtc-clear-distance"
               )}
-              <StoredCodesTile codes={state.payload.signals.storedCodes} />
+              <StoredCodesTile codes={state.payload.signals.storedCodes} now={now} />
             </div>
 
             {mode === "admin" && state.payload.location ? (

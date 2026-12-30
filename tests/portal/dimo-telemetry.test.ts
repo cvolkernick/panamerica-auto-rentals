@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { StoredCodesTile } from "../../components/portal/live-vehicle-card";
+import { LiveVehicleView } from "../../components/portal/live-vehicle-card";
 import { dimoProvider } from "../../lib/portal/integrations/dimo";
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
@@ -324,51 +324,97 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     assert.equal(ownerQuery?.body?.includes("currentLocationCoordinates"), false);
   });
 
-  it("historical stored codes are neutral and device freshness follows the latest live signal", async () => {
+  it("shows only codes reported in the last 7 days, identically for admin and owner", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    await db
+      .prepare("INSERT INTO car_integrations (car_id, provider, external_id, enabled) VALUES (100, 'dimo', '131908', 1)")
+      .run();
+    const env: PortalEnv = {
+      DB: db,
+      DIMO_CLIENT_ID: TEST_CLIENT_ID,
+      DIMO_API_KEY: TEST_PRIV_KEY,
+      DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+    };
+    const now = new Date("2026-12-29T18:00:00Z");
+    const empty = "No codes reported in the last 7 days.";
+    const cases: { code: string | null; expected: string }[] = [
+      { code: "2026-04-14T19:21:40Z", expected: empty },
+      { code: "2026-12-22T17:59:59Z", expected: empty },
+      { code: null, expected: empty },
+      { code: "2026-12-22T18:00:00Z", expected: "Codes reported Dec 22, 2026" },
+      { code: "2026-12-28T15:00:00Z", expected: "Codes reported Dec 28, 2026" },
+    ];
+
+    for (const c of cases) {
+      clearDimoCaches();
+      const fetchImpl = makeMockDimoFetch({
+        signalsLatest: {
+          lastSeen: "2026-12-29T17:30:00Z",
+          obdDistanceWithMIL: { value: 16.09344, timestamp: "2026-12-29T17:00:00Z" },
+          obdDTCList: c.code ? { value: "P0420", timestamp: c.code } : null,
+        },
+      });
+      const tiles: string[] = [];
+      for (const mode of ["admin", "owner"] as const) {
+        const res = mode === "admin"
+          ? await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", { now, fetchImpl })
+          : await routeOwnerTelemetry(db, env, "/api/portal/cars/100/telemetry", "GET", 102, { now, fetchImpl });
+        assert.ok(res);
+        assert.equal(res.status, 200);
+        const payload = (await res.json()) as VehicleTelemetryPayload;
+        assert.equal(payload.status, "ok");
+        const html = renderToStaticMarkup(createElement(LiveVehicleView, { carId: 100, mode, payload, now }));
+        const tile = html.match(/<div[^>]*data-signal="stored-codes"[^>]*>[\s\S]*?<\/p><\/div>/)?.[0];
+        assert.ok(tile, mode);
+        assert.ok(tile.includes(`>${c.expected}</p>`), `${mode}: ${tile}`);
+        assert.doesNotMatch(tile, /Apr 14|Offline|Stale|>7d|>24h|text-red|bg-red|ring-red|amber-|data-freshness/i);
+        assert.doesNotMatch(html, /no faults/i);
+        const mil = html.match(/<div[^>]*data-signal="mil-distance"[^>]*>[\s\S]*?<\/p><\/div>/)?.[0];
+        assert.ok(mil);
+        assert.match(mil, /Distance with check-engine light/);
+        assert.match(mil, />10 mi</);
+        assert.match(mil, /data-freshness="fresh"/);
+        tiles.push(tile);
+      }
+      assert.equal(tiles[0], tiles[1]);
+    }
+  });
+
+  it("device freshness follows the latest live signal, not historical stored codes", async () => {
     const now = new Date("2026-12-29T18:00:00Z");
     const env: PortalEnv = {
       DIMO_CLIENT_ID: TEST_CLIENT_ID,
       DIMO_API_KEY: TEST_PRIV_KEY,
       DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
     };
-    const cases: { name: string; live: string | undefined; code: string; expected: ReturnType<typeof computeFreshness> }[] = [
-      { name: "fresh", live: "2026-12-29T17:30:00Z", code: "2026-04-14T19:21:40Z", expected: "fresh" },
-      { name: "fresh with recently stale code", live: "2026-12-29T17:30:00Z", code: "2026-12-27T10:00:00Z", expected: "fresh" },
-      { name: "stale", live: "2026-12-27T18:00:00Z", code: "2026-04-14T19:21:40Z", expected: "stale" },
-      { name: "offline", live: "2026-12-20T18:00:00Z", code: "2026-04-14T19:21:40Z", expected: "offline" },
-      { name: "offline despite newer code", live: "2026-12-20T18:00:00Z", code: "2026-12-29T17:30:00Z", expected: "offline" },
+    const cases = [
+      { live: "2026-12-29T17:30:00Z", expected: "fresh" },
+      { live: "2026-12-27T18:00:00Z", expected: "stale" },
+      { live: "2026-12-20T18:00:00Z", expected: "offline" },
     ];
-
     for (const includeLocation of [true, false]) {
       for (const c of cases) {
-        for (const withDeviceLastSeen of [true, false]) {
+        for (const code of ["2026-04-14T19:21:40Z", "2026-12-29T17:45:00Z"]) {
           clearDimoCaches();
-          const signalsLatest: Record<string, unknown> = {
-            obdDTCList: { value: "P0420", timestamp: c.code },
-            powertrainFuelSystemRelativeLevel: { value: 50, timestamp: "2026-12-19T18:00:00Z" },
-          };
-          if (c.live) {
-            if (withDeviceLastSeen) signalsLatest.lastSeen = c.live;
-            else signalsLatest.lowVoltageBatteryCurrentVoltage = { value: 12.6, timestamp: c.live };
-          }
           const payload = await dimoProvider.fetchTelemetry({
             externalId: "131908",
             includeLocation,
             env,
             now,
-            fetchImpl: makeMockDimoFetch({ signalsLatest }),
+            fetchImpl: makeMockDimoFetch({
+              signalsLatest: {
+                lowVoltageBatteryCurrentVoltage: { value: 12.6, timestamp: c.live },
+                obdDTCList: { value: "P0420", timestamp: code },
+              },
+            }),
           });
-          assert.equal(payload.status, "ok", c.name);
-          if (payload.status !== "ok") continue;
-          assert.deepEqual(payload.lastSeen, { timestamp: c.live, freshness: c.expected }, c.name);
-          assert.deepEqual(payload.signals.storedCodes, { reportedAt: c.code }, c.name);
-
-          const tile = renderToStaticMarkup(createElement(StoredCodesTile, { codes: payload.signals.storedCodes }));
-          assert.doesNotMatch(tile, /Offline|>7d|Stale|>24h|text-red|bg-red|ring-red|amber-|data-freshness/i, c.name);
-          assert.match(tile, /Codes reported /, c.name);
+          assert.equal(payload.status, "ok");
+          if (payload.status === "ok") {
+            assert.deepEqual(payload.lastSeen, { timestamp: c.live, freshness: c.expected });
+          }
         }
       }
-
       clearDimoCaches();
       const codesOnly = await dimoProvider.fetchTelemetry({
         externalId: "131908",
@@ -382,11 +428,6 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
       assert.equal(codesOnly.status, "ok");
       if (codesOnly.status === "ok") assert.equal(codesOnly.lastSeen, null);
     }
-
-    const html = renderToStaticMarkup(
-      createElement(StoredCodesTile, { codes: { reportedAt: "2026-04-14T19:21:40Z" } })
-    );
-    assert.match(html, /Codes reported Apr 14, 2026/);
   });
   it("retries once on 401 and degrades cleanly to unavailable on 403/consent revoked", async () => {
     const db = createMemoryD1();
