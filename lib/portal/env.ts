@@ -74,4 +74,11 @@ export type PortalEnv = DriveEnv & {
   RESEND_API_KEY?: string;
   EMAIL_FROM?: string;
   EMAIL_REPLY_TO?: string;
+  /**
+   * DIMO vehicle telemetry credentials (FE-216, Pages encrypted secrets).
+   * Never sent to the browser or logged. When unset, enabled DIMO integrations answer unavailable.
+   */
+  DIMO_CLIENT_ID?: string;
+  DIMO_API_KEY?: string;
+  DIMO_REDIRECT_URI?: string;
 };
