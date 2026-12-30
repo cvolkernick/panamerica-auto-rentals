@@ -131,3 +131,13 @@
   text-transform: uppercase;
   color: rgb(61 230 255 / 85%);
 }
+
+@media (min-width: 1100px) {
+  .plainNote {
+    position: relative;
+    left: 50%;
+    width: 1060px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+}
