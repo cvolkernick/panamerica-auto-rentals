@@ -180,6 +180,8 @@ describe("maintenance connector and record-expense", () => {
     });
     assert.equal(created.status, 201, created.text);
     const itemId = (created.data?.item as { id: number }).id;
+    const appr = await call(env, "POST", `/api/portal/admin/maintenance/${itemId}/approve`, { revision: 1 });
+    assert.equal(appr.status, 200, appr.text);
     const body = {
       entryDate: "2026-12-02",
       amountCents: 18000,
@@ -225,9 +227,13 @@ describe("maintenance connector and record-expense", () => {
     const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, {
       title: "Battery",
       category: "battery",
+      status: "quoted",
+      estimateCents: 9000,
     });
     assert.equal(created.status, 201, created.text);
     const itemId = (created.data?.item as { id: number }).id;
+    const appr = await call(env, "POST", `/api/portal/admin/maintenance/${itemId}/approve`, { revision: 1 });
+    assert.equal(appr.status, 200, appr.text);
     const saved = await call(env, "POST", `/api/portal/admin/maintenance/${itemId}/record-expense`, {
       entryDate: "2026-12-02",
       amountCents: 9000,
@@ -272,9 +278,13 @@ describe("record-expense idempotency key reuse", () => {
     const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, {
       title: "Wipers",
       category: "other",
+      status: "quoted",
+      estimateCents: 5000,
     });
     assert.equal(created.status, 201, created.text);
     const itemId = (created.data?.item as { id: number }).id;
+    const appr = await call(env, "POST", `/api/portal/admin/maintenance/${itemId}/approve`, { revision: 1 });
+    assert.equal(appr.status, 200, appr.text);
     const path = `/api/portal/admin/maintenance/${itemId}/record-expense`;
     const body = { entryDate: "2026-12-02", amountCents: 2500, note: "Wipers", idempotencyKey: "reuse-key-00000002" };
     const first = await call(env, "POST", path, body);

@@ -23,10 +23,21 @@ describe("maintenance audit", () => {
     );
     assert.equal((await call(env, "POST", `/api/portal/admin/maintenance/${id}/notes`, { text: "Waiting on the shop" })).status, 200);
     assert.equal(
+      (await call(env, "POST", `/api/portal/admin/maintenance/${id}/estimate`, {
+        estimateCents: 15000,
+        expectedVersion: 5,
+      })).status,
+      200
+    );
+    assert.equal(
+      (await call(env, "POST", `/api/portal/admin/maintenance/${id}/approve`, { revision: 1 })).status,
+      200
+    );
+    assert.equal(
       (await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, {
         status: "completed",
         completedDate: "2026-12-01",
-        expectedVersion: 5,
+        expectedVersion: 7,
       })).status,
       200
     );
@@ -41,7 +52,7 @@ describe("maintenance audit", () => {
     }[];
     assert.deepEqual(
       events.map((event) => event.action),
-      ["create", "update", "update", "assign", "note", "status", "reopen"]
+      ["create", "update", "update", "assign", "note", "status", "update", "status", "reopen"]
     );
     const item = detail.data?.item as { updatedAt: string; updatedByUserId: number; version: number };
     const newest = events[events.length - 1];

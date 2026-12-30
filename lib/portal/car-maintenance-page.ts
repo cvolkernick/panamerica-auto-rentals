@@ -21,6 +21,8 @@ import { json, readJson, validationError } from "./http";
 import { todayEastern } from "./ledger";
 import { OIL_CHANGE_INTERVAL_MI } from "./maintenance";
 import { getOwnerVisibleCar } from "./owner-visible-cars";
+import { ownerCarWindows } from "./owner-car-windows";
+import { isMaintenanceItemVisibleToOwner } from "./maintenance-approval-chain";
 import { isMissingSchema } from "./receipts";
 import { noteLooksLikePii } from "./team-guard";
 import {
@@ -535,20 +537,120 @@ function intervalsJson(rows: IntervalRow[] | null, today: string, currentMiles: 
   });
 }
 
+async function loadLinkedExpenseStatusMap(db: PortalD1, carId: number): Promise<Map<number, string>> {
+  const map = new Map<number, string>();
+  try {
+    const viaLinks = (
+      await db
+        .prepare(
+          `SELECT l.target_id AS expense_id, i.status
+             FROM maintenance_links l
+             JOIN maintenance_items i ON i.id = l.item_id
+            WHERE l.car_id = ? AND l.link_type = 'expense' AND l.unlinked_at IS NULL`
+        )
+        .bind(carId)
+        .all<{ expense_id: number; status: string }>()
+    ).results;
+    for (const r of viaLinks) map.set(Number(r.expense_id), r.status);
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+  }
+  try {
+    const viaEntries = (
+      await db
+        .prepare(
+          `SELECT e.expense_id, i.status
+             FROM expense_request_entries e
+             JOIN maintenance_items i ON i.id = e.maintenance_item_id
+            WHERE e.car_id = ? AND e.expense_id IS NOT NULL AND e.maintenance_item_id IS NOT NULL`
+        )
+        .bind(carId)
+        .all<{ expense_id: number; status: string }>()
+    ).results;
+    for (const r of viaEntries) map.set(Number(r.expense_id), r.status);
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+  }
+  return map;
+}
+
+export async function bumpIntervalFromCompletedItem(
+  db: PortalD1,
+  carId: number,
+  input: { category: string; title: string; completedDate: string; odometerMi: number | null },
+  actorId: number
+): Promise<void> {
+  const mapped = categoryToType(input.category, input.title);
+  if (!isIntervalKind(mapped.type)) return;
+  try {
+    await bumpIntervalFromLog(
+      db,
+      carId,
+      {
+        serviceDate: input.completedDate,
+        serviceType: mapped.type,
+        mileage: input.odometerMi,
+        costCents: null,
+        vendor: null,
+        notes: null,
+        receiptUrl: null,
+      },
+      actorId
+    );
+  } catch (error) {
+    if (!isMissingSchema(error)) throw error;
+  }
+}
+
 export async function loadMaintenancePage(
   db: PortalD1,
   carId: number,
   range: { from: string | null; to: string | null },
-  readOnly: boolean
+  readOnly: boolean,
+  ownerId?: number
 ): Promise<MaintenancePageJson> {
   const today = todayEastern();
-  const [logs, intervalRows, items, expenses, blocks] = await Promise.all([
+  const [logs, intervalRows, rawItems, rawExpenses, rawBlocks, linkedExpenseStatus] = await Promise.all([
     listServiceLogs(db, carId),
     listIntervals(db, carId),
     listCompletedItems(db, carId),
     listMaintenanceExpenses(db, carId),
     listCarBlocks(db, carId),
+    loadLinkedExpenseStatusMap(db, carId),
   ]);
+
+  let items = rawItems;
+  let expenses = rawExpenses;
+  if (readOnly && ownerId !== undefined) {
+    const windows = (await ownerCarWindows(db, ownerId)).filter((w) => w.carId === carId);
+    const inOwnerWindow = (date: string | null): boolean =>
+      Boolean(date && windows.some((w) => date >= w.start && (w.end === null || date < w.end)));
+    items = rawItems.filter((item) => inOwnerWindow(item.completed_date));
+    // Hold expenses linked to open maintenance items, and merge expenses linked to completed items into the item entry.
+    expenses = rawExpenses.filter((exp) => {
+      if (!inOwnerWindow(exp.entry_date)) return false;
+      const linkedStatus = linkedExpenseStatus.get(Number(exp.id));
+      if (linkedStatus !== undefined) return false;
+      return true;
+    });
+  } else {
+    // Even for admin, avoid double-counting expenses already linked to a completed maintenance item.
+    expenses = rawExpenses.filter((exp) => linkedExpenseStatus.get(Number(exp.id)) !== "completed");
+  }
+
+  let mappedBlocks = (rawBlocks ?? []).map(carBlockJson);
+  if (readOnly && ownerId !== undefined && rawBlocks) {
+    mappedBlocks = await Promise.all(
+      rawBlocks.map(async (block) => {
+        const b = carBlockJson(block);
+        if (b.maintenanceItemId === null) return b;
+        const visible = await isMaintenanceItemVisibleToOwner(db, b.maintenanceItemId, ownerId);
+        if (visible) return b;
+        return { ...b, reason: null, note: null, maintenanceItemId: null };
+      })
+    );
+  }
+
   const history = historyFromSources(logs, items, expenses, range.from, range.to);
   const currentMiles = currentMilesFrom(historyFromSources(logs, items, expenses, null, null), intervalRows);
   const intervals = intervalsJson(intervalRows, today, currentMiles);
@@ -564,8 +666,8 @@ export async function loadMaintenancePage(
     intervals,
     intervalsAvailable: intervalRows !== null,
     logsAvailable: logs !== null,
-    blocks: (blocks ?? []).map(carBlockJson),
-    blocksAvailable: blocks !== null,
+    blocks: mappedBlocks,
+    blocksAvailable: rawBlocks !== null,
     currentMiles,
     upcoming,
     readOnly,
@@ -628,10 +730,16 @@ async function bumpIntervalFromLog(db: PortalD1, carId: number, input: ServiceLo
     .run();
 }
 
-async function pageResponse(request: Request, db: PortalD1, carId: number, readOnly: boolean): Promise<Response> {
+async function pageResponse(
+  request: Request,
+  db: PortalD1,
+  carId: number,
+  readOnly: boolean,
+  ownerId?: number
+): Promise<Response> {
   const range = rangeFromQuery(request);
   if (!range.ok) return range.response;
-  return json(await loadMaintenancePage(db, carId, { from: range.from, to: range.to }, readOnly));
+  return json(await loadMaintenancePage(db, carId, { from: range.from, to: range.to }, readOnly, ownerId));
 }
 
 async function createLogResponse(request: Request, db: PortalD1, carId: number, actorId: number): Promise<Response> {
@@ -802,5 +910,5 @@ export async function routeOwnerMaintenancePage(
   const carId = Number(match[1]);
   const car = await getOwnerVisibleCar(db, carId, ownerId);
   if (!car) return json({ error: "not_found" }, 404);
-  return pageResponse(request, db, carId, true);
+  return pageResponse(request, db, carId, true, ownerId);
 }

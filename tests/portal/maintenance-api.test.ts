@@ -91,19 +91,22 @@ describe("maintenance items API", () => {
     await assignManager(db, carId, manager.id);
     const created = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, { title: "Tires", category: "tires", assignedManagerId: null });
     const id = (created.data?.item as { id: number }).id;
-    const steps: Array<Record<string, unknown>> = [
-      { status: "assigned", assignedManagerId: manager.id, expectedVersion: 1 },
-      { status: "quoted", estimateCents: 54741, expectedVersion: 2 },
-      { status: "in_progress", expectedVersion: 3 },
-      { status: "completed", completedDate: "2026-12-01", expectedVersion: 4 },
-    ];
-    let version = 1;
-    for (const body of steps) {
+    const assignRes = await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, { status: "assigned", assignedManagerId: manager.id, expectedVersion: 1 });
+    assert.equal(assignRes.status, 200, assignRes.text);
+    const quoteRes = await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, { status: "quoted", estimateCents: 24000, expectedVersion: 2 });
+    assert.equal(quoteRes.status, 200, quoteRes.text);
+    const approveRes = await call(env, "POST", `/api/portal/admin/maintenance/${id}/approve`, { revision: 1 });
+    assert.equal(approveRes.status, 200, approveRes.text);
+    let version = (approveRes.data as { version: number }).version;
+    for (const body of [
+      { status: "in_progress", expectedVersion: version },
+      { status: "completed", completedDate: "2026-12-01", expectedVersion: version + 1 },
+    ]) {
       const res = await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, body);
       assert.equal(res.status, 200, res.text);
       version = (res.data?.item as { version: number }).version;
     }
-    assert.equal(version, 5);
+    assert.equal(version, 6);
     const illegal = await call(env, "PATCH", `/api/portal/admin/maintenance/${id}`, { status: "in_progress", expectedVersion: version });
     assert.equal(illegal.status, 409);
     assert.equal(illegal.data?.reason, "bad_transition");
@@ -120,7 +123,7 @@ describe("maintenance items API", () => {
     assert.equal((stale.data?.item as { title: string }).title, "Tires");
     const detail = await call(env, "GET", `/api/portal/admin/maintenance/${id}`);
     const events = detail.data?.events as { action: string; at: string; actorUserId: number }[];
-    assert.deepEqual(events.map((event) => event.action), ["create", "status", "status", "status", "status", "reopen"]);
+    assert.deepEqual(events.map((event) => event.action), ["create", "status", "status", "update", "status", "status", "reopen"]);
     assert.ok(events.every((event) => event.at !== "1999-01-01T00:00:00.000Z" && event.actorUserId === 1));
     assert.equal((detail.data?.item as { updatedByUserId: number; version: number }).version, events.length);
   });
@@ -136,12 +139,18 @@ describe("maintenance items API", () => {
       rentalImpact: "do_not_rent",
       dueDate: "2020-01-01",
     });
-    await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, {
+    const doneCreated = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, {
       title: "Done",
       category: "tires",
+      status: "quoted",
+      estimateCents: 100,
+    });
+    const doneId = (doneCreated.data?.item as { id: number }).id;
+    const doneApproved = await call(env, "POST", `/api/portal/admin/maintenance/${doneId}/approve`, { revision: 1 });
+    await call(env, "PATCH", `/api/portal/admin/maintenance/${doneId}`, {
+      expectedVersion: (doneApproved.data as { version: number }).version,
       status: "completed",
       completedDate: "2026-12-01",
-      estimateCents: 100,
     });
     const open = await call(env, "GET", "/api/portal/admin/maintenance");
     assert.equal(open.status, 200);

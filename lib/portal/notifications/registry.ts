@@ -21,6 +21,12 @@ export interface NotificationEvents {
   "maintenance.owner_approval_requested": MaintenanceOwnerApprovalRequestedPayload;
   "maintenance.owner_declined": MaintenanceOwnerDeclinedPayload;
   "maintenance.paid_ready_for_service": MaintenancePaidReadyPayload;
+  "maintenance.admin_approval_requested": MaintenanceAdminApprovalRequestedPayload;
+  "maintenance.admin_approved_go_ahead": MaintenanceAdminApprovedPayload;
+  "maintenance.admin_declined": MaintenanceAdminDeclinedPayload;
+  "maintenance.reimbursement_submitted": MaintenanceReimbursementSubmittedPayload;
+  "maintenance.reimbursement_decided": MaintenanceReimbursementDecidedPayload;
+  "maintenance.unplanned_over_threshold": MaintenanceUnplannedOverThresholdPayload;
 }
 
 export type NotificationEventType = keyof NotificationEvents & string;
@@ -44,10 +50,49 @@ export type MaintenanceOwnerDeclinedPayload = MaintenanceEmailItem & {
 
 export type MaintenancePaidReadyPayload = MaintenanceEmailItem;
 
+export type MaintenanceAdminApprovalRequestedPayload = MaintenanceEmailItem & {
+  ownerApproved: boolean;
+  revision: number;
+};
+
+export type MaintenanceAdminApprovedPayload = MaintenanceEmailItem & {
+  revision: number;
+};
+
+export type MaintenanceAdminDeclinedPayload = MaintenanceEmailItem & {
+  declineReason: string;
+  revision: number;
+};
+
+export type MaintenanceReimbursementSubmittedPayload = {
+  requestId: number;
+  carLabel: string;
+  title: string;
+  amountCents: number;
+  managerName: string | null;
+  unplannedOverThreshold: boolean;
+};
+
+export type MaintenanceReimbursementDecidedPayload = {
+  requestId: number;
+  carLabel: string;
+  title: string;
+  amountCents: number;
+  decision: "approved" | "declined";
+  reason: string | null;
+};
+
+export type MaintenanceUnplannedOverThresholdPayload = MaintenanceEmailItem & {
+  ownerName: string | null;
+  amountCents: number;
+};
+
 export const PORTAL_ORIGIN = "https://www.panamericafleet.com";
 export const OWNER_APPROVALS_URL = PORTAL_ORIGIN + "/owner/approvals/";
 export const ADMIN_MAINTENANCE_URL = PORTAL_ORIGIN + "/admin/maintenance/";
+export const ADMIN_EXPENSE_APPROVALS_URL = PORTAL_ORIGIN + "/admin/expense-approvals/";
 export const MANAGER_PORTAL_URL = PORTAL_ORIGIN + "/manager/";
+export const MANAGER_EXPENSES_URL = PORTAL_ORIGIN + "/manager/expenses/";
 
 export function escapeHtml(value: string): string {
   return value
@@ -159,6 +204,115 @@ export function registerBuiltInTemplates(): void {
         { label: "Open the manager portal", url: MANAGER_PORTAL_URL }
       );
       return { ...rendered, subject: "Paid & ready for service: " + p.title + " for " + p.carLabel };
+    },
+  });
+
+  registerNotificationTemplate("maintenance.admin_approval_requested", {
+    render(p) {
+      const intro = p.ownerApproved
+        ? ["The owner approved this maintenance estimate. It now needs admin approval before work begins."]
+        : ["A maintenance estimate ($300 or less) was submitted and needs admin approval before work begins."];
+      const rendered = compose(
+        intro,
+        [...itemLines(p, false), { label: "Revision", value: "#" + p.revision }],
+        ["Approve or decline this estimate from the admin maintenance queue."],
+        { label: "Review admin approvals", url: ADMIN_MAINTENANCE_URL }
+      );
+      return { ...rendered, subject: "Admin approval needed: " + p.title + " for " + p.carLabel };
+    },
+  });
+
+  registerNotificationTemplate("maintenance.admin_approved_go_ahead", {
+    render(p) {
+      const rendered = compose(
+        ["Admin approved this maintenance estimate. You have the go-ahead to start the work."],
+        [...itemLines(p, false), { label: "Revision", value: "#" + p.revision }],
+        ["When finished, mark the item completed and submit your reimbursement linked to this item."],
+        { label: "Open the manager portal", url: MANAGER_PORTAL_URL }
+      );
+      return { ...rendered, subject: "Go-ahead approved: " + p.title + " for " + p.carLabel };
+    },
+  });
+
+  registerNotificationTemplate("maintenance.admin_declined", {
+    render(p) {
+      const rendered = compose(
+        ["Admin declined this maintenance estimate."],
+        [
+          ...itemLines(p, false),
+          { label: "Revision", value: "#" + p.revision },
+          { label: "Decline reason", value: p.declineReason },
+        ],
+        ["Please revise and resubmit the estimate, or cancel the item."],
+        { label: "Open the manager portal", url: MANAGER_PORTAL_URL }
+      );
+      return { ...rendered, subject: "Admin declined: " + p.title + " for " + p.carLabel };
+    },
+  });
+
+  registerNotificationTemplate("maintenance.reimbursement_submitted", {
+    render(p) {
+      const intro = p.unplannedOverThreshold
+        ? ["Flagged: a manager submitted an unplanned maintenance reimbursement over $300 with no prior approval. The owner has been notified."]
+        : ["A manager submitted a maintenance reimbursement request for review."];
+      const lines: Line[] = [
+        { label: "Car", value: p.carLabel },
+        { label: "Item", value: p.title },
+        { label: "Amount", value: formatUsd(p.amountCents) },
+      ];
+      if (p.managerName) lines.push({ label: "Manager", value: p.managerName });
+      const rendered = compose(
+        intro,
+        lines,
+        ["Review and decide this reimbursement on the admin expense approvals page."],
+        { label: "Open expense approvals", url: ADMIN_EXPENSE_APPROVALS_URL }
+      );
+      const prefix = p.unplannedOverThreshold ? "Flagged unplanned maintenance reimbursement: " : "Reimbursement submitted: ";
+      return { ...rendered, subject: prefix + p.title + " for " + p.carLabel };
+    },
+  });
+
+  registerNotificationTemplate("maintenance.reimbursement_decided", {
+    render(p) {
+      const approved = p.decision === "approved";
+      const lines: Line[] = [
+        { label: "Car", value: p.carLabel },
+        { label: "Item", value: p.title },
+        { label: "Amount", value: formatUsd(p.amountCents) },
+        { label: "Decision", value: approved ? "Approved" : "Declined" },
+      ];
+      if (!approved && p.reason) lines.push({ label: "Reason", value: p.reason });
+      const rendered = compose(
+        [approved ? "Your maintenance reimbursement request was approved." : "Your maintenance reimbursement request was declined."],
+        lines,
+        [],
+        { label: "Open manager expenses", url: MANAGER_EXPENSES_URL }
+      );
+      return {
+        ...rendered,
+        subject: (approved ? "Reimbursement approved: " : "Reimbursement declined: ") + p.title + " for " + p.carLabel,
+      };
+    },
+  });
+
+  registerNotificationTemplate("maintenance.unplanned_over_threshold", {
+    render(p) {
+      const greeting = p.ownerName ? "Hi " + p.ownerName + "," : "Hi,";
+      const rendered = compose(
+        [
+          greeting,
+          "An unplanned maintenance repair over $300 was submitted for your car without prior estimate approval.",
+        ],
+        [
+          { label: "Car", value: p.carLabel },
+          { label: "Repair", value: p.title },
+          ...(p.description ? [{ label: "Description", value: p.description }] : []),
+          { label: "Amount", value: formatUsd(p.amountCents) },
+        ],
+        ["It has been flagged for admin review and is visible in your owner portal approvals page."],
+        { label: "View in owner portal", url: OWNER_APPROVALS_URL }
+      );
+      return { ...rendered, subject: "Unplanned repair over $300: " + p.title + " for " + p.carLabel };
     },
   });
 }

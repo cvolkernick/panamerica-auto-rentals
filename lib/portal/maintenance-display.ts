@@ -505,15 +505,18 @@ export function createAssigneeOptions(
 
 export const OWNER_APPROVAL_LABELS: Record<import("./types").OwnerApprovalStatus, string> = {
   pending_owner: "Awaiting owner approval",
+  pending_admin: "Awaiting admin approval",
+  approved: "Approved · ready to start",
+  declined: "Declined · revise estimate",
   owner_declined: "Owner declined",
   pending_admin_payment: "Owner approved · awaiting payment",
   paid_ready: "Paid & ready for service",
 };
 
 export function ownerApprovalBadgeClass(status: import("./types").OwnerApprovalStatus): string {
-  if (status === "paid_ready") return "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/30";
-  if (status === "owner_declined") return "bg-red/30 text-white ring-1 ring-red/50";
-  if (status === "pending_admin_payment") return "bg-gold/25 text-gold ring-1 ring-gold/40";
+  if (status === "approved" || status === "paid_ready") return "bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/30";
+  if (status === "declined" || status === "owner_declined") return "bg-red/30 text-white ring-1 ring-red/50";
+  if (status === "pending_admin" || status === "pending_admin_payment") return "bg-gold/25 text-gold ring-1 ring-gold/40";
   return "bg-gold/15 text-gold ring-1 ring-gold/30";
 }
 

@@ -174,12 +174,21 @@ describe("per-car maintenance page API", () => {
     const item = await call(env, "POST", `/api/portal/admin/cars/${carId}/maintenance`, {
       title: "Brake pads",
       category: "brakes",
-      status: "completed",
-      completedDate: "2026-12-05",
-      actualCents: 22000,
+      status: "quoted",
+      estimateCents: 22000,
       vendor: "Brake Shop",
     });
     assert.equal(item.status, 201, item.text);
+    const createdId = (item.data?.item as { id: number; version: number }).id;
+    const approved = await call(env, "POST", `/api/portal/admin/maintenance/${createdId}/approve`, { revision: 1 });
+    assert.equal(approved.status, 200, approved.text);
+    const completed = await call(env, "PATCH", `/api/portal/admin/maintenance/${createdId}`, {
+      expectedVersion: (approved.data as { version: number }).version,
+      status: "completed",
+      completedDate: "2026-12-05",
+      actualCents: 22000,
+    });
+    assert.equal(completed.status, 200, completed.text);
     const page = await call(env, "GET", `/api/portal/admin/cars/${carId}/maintenance-page`);
     assert.equal(page.status, 200, page.text);
     const history = page.data?.history as { date: string; source: string }[];

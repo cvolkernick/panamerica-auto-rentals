@@ -10,7 +10,8 @@ import type { D1Prepared, PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import type { PortalEnv } from "./env";
 import { todayEastern } from "./ledger";
-import { notifyOwnerApprovalRequested, notifyPaidReadyForService } from "./notifications/maintenance";
+import { notifyAdminApprovalRequested, notifyOwnerApprovalRequested } from "./notifications/maintenance";
+import { bumpIntervalFromCompletedItem } from "./car-maintenance-page";
 import { ledgerStartGuard } from "./ledger-start";
 import {
   MAINTENANCE_DOCUMENT_KINDS,
@@ -62,12 +63,22 @@ import {
 } from "./maintenance-files";
 import {
   OWNER_APPROVAL_STATUSES,
-  confirmOwnerMaintenancePayment,
-  loadApprovalMap,
-  loadSingleApproval,
-  syncOwnerApprovalForItem,
-  type OwnerApprovalRow,
+  roundRowToOwnerApprovalRow,
 } from "./owner-maintenance-approval";
+import {
+  APPROVAL_THRESHOLD_CENTS,
+  approvalChainSchemaReady,
+  buildNewApprovalRoundStatements,
+  checkWorkApprovalGate,
+  evaluateOverrun,
+  loadCumulativeMaintenanceCostCents,
+  loadLatestRound,
+  loadLatestRoundsMap,
+  roundToJson,
+  submitMaintenanceEstimate,
+  supersedeActiveRounds,
+  type ApprovalRoundRow,
+} from "./maintenance-approval-chain";
 import type {
   MaintenanceDetailJson,
   MaintenanceEventJson,
@@ -199,7 +210,7 @@ function isMaintenancePath(prefix: string, path: string): boolean {
   return (
     path === `${prefix}/maintenance` ||
     new RegExp(
-      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready|files(?:/[1-9]\\d*)?))?$`
+      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|estimate|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready|files(?:/[1-9]\\d*)?))?$`
     ).test(path) ||
     new RegExp(`^${prefix}/cars/[1-9]\\d*/maintenance$`).test(path)
   );
@@ -288,6 +299,7 @@ type PathMatch =
   | { kind: "item"; itemId: number }
   | { kind: "notes"; itemId: number }
   | { kind: "reopen"; itemId: number }
+  | { kind: "estimate"; itemId: number }
   | { kind: "links"; itemId: number }
   | { kind: "unlink"; itemId: number; linkId: number }
   | { kind: "record-expense"; itemId: number }
@@ -301,6 +313,8 @@ function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (notes) return { kind: "notes", itemId: Number(notes[1]) };
   const reopen = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/reopen$`).exec(path);
   if (reopen) return { kind: "reopen", itemId: Number(reopen[1]) };
+  const estimate = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/estimate$`).exec(path);
+  if (estimate) return { kind: "estimate", itemId: Number(estimate[1]) };
   const unlink = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/links/([1-9]\\d*)$`).exec(path);
   if (unlink) return { kind: "unlink", itemId: Number(unlink[1]), linkId: Number(unlink[2]) };
   const links = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/links$`).exec(path);
@@ -346,6 +360,11 @@ async function dispatch(
     if (method !== "POST") return methodNotAllowed("POST");
     return reopenItem(db, match.itemId, actor, managerCars);
   }
+  if (match.kind === "estimate") {
+    if (actor.type === "connector") return json({ error: "not_found" }, 404);
+    if (method !== "POST") return methodNotAllowed("POST");
+    return submitMaintenanceEstimate(request, db, match.itemId, actor, managerCars, env);
+  }
   if (match.kind === "links") {
     if (method !== "POST") return methodNotAllowed("POST");
     return linkItem(request, db, match.itemId, actor, managerCars);
@@ -372,7 +391,14 @@ async function dispatch(
   if (match.kind === "mark-paid-ready") {
     if (actor.type !== "admin") return json({ error: "not_found" }, 404);
     if (method !== "POST") return methodNotAllowed("POST");
-    return markPaidReady(db, match.itemId, actor, env);
+    return json(
+      {
+        error: "gone",
+        reason: "replaced_by_approval_chain",
+        detail: "Use POST /api/portal/admin/maintenance/:id/approve instead.",
+      },
+      410
+    );
   }
   if (method === "GET" || method === "HEAD") return getItem(db, match.itemId, actor, managerCars);
   if (method === "PATCH") return patchItem(request, db, match.itemId, actor, managerCars, env);
@@ -398,12 +424,12 @@ async function listItems(
   }
   const rows = await loadItems(db, managerCars, carId);
   const today = todayEastern();
-  const [totals, approvals] = await Promise.all([
+  const [totals, rounds] = await Promise.all([
     loadLinkedTotals(db),
-    loadApprovalMap(db, rows.map((row) => Number(row.id))),
+    loadLatestRoundsMap(db, rows.map((row) => Number(row.id))),
   ]);
   const all = rows.map((row) =>
-    itemJson(row, today, totals.get(Number(row.id)) ?? 0, approvals.get(Number(row.id)) ?? null)
+    itemJson(row, today, totals.get(Number(row.id)) ?? 0, rounds.get(Number(row.id)) ?? null)
   );
   const summary = maintenanceSummary(rows.map(rowSummary), today);
   const filtered = all.filter((item) => matchesFilter(item, filter, actor));
@@ -435,15 +461,15 @@ async function getItem(
   const row = await loadItem(db, itemId);
   if (!row || (managerCars && !managerCars.has(Number(row.car_id)))) return json({ error: "not_found" }, 404);
   const today = todayEastern();
-  const [events, links, approval] = await Promise.all([
+  const [events, links, round] = await Promise.all([
     loadEvents(db, itemId),
     loadLinks(db, itemId, actor),
-    loadSingleApproval(db, itemId),
+    loadLatestRound(db, itemId),
   ]);
   const total = linkedTotalCents(links.map(linkAmount));
   const attached = await loadMaintenanceItemFiles(db, itemId, actor);
   const body: MaintenanceDetailJson = {
-    item: itemJson(row, today, total, approval),
+    item: itemJson(row, today, total, round),
     events,
     links,
     linkedTotalCents: total,
@@ -501,6 +527,16 @@ async function createItem(
   const input = await withDefaultAssignee(db, body.value, carId);
   const parsed = parseMaintenanceCreate(input, source, today, actor.type === "connector" ? actor.agentName : null);
   if (!parsed.ok) return validationError(parsed.fields);
+  if (parsed.value.status === "in_progress" || parsed.value.status === "completed") {
+    return json(
+      {
+        error: "conflict",
+        reason: "approval_required",
+        detail: "Submit an estimate and obtain required approval before starting or completing work.",
+      },
+      409
+    );
+  }
   if (parsed.value.assignedManagerId !== null) {
     const manages = await assigneeManagesCar(db, parsed.value.assignedManagerId, carId);
     if (!manages) return validationError({ assignedManagerId: "That manager does not currently manage this car." });
@@ -518,20 +554,26 @@ async function createItem(
   if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
   const results = await runBatch(db, [insertItemStatement(db, carId, parsed.value, built.event), insertEventAfterCreate(db, built.event)]);
   const id = Number((results[0] as { meta?: { last_row_id?: number } } | undefined)?.meta?.last_row_id ?? 0);
-  const sync = await syncOwnerApprovalForItem(db, {
-    itemId: id,
-    carId,
-    status: parsed.value.status,
-    estimateCents: parsed.value.estimateCents,
-    previousEstimateCents: null,
-    actorType: actor.type,
-    actorUserId: actor.userId,
-    now: built.event.at,
-  });
-  if (sync.enteredPendingOwner) await notifyOwnerApprovalRequested(db, env, id, sync.thresholdCents);
-  const [row, approval] = await Promise.all([loadItem(db, id), loadSingleApproval(db, id)]);
+  if (parsed.value.estimateCents !== null && isOpenStatus(parsed.value.status) && (await approvalChainSchemaReady(db))) {
+    const roundPlan = await buildNewApprovalRoundStatements(db, {
+      itemId: id,
+      carId,
+      estimateCents: parsed.value.estimateCents,
+      submittedBy: actor.userId,
+      now: built.event.at,
+    });
+    if (roundPlan.ok) {
+      await runBatch(db, roundPlan.statements);
+      if (roundPlan.status === "pending_owner") {
+        await notifyOwnerApprovalRequested(db, env, id, APPROVAL_THRESHOLD_CENTS);
+      } else {
+        await notifyAdminApprovalRequested(db, env, id, { ownerApproved: false, revision: roundPlan.revision });
+      }
+    }
+  }
+  const [row, round] = await Promise.all([loadItem(db, id), loadLatestRound(db, id)]);
   if (!row) return json({ error: "server_error" }, 500);
-  return json({ item: itemJson(row, today, 0, approval) }, 201);
+  return json({ item: itemJson(row, today, 0, round) }, 201);
 }
 
 async function patchItem(
@@ -562,6 +604,19 @@ async function patchItem(
     const ok = await assigneeManagesCar(db, next.assignedManagerId, Number(row.car_id));
     if (!ok) return validationError({ assignedManagerId: "That manager does not currently manage this car." });
   }
+  const estimateChanged = next.estimateCents !== current.estimateCents;
+  if (next.status === "in_progress" || next.status === "completed") {
+    const gate = await checkWorkApprovalGate(
+      db,
+      itemId,
+      Number(row.car_id),
+      next.estimateCents,
+      next.actualCents
+    );
+    if (!gate.ok) {
+      return json({ error: "conflict", reason: gate.reason, detail: gate.detail }, 409);
+    }
+  }
   const action = actionFor(current, next, actor.type);
   if (!action.ok) return json({ error: "conflict", reason: "bad_transition" }, 409);
   const changes = fieldChanges(current, next, DIFF_KEYS);
@@ -587,43 +642,39 @@ async function patchItem(
     const again = await loadItem(db, itemId);
     return again ? stale(again) : json({ error: "not_found" }, 404);
   }
-  const sync = await syncOwnerApprovalForItem(db, {
-    itemId,
-    carId: Number(row.car_id),
-    status: next.status,
-    estimateCents: next.estimateCents,
-    previousEstimateCents: current.estimateCents,
-    actorType: actor.type,
-    actorUserId: actor.userId,
-    now: built.event.at,
-  });
-  if (sync.enteredPendingOwner) await notifyOwnerApprovalRequested(db, env, itemId, sync.thresholdCents);
-  const [saved, approval] = await Promise.all([loadItem(db, itemId), loadSingleApproval(db, itemId)]);
+  if (isOpenStatus(next.status) && estimateChanged && next.estimateCents !== null && (await approvalChainSchemaReady(db))) {
+    const roundPlan = await buildNewApprovalRoundStatements(db, {
+      itemId,
+      carId: Number(row.car_id),
+      estimateCents: next.estimateCents,
+      submittedBy: actor.userId,
+      now: built.event.at,
+    });
+    if (roundPlan.ok) {
+      await runBatch(db, roundPlan.statements);
+      if (roundPlan.status === "pending_owner") {
+        await notifyOwnerApprovalRequested(db, env, itemId, APPROVAL_THRESHOLD_CENTS);
+      } else {
+        await notifyAdminApprovalRequested(db, env, itemId, { ownerApproved: false, revision: roundPlan.revision });
+      }
+    }
+  }
+  if (next.status === "completed" && current.status !== "completed" && next.completedDate) {
+    await bumpIntervalFromCompletedItem(
+      db,
+      Number(row.car_id),
+      {
+        category: next.category,
+        title: next.title,
+        completedDate: next.completedDate,
+        odometerMi: next.odometerMi,
+      },
+      actor.userId
+    );
+  }
+  const [saved, round] = await Promise.all([loadItem(db, itemId), loadLatestRound(db, itemId)]);
   if (!saved) return json({ error: "server_error" }, 500);
-  return json({ item: itemJson(saved, today, 0, approval) });
-}
-
-async function markPaidReady(
-  db: PortalD1,
-  itemId: number,
-  actor: Extract<MaintenanceActor, { type: "admin" }>,
-  env: PortalEnv | null = null
-): Promise<Response> {
-  const row = await loadItem(db, itemId);
-  if (!row) return json({ error: "not_found" }, 404);
-  const confirmed = await confirmOwnerMaintenancePayment(
-    db,
-    itemId,
-    Number(row.car_id),
-    Number(row.version),
-    actor.userId
-  );
-  if (!confirmed.ok) return confirmed.response;
-  await notifyPaidReadyForService(db, env, itemId);
-  const today = todayEastern();
-  const [saved, approval] = await Promise.all([loadItem(db, itemId), loadSingleApproval(db, itemId)]);
-  if (!saved) return json({ error: "server_error" }, 500);
-  return json({ item: itemJson(saved, today, 0, approval) });
+  return json({ item: itemJson(saved, today, 0, round) });
 }
 
 async function addNote(
@@ -660,9 +711,9 @@ async function addNote(
     const again = await loadItem(db, itemId);
     return again ? stale(again) : json({ error: "not_found" }, 404);
   }
-  const saved = await loadItem(db, itemId);
+  const [saved, round] = await Promise.all([loadItem(db, itemId), loadLatestRound(db, itemId)]);
   if (!saved) return json({ error: "server_error" }, 500);
-  return json({ item: itemJson(saved, todayEastern()) });
+  return json({ item: itemJson(saved, todayEastern(), 0, round) });
 }
 
 async function reopenItem(
@@ -695,6 +746,7 @@ async function reopenItem(
     const again = await loadItem(db, itemId);
     return again ? stale(again) : json({ error: "not_found" }, 404);
   }
+  await supersedeActiveRounds(db, itemId, { includeApproved: true });
   const saved = await loadItem(db, itemId);
   if (!saved) return json({ error: "server_error" }, 500);
   return json({ item: itemJson(saved, todayEastern()) });
@@ -939,8 +991,9 @@ function itemJson(
   row: ItemRow,
   today: string,
   linkedTotal = 0,
-  approval: OwnerApprovalRow | null = null
+  round: ApprovalRoundRow | null = null
 ): MaintenanceItemJson {
+  const approval = roundRowToOwnerApprovalRow(round);
   const draft = draftOf(row);
   const activeLinks = Number(row.active_links ?? 0);
   const record = needsRecord({
@@ -994,6 +1047,7 @@ function itemJson(
     ownerDeclinedAt: approval?.owner_declined_at ?? null,
     ownerDeclineReason: approval?.owner_decline_reason ?? null,
     ownerPaymentConfirmedAt: approval?.admin_payment_confirmed_at ?? null,
+    approvalRound: round ? roundToJson(round) : null,
   };
 }
 
@@ -1158,6 +1212,28 @@ async function recordExpense(request: Request, db: PortalD1, itemId: number, act
   }
   const existing = await recordedExpense(db, idempotencyKey);
   if (existing) return reuseRecordedExpense(db, row, actor, existing, documentKind, parsed.value);
+  const gate = await checkWorkApprovalGate(
+    db,
+    itemId,
+    Number(row.car_id),
+    numOrNull(row.estimate_cents),
+    null
+  );
+  if (!gate.ok) {
+    return json({ error: "conflict", reason: gate.reason, detail: gate.detail }, 409);
+  }
+  const existingCost = await loadCumulativeMaintenanceCostCents(db, itemId);
+  const overrun = evaluateOverrun(Number(gate.round.estimate_cents), existingCost + parsed.value.amountCents);
+  if (overrun.overrun) {
+    return json(
+      {
+        error: "conflict",
+        reason: "overrun_requires_reapproval",
+        detail: overrun.reason ?? "Expense exceeds approved estimate; re-approval is required.",
+      },
+      409
+    );
+  }
   const tooEarly = await ledgerStartGuard(db, Number(row.car_id), { entryDate: parsed.value.entryDate });
   if (tooEarly) return validationError(tooEarly);
   const built = buildMaintenanceEvent({

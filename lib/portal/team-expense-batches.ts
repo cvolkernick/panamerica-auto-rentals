@@ -30,6 +30,12 @@ import { randomToken } from "./codec";
 import type { D1Prepared, PortalD1 } from "./d1";
 import { getCarById } from "./db";
 import { ledgerStartGuard } from "./ledger-start";
+import {
+  approvalChainSchemaReady,
+  evaluateOverrun,
+  loadCumulativeMaintenanceCostCents,
+  loadLatestRound,
+} from "./maintenance-approval-chain";
 import { json, readJson, validationError } from "./http";
 import { expenseJson, getExpense, type ExpenseRow } from "./money-store";
 import { expenseGuard } from "./team-guard";
@@ -46,7 +52,7 @@ export const APPROVAL_PAGE = "/admin/expense-approvals/";
 export type BatchStatus = "pending" | "approved" | "rejected" | "committed";
 export type EffectiveStatus = BatchStatus | "expired";
 
-export type BatchEntry = ExpenseWrite & { carId: number };
+export type BatchEntry = ExpenseWrite & { carId: number; maintenanceItemId?: number | null };
 export type Decision = "pending" | "approved" | "declined";
 
 type BatchRow = {
@@ -85,15 +91,17 @@ type EntryRow = {
   expense_id: number | null;
   decision: Decision;
   decided_at: string | null;
+  maintenance_item_id?: number | null;
 };
 
 const BATCH_COLUMNS = `id, created_at, updated_at, version, source, submitted_by_label, agent_name,
   submitted_by_account_id, status, entry_count, total_cents, summary_hash, expires_at, decided_by,
   decided_at, decline_reason, resubmit_of, committed_at, commit_nonce`;
-const ENTRY_COLUMNS = `id, request_id, position, car_id, entry_date, category, amount_cents, note,
+const ENTRY_COLUMNS_LEGACY = `id, request_id, position, car_id, entry_date, category, amount_cents, note,
   file_key, billing, expense_id, decision, decided_at`;
+const ENTRY_COLUMNS = `${ENTRY_COLUMNS_LEGACY}, maintenance_item_id`;
 
-const ENTRY_KEYS = ["carId", "entryDate", "category", "amountCents", "note"];
+const ENTRY_KEYS = ["carId", "entryDate", "category", "amountCents", "note", "maintenanceItemId"];
 
 function migrationPending(): Response {
   return json({ error: "conflict", reason: "migration_pending" }, 409);
@@ -159,7 +167,7 @@ export function parseProposal(body: unknown): { ok: true; entries: BatchEntry[] 
     }
     const carId = typeof item.carId === "number" && Number.isSafeInteger(item.carId) && item.carId > 0 ? item.carId : null;
     if (carId === null) fields[`${at}.carId`] = "Use a car id.";
-    const { carId: _carId, ...rest } = item;
+    const { carId: _carId, maintenanceItemId: rawMaintId, ...rest } = item;
     void _carId;
     const parsed = parseExpenseCreate(rest);
     if (!parsed.ok) {
@@ -171,14 +179,32 @@ export function parseProposal(body: unknown): { ok: true; entries: BatchEntry[] 
       for (const [key, message] of Object.entries(guard)) fields[`${at}.${key}`] = message;
       return;
     }
-    if (carId !== null) entries.push({ carId, ...parsed.value });
+    let maintenanceItemId: number | null = null;
+    if (rawMaintId !== undefined && rawMaintId !== null) {
+      if (typeof rawMaintId !== "number" || !Number.isSafeInteger(rawMaintId) || rawMaintId <= 0) {
+        fields[`${at}.maintenanceItemId`] = "Use a maintenance item id.";
+        return;
+      }
+      maintenanceItemId = rawMaintId;
+    }
+    if (parsed.value.category === "maintenance" && maintenanceItemId === null) {
+      fields[`${at}.maintenanceItemId`] = "Maintenance expenses must link an approved maintenance item.";
+      return;
+    }
+    if (carId !== null) {
+      entries.push({
+        carId,
+        ...parsed.value,
+        ...(parsed.value.category === "maintenance" ? { maintenanceItemId } : {}),
+      });
+    }
   });
   if (Object.keys(fields).length > 0) return { ok: false, fields };
   return { ok: true, entries };
 }
 
 /** Car exists and the date is on or after the car's ledger start. Same rules as the direct routes. */
-async function validateEntries(db: PortalD1, entries: BatchEntry[]): Promise<Response | null> {
+async function validateEntries(db: PortalD1, entries: BatchEntry[], excludeRequestId?: number): Promise<Response | null> {
   const fields: FieldErrors = {};
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index];
@@ -189,6 +215,38 @@ async function validateEntries(db: PortalD1, entries: BatchEntry[]): Promise<Res
     }
     const tooEarly = await ledgerStartGuard(db, entry.carId, { entryDate: entry.entryDate });
     if (tooEarly) for (const [key, message] of Object.entries(tooEarly)) fields[`entries[${index}].${key}`] = message;
+    if (entry.category === "maintenance") {
+      if (!(await approvalChainSchemaReady(db))) {
+        fields[`entries[${index}].maintenanceItemId`] = "Approval chain migration 0052 is pending.";
+        continue;
+      }
+      const mItemId = entry.maintenanceItemId ?? null;
+      if (mItemId === null) {
+        fields[`entries[${index}].maintenanceItemId`] = "Maintenance expenses must link an approved maintenance item.";
+        continue;
+      }
+      const mItem = await db
+        .prepare("SELECT id, car_id FROM maintenance_items WHERE id = ?")
+        .bind(mItemId)
+        .first<{ id: number; car_id: number }>();
+      if (!mItem || Number(mItem.car_id) !== entry.carId) {
+        fields[`entries[${index}].maintenanceItemId`] = "That maintenance item does not belong to this car.";
+        continue;
+      }
+      const round = await loadLatestRound(db, mItemId);
+      if (!round || round.status !== "approved" || Number(round.owner_id) !== Number(car.owner_id)) {
+        fields[`entries[${index}].maintenanceItemId`] = "That maintenance item does not have an approved estimate.";
+        continue;
+      }
+      const batchSameItemCents = entries
+        .filter((other) => other.category === "maintenance" && other.maintenanceItemId === mItemId)
+        .reduce((sum, other) => sum + other.amountCents, 0);
+      const existingCost = await loadCumulativeMaintenanceCostCents(db, mItemId, excludeRequestId);
+      const overrun = evaluateOverrun(Number(round.estimate_cents), existingCost + batchSameItemCents);
+      if (overrun.overrun) {
+        fields[`entries[${index}].amountCents`] = overrun.reason ?? "Expense exceeds approved estimate; re-approval is required.";
+      }
+    }
   }
   return Object.keys(fields).length > 0 ? validationError(fields) : null;
 }
@@ -221,10 +279,20 @@ async function loadBatch(db: PortalD1, id: number): Promise<{ row: BatchRow; ent
     .bind(id)
     .first<BatchRow>();
   if (!row) return null;
-  const result = await db
-    .prepare(`SELECT ${ENTRY_COLUMNS} FROM expense_request_entries WHERE request_id = ? ORDER BY position`)
-    .bind(id)
-    .all<EntryRow>();
+  let result: { results: EntryRow[] };
+  try {
+    result = await db
+      .prepare(`SELECT ${ENTRY_COLUMNS} FROM expense_request_entries WHERE request_id = ? ORDER BY position`)
+      .bind(id)
+      .all<EntryRow>();
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (!/no such column/i.test(msg)) throw error;
+    result = await db
+      .prepare(`SELECT ${ENTRY_COLUMNS_LEGACY} FROM expense_request_entries WHERE request_id = ? ORDER BY position`)
+      .bind(id)
+      .all<EntryRow>();
+  }
   return { row, entries: result.results };
 }
 
@@ -235,6 +303,9 @@ function rowEntry(row: EntryRow): BatchEntry {
     category: row.category as BatchEntry["category"],
     amountCents: Number(row.amount_cents),
     note: row.note,
+    ...(row.maintenance_item_id !== undefined && row.maintenance_item_id !== null
+      ? { maintenanceItemId: Number(row.maintenance_item_id) }
+      : {}),
   };
 }
 
@@ -414,10 +485,10 @@ async function propose(request: Request, db: PortalD1, agent: string, now: Date)
     ...parsed.entries.map((entry, index) =>
       db
         .prepare(
-          `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing)
-           VALUES ((SELECT MAX(id) FROM expense_requests), ?, ?, ?, ?, ?, ?, 'owner')`
+          `INSERT INTO expense_request_entries (request_id, position, car_id, entry_date, category, amount_cents, note, billing, maintenance_item_id)
+           VALUES ((SELECT MAX(id) FROM expense_requests), ?, ?, ?, ?, ?, ?, 'owner', ?)`
         )
-        .bind(index + 1, entry.carId, entry.entryDate, entry.category, entry.amountCents, entry.note)
+        .bind(index + 1, entry.carId, entry.entryDate, entry.category, entry.amountCents, entry.note, entry.maintenanceItemId ?? null)
     ),
   ];
   const results = (await db.batch(statements)) as { meta?: { last_row_id?: number } }[];
@@ -471,11 +542,49 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
   // Only the approved lines are written. Declined lines never are.
   const approvedRows = loaded.entries.filter((entry) => entry.decision === "approved");
   if (approvedRows.length === 0) return json({ error: "conflict", reason: "nothing_approved" }, 409);
-  const invalid = await validateEntries(db, approvedRows.map(rowEntry));
+  const invalid = await validateEntries(db, approvedRows.map(rowEntry), id);
   if (invalid) return invalid;
   const actorId = await teamActorId(db);
   if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);
   if (typeof db.batch !== "function") throw new Error("d1_batch_unavailable");
+
+  // Re-check maintenance approval and cumulative overrun on commit for maintenance-category lines only.
+  const maintTotalsInBatch = new Map<number, number>();
+  for (const approvedRow of approvedRows) {
+    if (approvedRow.category !== "maintenance") continue;
+    const mItemId =
+      approvedRow.maintenance_item_id === null || approvedRow.maintenance_item_id === undefined
+        ? null
+        : Number(approvedRow.maintenance_item_id);
+    if (mItemId === null) {
+      return json(
+        { error: "conflict", reason: "maintenance_item_required", detail: "Maintenance batch lines require a linked approved maintenance item." },
+        409
+      );
+    }
+    const car = await getCarById(db, Number(approvedRow.car_id));
+    if (!car) return json({ error: "conflict", reason: "car_missing" }, 409);
+    const round = await loadLatestRound(db, mItemId);
+    if (!round || round.status !== "approved" || Number(round.owner_id) !== Number(car.owner_id)) {
+      return json(
+        { error: "conflict", reason: "maintenance_not_approved", detail: "Linked maintenance item no longer has an approved estimate." },
+        409
+      );
+    }
+    maintTotalsInBatch.set(mItemId, (maintTotalsInBatch.get(mItemId) ?? 0) + Number(approvedRow.amount_cents));
+  }
+  for (const [mItemId, batchCents] of maintTotalsInBatch) {
+    const round = await loadLatestRound(db, mItemId);
+    if (!round) continue;
+    const otherCost = await loadCumulativeMaintenanceCostCents(db, mItemId, id);
+    const overrun = evaluateOverrun(Number(round.estimate_cents), otherCost + batchCents);
+    if (overrun.overrun) {
+      return json(
+        { error: "conflict", reason: "overrun_requires_reapproval", detail: overrun.reason ?? "Expense exceeds approved estimate; re-approval is required." },
+        409
+      );
+    }
+  }
 
   const nonce = randomToken(16);
   const statements: D1Prepared[] = [
@@ -529,6 +638,21 @@ async function commit(request: Request, db: PortalD1, id: number, agent: string,
           nonce
         )
     );
+    if (row.category === "maintenance" && row.maintenance_item_id !== null && row.maintenance_item_id !== undefined) {
+      statements.push(
+        db
+          .prepare(
+            `INSERT INTO maintenance_links
+               (item_id, car_id, link_type, target_id, document_kind, snapshot_cents, snapshot_date, created_by)
+             SELECT maintenance_item_id, car_id, 'expense', expense_id, 'receipt', amount_cents, entry_date, ?
+               FROM expense_request_entries
+              WHERE request_id = ? AND position = ? AND decision = 'approved'
+                AND expense_id IS NOT NULL AND maintenance_item_id IS NOT NULL
+                AND EXISTS (SELECT 1 FROM expense_requests WHERE id = ? AND source = 'agent' AND commit_nonce = ?)`
+          )
+          .bind(actorId, id, position, id, nonce)
+      );
+    }
   });
   let results: { meta?: { changes?: number } }[];
   try {
