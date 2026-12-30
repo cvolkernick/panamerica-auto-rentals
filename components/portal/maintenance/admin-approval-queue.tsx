@@ -6,9 +6,14 @@ import { portalRequest } from "@/components/portal/api";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { portalInputClass } from "@/components/portal/ui";
-import { formatUsdFromCents } from "@/lib/portal/ledger";
+import { formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
 import { OWNER_APPROVAL_LABELS, ownerApprovalBadgeClass } from "@/lib/portal/maintenance-display";
 import type { AdminMaintenanceApprovalJson, AdminMaintenanceApprovalListJson } from "@/lib/portal/types";
+
+function easternDate(timestamp: string): string {
+  const date = new Date(timestamp);
+  return Number.isNaN(date.getTime()) ? "" : todayEastern(date) + " ET";
+}
 
 export function AdminMaintenanceApprovalQueueView({
   data,
@@ -89,7 +94,7 @@ export function AdminMaintenanceApprovalQueueView({
                 <div className="mt-2 flex flex-wrap gap-3 text-xs text-white/70">
                   {item.estimateCents > 30000 ? (
                     <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-200">
-                      Over $300 · Owner approved {item.ownerApprovedAt ? item.ownerApprovedAt.slice(0, 10) : ""}
+                      Over $300 · Owner approved {item.ownerApprovedAt ? easternDate(item.ownerApprovedAt) : ""}
                     </span>
                   ) : (
                     <span className="rounded bg-white/10 px-2 py-0.5 text-white/75">
