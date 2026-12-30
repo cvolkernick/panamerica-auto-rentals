@@ -111,7 +111,7 @@ export function MaintenanceDetail({
     const cleaned = estimateInput.replace(/[$,\s]/g, "");
     const dollars = Number(cleaned);
     if (!cleaned || !Number.isFinite(dollars) || dollars < 0 || dollars > 50000) {
-      setEstimateError("Enter an estimate between $0.00 and $50,000.00.");
+      setEstimateError("Enter a valid non-negative dollar estimate.");
       return;
     }
     const estimateCents = Math.round(dollars * 100);
