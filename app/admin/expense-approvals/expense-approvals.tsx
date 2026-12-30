@@ -77,6 +77,11 @@ type ManagerRequest = {
   note: string | null;
   billingSuggestion: "owner" | "internal" | null;
   receipt: Receipt | null;
+  maintenanceItemId?: number | null;
+  maintenanceItemTitle?: string | null;
+  maintenanceApprovedEstimateCents?: number | null;
+  overrunWarning?: string | null;
+  unplannedOverThreshold?: boolean;
 };
 
 type Tab = "all" | "agents" | "managers";
@@ -348,6 +353,29 @@ export function ExpenseApprovals() {
                     <dd className="text-white tabular-nums">{formatUsdFromCents(request.amountCents)}</dd>
                   </div>
                 </dl>
+                {request.maintenanceItemId ? (
+                  <p className="mt-3 text-xs text-white/75" data-linked-maintenance-item={request.maintenanceItemId}>
+                    Linked maintenance:{" "}
+                    <strong className="text-white">
+                      #{request.maintenanceItemId} {request.maintenanceItemTitle ?? ""}
+                    </strong>
+                    {request.maintenanceApprovedEstimateCents !== null && request.maintenanceApprovedEstimateCents !== undefined
+                      ? ` · Approved estimate ${formatUsdFromCents(request.maintenanceApprovedEstimateCents)}`
+                      : ""}
+                  </p>
+                ) : null}
+                {request.unplannedOverThreshold || request.overrunWarning ? (
+                  <div
+                    className="mt-3 rounded-lg bg-amber-500/15 px-3.5 py-2.5 text-sm text-amber-100 ring-1 ring-amber-400/40"
+                    data-expense-warning
+                  >
+                    <strong className="font-semibold text-amber-200">
+                      {request.unplannedOverThreshold ? "Flagged · Unplanned repair over $300: " : "Overrun warning: "}
+                    </strong>
+                    {request.overrunWarning ??
+                      "Unplanned repair over $300 with no prior approval. Owner has been notified; admin approval required."}
+                  </div>
+                ) : null}
                 <p className="mt-4 text-sm text-white/80">{request.note ?? "No note"}</p>
                 {request.receipt ? (
                   <p className="mt-3 text-sm">

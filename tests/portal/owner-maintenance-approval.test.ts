@@ -553,7 +553,7 @@ describe("Owner Maintenance Approval Workflow (V1)", () => {
         onChanged: () => undefined,
       })
     );
-    assert.match(adminDetailHtml, /Mark Paid &amp; Ready for Service/);
+    assert.match(adminDetailHtml, /data-approval-chain-panel/);
 
     const mgrDetailHtml = renderToStaticMarkup(
       createElement(MaintenanceDetail, {

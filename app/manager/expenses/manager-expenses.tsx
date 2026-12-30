@@ -12,7 +12,8 @@ import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { EXPENSE_CATEGORY_LABELS, type ExpenseCategory } from "@/lib/portal/expenses";
 import { dollarsToCents, formatUsdFromCents, todayEastern } from "@/lib/portal/ledger";
 import { RECEIPT_ACCEPT } from "@/lib/portal/receipt-ui";
-import type { SessionJson } from "@/lib/portal/types";
+import { MAINTENANCE_CATEGORIES, type MaintenanceCategory } from "@/lib/portal/maintenance";
+import type { MaintenanceItemJson, SessionJson } from "@/lib/portal/types";
 
 const CATEGORIES = [
   "cleaning",
@@ -121,7 +122,9 @@ export function ManagerExpenses() {
   const [gate, setGate] = useState<Gate>({ kind: "loading" });
   const [reloadToken, setReloadToken] = useState(0);
   const [tab, setTab] = useState<"submit" | "list">("submit");
-  const [carId, setCarId] = useState("");
+  const [carId, setCarId] = useState(() =>
+    typeof window !== "undefined" ? (new URLSearchParams(window.location.search).get("carId") ?? "") : ""
+  );
   const [entryDate, setEntryDate] = useState(todayEastern());
   const [category, setCategory] = useState<ExpenseCategory>("cleaning");
   const [amount, setAmount] = useState("");
@@ -129,6 +132,15 @@ export function ManagerExpenses() {
   const [billing, setBilling] = useState<"" | "owner" | "internal">("");
   const [file, setFile] = useState<File | null>(null);
   const [resubmitOf, setResubmitOf] = useState<number | null>(null);
+  const [maintMode, setMaintMode] = useState<"linked" | "unplanned">("linked");
+  const [maintenanceItemId, setMaintenanceItemId] = useState(() =>
+    typeof window !== "undefined" ? (new URLSearchParams(window.location.search).get("maintenanceItemId") ?? "") : ""
+  );
+  const [approvedItems, setApprovedItems] = useState<MaintenanceItemJson[]>([]);
+  const [inlineTitle, setInlineTitle] = useState("");
+  const [inlineCategory, setInlineCategory] = useState<MaintenanceCategory>("other");
+  const [inlineVendor, setInlineVendor] = useState("");
+  const [inlineDescription, setInlineDescription] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -163,6 +175,22 @@ export function ManagerExpenses() {
       cancelled = true;
     };
   }, [reloadToken]);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      if (category !== "maintenance" || !carId) {
+        if (!cancelled) setApprovedItems([]);
+        return;
+      }
+      const res = await portalRequest<{ items: MaintenanceItemJson[] }>(`/api/portal/manager/cars/${carId}/maintenance`);
+      if (cancelled || !res.ok || !res.data) return;
+      setApprovedItems(res.data.items.filter((it) => it.approvalRound?.status === "approved"));
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [category, carId]);
 
   const selected = useMemo(() => {
     if (gate.kind !== "ready") return null;
@@ -229,6 +257,20 @@ export function ManagerExpenses() {
     };
     if (billing) body.billing = billing;
     if (resubmitOf) body.resubmitOf = resubmitOf;
+    if (category === "maintenance") {
+      if (maintMode === "linked") {
+        if (!maintenanceItemId) return setError("Choose an approved maintenance item, or switch to Unplanned repair.");
+        body.maintenanceItemId = Number(maintenanceItemId);
+      } else {
+        if (!inlineTitle.trim()) return setError("Enter a title for the unplanned repair.");
+        body.inlineMaintenance = {
+          title: inlineTitle.trim(),
+          category: inlineCategory,
+          vendor: inlineVendor.trim() || null,
+          description: inlineDescription.trim() || null,
+        };
+      }
+    }
     setBusy(true);
     const result = file
       ? await portalUpload<SubmitResponse>("/api/portal/manager/expense-requests", (() => {
@@ -354,6 +396,99 @@ export function ManagerExpenses() {
               ))}
             </select>
           </label>
+          {category === "maintenance" ? (
+            <div className="grid gap-4 rounded-lg bg-navy/70 p-4 ring-1 ring-white/15" data-maintenance-reimbursement-section>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  className={`rounded-md px-3 py-1.5 font-heading text-xs tracking-[0.14em] uppercase ${maintMode === "linked" ? "bg-gold font-bold text-navy" : "bg-white/10 text-white/80"}`}
+                  onClick={() => setMaintMode("linked")}
+                >
+                  Link approved item
+                </button>
+                <button
+                  type="button"
+                  className={`rounded-md px-3 py-1.5 font-heading text-xs tracking-[0.14em] uppercase ${maintMode === "unplanned" ? "bg-gold font-bold text-navy" : "bg-white/10 text-white/80"}`}
+                  data-unplanned-repair-toggle
+                  onClick={() => setMaintMode("unplanned")}
+                >
+                  Unplanned repair (create inline)
+                </button>
+              </div>
+              {maintMode === "linked" ? (
+                <label className="grid gap-2">
+                  <span className={labelClass}>Approved maintenance item</span>
+                  <select
+                    className={selectClass}
+                    value={maintenanceItemId}
+                    onChange={(event) => setMaintenanceItemId(event.target.value)}
+                  >
+                    <option value="">Choose an approved item for this car</option>
+                    {approvedItems.map((it) => (
+                      <option key={it.id} value={it.id}>
+                        #{it.id} · {it.title} (Approved {formatUsdFromCents(it.approvalRound?.estimateCents ?? it.estimateCents ?? 0)})
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-xs text-white/55">
+                    Only maintenance expenses need a linked item. Overruns above 15%, $100, or crossing $300 require a revised estimate first.
+                  </span>
+                </label>
+              ) : (
+                <div className="grid gap-3" data-inline-maintenance-fields>
+                  <p className="text-xs text-amber-200/90">
+                    Unplanned repairs at $300 or under go to admin like a normal expense. Unplanned repairs over $300 are flagged for admin review and notify the car owner by email.
+                  </p>
+                  <label className="grid gap-1">
+                    <span className={labelClass}>Repair title</span>
+                    <input
+                      className={portalInputClass}
+                      value={inlineTitle}
+                      onChange={(e) => setInlineTitle(e.target.value)}
+                      placeholder="Emergency alternator replacement"
+                      maxLength={120}
+                    />
+                  </label>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="grid gap-1">
+                      <span className={labelClass}>Maintenance category</span>
+                      <select
+                        className={selectClass}
+                        value={inlineCategory}
+                        onChange={(e) => setInlineCategory(e.target.value as MaintenanceCategory)}
+                      >
+                        {MAINTENANCE_CATEGORIES.map((c) => (
+                          <option key={c} value={c}>
+                            {c.replace(/_/g, " ")}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="grid gap-1">
+                      <span className={labelClass}>Vendor (optional)</span>
+                      <input
+                        className={portalInputClass}
+                        value={inlineVendor}
+                        onChange={(e) => setInlineVendor(e.target.value)}
+                        placeholder="Shop or roadside provider"
+                        maxLength={120}
+                      />
+                    </label>
+                  </div>
+                  <label className="grid gap-1">
+                    <span className={labelClass}>Details (optional)</span>
+                    <textarea
+                      className={`${portalInputClass} min-h-20 py-2`}
+                      value={inlineDescription}
+                      onChange={(e) => setInlineDescription(e.target.value)}
+                      placeholder="Why the repair couldn't wait for pre-approval"
+                      maxLength={1000}
+                    />
+                  </label>
+                </div>
+              )}
+            </div>
+          ) : null}
           <fieldset className="grid gap-2">
             <legend className={labelClass}>Who should this be billed to? (optional)</legend>
             <p className="text-sm text-white/55">A suggestion only. Panamerica decides when it reviews the request.</p>
