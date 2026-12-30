@@ -17,7 +17,7 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-16",
+  updated: "2026-12-29",
   version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts",
 } as const;
 
@@ -40,6 +40,7 @@ export const CONNECTOR_EXPENSE_CATEGORIES = [
 export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_list_cars", access: "read", summary: "List fleet cars: year, make, model, color, plate, VIN, owner id, insurance status and type." },
   { name: "panam_get_car", access: "read", summary: "Read one car by id, including insurance status and type." },
+  { name: "panam_get_car_telemetry", access: "read", summary: "Full token: read a connected car's last signal time, grant expiry, and diagnostic codes from the last 7 days. No location or raw telemetry." },
   {
     name: "panam_update_car",
     access: "write",

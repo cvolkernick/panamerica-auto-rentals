@@ -414,3 +414,58 @@ export const dimoProvider: TelemetryProvider = {
     }
   },
 };
+
+/** Expiry of the configured DIMO client's own grants. Never returns grantee addresses or tokens. */
+export async function fetchDimoGrantExpiry(options: {
+  externalId: string;
+  env: PortalEnv;
+  fetchImpl?: typeof fetch;
+}): Promise<string | null> {
+  const creds = readDimoCreds(options.env);
+  const rawId = options.externalId.trim();
+  const tokenId = Number(rawId);
+  if (!creds || !/^\d+$/.test(rawId) || !Number.isSafeInteger(tokenId) || tokenId <= 0) return null;
+  try {
+    const result = (await fetchJsonWithTimeout(options.fetchImpl ?? fetch, "https://identity-api.dimo.zone/query", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "query Grants($tokenId: Int!) { vehicle(tokenId: $tokenId) { privileges(first: 50) { nodes { id user expiresAt } } sacds(first: 50) { nodes { grantee expiresAt } } } }",
+        variables: { tokenId },
+      }),
+    })) as {
+      data?: {
+        vehicle?: {
+          privileges?: { nodes?: { id?: unknown; user?: unknown; expiresAt?: unknown }[] };
+          sacds?: { nodes?: { grantee?: unknown; expiresAt?: unknown }[] };
+        } | null;
+      };
+    };
+    const vehicle = result?.data?.vehicle;
+    const client = creds.clientId.toLowerCase();
+    const expiries: number[] = [];
+    const add = (value: unknown) => {
+      const time = monitoringTime(value);
+      if (time) expiries.push(Date.parse(time));
+    };
+    for (const grant of vehicle?.sacds?.nodes ?? []) {
+      if (!grant || typeof grant.grantee !== "string" || grant.grantee.toLowerCase() !== client) continue;
+      add(grant.expiresAt);
+    }
+    for (const grant of vehicle?.privileges?.nodes ?? []) {
+      if (!grant || typeof grant.user !== "string" || grant.user.toLowerCase() !== client) continue;
+      if (Number(grant.id) === 1) add(grant.expiresAt);
+    }
+    return expiries.length > 0 ? new Date(Math.max(...expiries)).toISOString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function monitoringTime(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(text)) return null;
+  const ms = Date.parse(text);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}

@@ -12,6 +12,7 @@ serves it back only through the token-gated download tools or the signed-in port
 |------|----------|--------|
 | `panam_list_cars` | `GET /cars` | read |
 | `panam_get_car(car_id)` | `GET /cars/:id` | read |
+| `panam_get_car_telemetry(car_id)` | `GET /cars/:id/telemetry` | read (full team token only; enabled integrations) |
 | `panam_update_car(car_id, year?, make?, model?, color?, license_plate?, vin?, insurance_status?, insurance_type?)` | `PATCH /cars/:id` | write |
 | `panam_list_expenses(car_id, month?)` | `GET /cars/:id/expenses` | read |
 | `panam_add_expense(car_id, entry_date, category, amount_cents, note?, receipt_path?)` | `POST /cars/:id/expenses` (multipart when receipt_path is set) | write |
