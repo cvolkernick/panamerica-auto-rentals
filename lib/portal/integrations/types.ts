@@ -14,6 +14,7 @@ export type TelemetryValue<T> = {
 /** Historical diagnostic report. Never used to determine device freshness. */
 export type TelemetryStoredCodes = {
   reportedAt: string;
+  codes: string[];
 };
 
 export type TelemetryLocation = {

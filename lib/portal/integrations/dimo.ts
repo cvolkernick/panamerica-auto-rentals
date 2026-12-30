@@ -253,7 +253,16 @@ function parseStoredCodes(node: RawSignalNode): TelemetryStoredCodes | null {
   if (!trimmed || trimmed === "[]" || trimmed.toLowerCase() === "null" || trimmed.toLowerCase() === "none") {
     return null;
   }
-  return { reportedAt: ts };
+  let codes: string[];
+  try {
+    const parsed: unknown = trimmed.startsWith("[") ? JSON.parse(trimmed) : null;
+    codes = Array.isArray(parsed)
+      ? parsed.map((item) => String(item ?? "").trim()).filter(Boolean)
+      : trimmed.split(/[\s,;]+/).filter(Boolean);
+  } catch {
+    codes = trimmed.split(/[\s,;[\]"]+/).filter(Boolean);
+  }
+  return codes.length > 0 ? { reportedAt: ts, codes } : null;
 }
 
 function parseLocation(node: RawLocationNode, now: Date): TelemetryLocation | null {

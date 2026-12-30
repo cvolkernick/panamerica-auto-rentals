@@ -287,6 +287,7 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     assert.equal(adminPayload.signals.distanceSinceDtcClearMiles?.freshness, "offline");
     assert.deepEqual(adminPayload.signals.storedCodes, {
       reportedAt: "2026-12-20T10:00:00Z",
+      codes: ["P0420"],
     });
     assert.deepEqual(adminPayload.location, {
       latitude: 27.9506,
@@ -365,9 +366,9 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
         const payload = (await res.json()) as VehicleTelemetryPayload;
         assert.equal(payload.status, "ok");
         const html = renderToStaticMarkup(createElement(LiveVehicleView, { carId: 100, mode, payload, now }));
-        const tile = html.match(/<div[^>]*data-signal="stored-codes"[^>]*>[\s\S]*?<\/p><\/div>/)?.[0];
+        const tile = html.match(/<div[^>]*data-signal="stored-codes"[^>]*>[\s\S]*?<\/button><\/div>/)?.[0];
         assert.ok(tile, mode);
-        assert.ok(tile.includes(`>${c.expected}</p>`), `${mode}: ${tile}`);
+        assert.ok(tile.includes(`>${c.expected}</span>`), `${mode}: ${tile}`);
         assert.doesNotMatch(tile, /Apr 14|Offline|Stale|>7d|>24h|text-red|bg-red|ring-red|amber-|data-freshness/i);
         assert.doesNotMatch(html, /no faults/i);
         const mil = html.match(/<div[^>]*data-signal="mil-distance"[^>]*>[\s\S]*?<\/p><\/div>/)?.[0];
@@ -381,6 +382,78 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     }
   });
 
+  it("opens the same code history for admin and owner, marking codes older than 7 days", async () => {
+    const db = createMemoryD1();
+    await seedCarAndOwners(db);
+    await db
+      .prepare("INSERT INTO car_integrations (car_id, provider, external_id, enabled) VALUES (100, 'dimo', '131908', 1)")
+      .run();
+    const env: PortalEnv = {
+      DB: db,
+      DIMO_CLIENT_ID: TEST_CLIENT_ID,
+      DIMO_API_KEY: TEST_PRIV_KEY,
+      DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+    };
+    const now = new Date("2026-12-29T18:00:00Z");
+    const cases = [
+      { value: "P0420 P0300,B1234", timestamp: "2026-04-14T19:21:40Z", codes: ["P0420", "P0300", "B1234"], date: "Apr 14, 2026", older: true },
+      { value: '["C0035","U0100"]', timestamp: "2026-12-28T15:00:00Z", codes: ["C0035", "U0100"], date: "Dec 28, 2026", older: false },
+      { value: "", timestamp: "2026-12-28T15:00:00Z", codes: [] as string[], date: "", older: false },
+    ];
+
+    for (const c of cases) {
+      clearDimoCaches();
+      const fetchImpl = makeMockDimoFetch({
+        signalsLatest: {
+          lastSeen: "2026-12-29T17:30:00Z",
+          obdDTCList: { value: c.value, timestamp: c.timestamp },
+        },
+      });
+      const histories: string[] = [];
+      for (const mode of ["admin", "owner"] as const) {
+        const res = mode === "admin"
+          ? await routeAdminTelemetry(db, env, "/api/portal/admin/cars/100/telemetry", "GET", { now, fetchImpl })
+          : await routeOwnerTelemetry(db, env, "/api/portal/cars/100/telemetry", "GET", 102, { now, fetchImpl });
+        assert.ok(res);
+        const payload = (await res.json()) as VehicleTelemetryPayload;
+        assert.equal(payload.status, "ok");
+        if (payload.status !== "ok") continue;
+        assert.deepEqual(payload.signals.storedCodes?.codes ?? [], c.codes);
+
+        const closed = renderToStaticMarkup(createElement(LiveVehicleView, { carId: 100, mode, payload, now }));
+        assert.match(closed, /<button type="button" aria-haspopup="dialog" aria-expanded="false"/);
+        assert.doesNotMatch(closed, /<dialog/);
+        for (const code of c.codes) assert.equal(closed.includes(code), false);
+
+        const opened = renderToStaticMarkup(
+          createElement(LiveVehicleView, { carId: 100, mode, payload, now, defaultCodeHistoryOpen: true })
+        );
+        assert.match(opened, /aria-expanded="true"/);
+        const dialog = opened.match(/<dialog[\s\S]*?<\/dialog>/)?.[0];
+        assert.ok(dialog);
+        assert.match(dialog, /Code history/);
+        const rows = dialog.match(/<li[\s\S]*?<\/li>/g) ?? [];
+        assert.equal(rows.length, c.codes.length);
+        c.codes.forEach((code, i) => {
+          assert.ok(rows[i].includes(">" + code + "<"));
+          assert.ok(rows[i].includes("Reported " + c.date));
+          if (c.older) assert.match(rows[i], /Older than 7 days/);
+          else {
+            assert.match(rows[i], /Last 7 days/);
+            assert.doesNotMatch(rows[i], /Older than 7 days/);
+          }
+        });
+        if (c.codes.length === 0) assert.match(dialog, /No codes reported\./);
+        assert.doesNotMatch(opened, /no faults/i);
+        const summary = opened.match(/<div[^>]*data-signal="stored-codes"[^>]*>[\s\S]*?<\/button>/)?.[0];
+        assert.ok(summary);
+        if (c.older || c.codes.length === 0) assert.ok(summary.includes("No codes reported in the last 7 days."));
+        else assert.ok(summary.includes("Codes reported " + c.date));
+        histories.push(dialog.replace(/ id="[^"]*"| aria-labelledby="[^"]*"/g, ""));
+      }
+      assert.equal(histories[0], histories[1]);
+    }
+  });
   it("device freshness follows the latest live signal, not historical stored codes", async () => {
     const now = new Date("2026-12-29T18:00:00Z");
     const env: PortalEnv = {
