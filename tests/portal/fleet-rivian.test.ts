@@ -94,6 +94,7 @@ test("other fleet cards stay unchanged, including both Tesla Model 3s", () => {
     "model-3-2020": { listed: false, labels: [] },
     "rio-2016": { listed: true, labels: ["Book Direct", "Book on Mobi", "Book on Upcar"] },
     "soul-2014": { listed: true, labels: ["Book Direct", "Book on Ride"] },
+    "optima-2015": { listed: true, labels: ["Book Direct"] },
     "bmw-330i-xdrive-2019": { listed: false, labels: [] },
     "wrangler-2025": { listed: true, labels: ["Book on Turo"] },
     "k4-2025": { listed: true, labels: ["Book on Turo"] },
@@ -229,4 +230,37 @@ test("2019 BMW 330i xDrive is on /fleet as Currently unavailable with no booking
   for (const car of fleetVehicles) {
     assert.doesNotMatch([car.slug, car.model, car.trim ?? "", car.photo, car.photoAlt].join(" "), /330xi/i);
   }
+});
+
+test("2015 Kia Optima LX card is available with Book Direct only, and shows no price", () => {
+  const optima = vehicle("optima-2015");
+  assert.equal(vehicleName(optima), "2015 Kia Optima LX");
+  assert.equal(optima.descriptor, "Sedan · 5 seats · 2.4L I4 · gas");
+  assert.equal(optima.photo, "/fleet/optima-2015.jpg");
+  assert.equal(optima.photoAlt, "2015 Kia Optima LX sedan in blue");
+  assert.equal(optima.location, "Cape Coral");
+  assert.equal(optima.partner, null);
+  assert.equal(optima.listed, true);
+  assert.equal(optima.hiddenFromFleet, undefined);
+  assert.equal(optima.dailyRateUsd, undefined);
+  assert.equal(optima.depositUsd, undefined);
+  assert.deepEqual(optima.links, {
+    direct: { wheelbaseRentalId: "586460", enabled: true },
+  });
+  assert.equal(
+    wheelbaseBookingUrl("586460"),
+    "https://widget.wheelbasepro.com/?dealer_id=5262019&store_type=auto&page=listing-details&rental_id=586460"
+  );
+  assert.deepEqual(
+    bookingButtons(optima).map((button) => button.label),
+    ["Book Direct"]
+  );
+  assert.equal(fleetPageVehicles().some((car) => car.slug === "optima-2015"), true);
+  assert.equal(existsSync("public/fleet/optima-2015.jpg"), true);
+  assert.equal(
+    readFileSync("public/fleet/optima-2015.jpg").equals(
+      Buffer.from(readFileSync("assets-src/fleet/optima-2015.jpg.b64", "utf8"), "base64")
+    ),
+    true
+  );
 });

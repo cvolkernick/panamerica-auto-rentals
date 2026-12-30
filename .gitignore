@@ -55,6 +55,8 @@ client_secret*.json
 /public/owner-guide/
 # renter insurance guide PDF, decoded from assets-src/renter-insurance-guide.pdf.b64 (prebuild)
 /public/renter-insurance-guide.pdf
-# Plan agreement PDFs, decoded from assets-src/plans/*.b64 (prebuild, pretest)
+# Plan agreement PDFs, decoded from assets-src/plans/*.b64 (predev, prebuild, pretest)
 /public/plans/management-agreement.pdf
 /public/plans/exhibit-a-vehicle-schedule.pdf
+# Fleet photo decoded from assets-src/fleet/*.b64 (predev, prebuild, pretest)
+/public/fleet/optima-2015.jpg

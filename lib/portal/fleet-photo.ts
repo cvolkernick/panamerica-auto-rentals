@@ -37,6 +37,15 @@ export function fleetPhotoForCar(
       normalizeName(vehicle.make) === make &&
       normalizeName(vehicle.model) === model
   );
-  if (!match) return null;
-  return { slug: match.slug, photo: match.photo, photoAlt: match.photoAlt };
+  const found =
+    match ??
+    catalog.find(
+      (vehicle) =>
+        vehicle.trim &&
+        vehicle.year === year &&
+        normalizeName(vehicle.make) === make &&
+        normalizeName(vehicle.model + " " + vehicle.trim) === model
+    );
+  if (!found) return null;
+  return { slug: found.slug, photo: found.photo, photoAlt: found.photoAlt };
 }

@@ -290,6 +290,22 @@ export const fleetVehicles: readonly FleetVehicle[] = [
     },
   },
   {
+    slug: "optima-2015",
+    year: 2015,
+    make: "Kia",
+    model: "Optima",
+    trim: "LX",
+    descriptor: "Sedan · 5 seats · 2.4L I4 · gas",
+    photo: "/fleet/optima-2015.jpg",
+    photoAlt: "2015 Kia Optima LX sedan in blue",
+    location: "Cape Coral",
+    partner: null,
+    listed: true,
+    links: {
+      direct: { wheelbaseRentalId: "586460", enabled: true },
+    },
+  },
+  {
     // Portal car #8, owner #7 (Nestor Soto). In maintenance/repair: listed false so the
     // card shows "Currently unavailable" with no booking buttons until it is ready to rent.
     slug: "bmw-330i-xdrive-2019",

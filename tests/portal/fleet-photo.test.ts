@@ -15,6 +15,7 @@ const knownMatches: { year: number; make: string; model: string; slug: string }[
   { year: 2024, make: "Toyota", model: "Corolla", slug: "corolla-2024" },
   { year: 2016, make: "Kia", model: "Rio", slug: "rio-2016" },
   { year: 2014, make: "Kia", model: "Soul", slug: "soul-2014" },
+  { year: 2015, make: "Kia", model: "Optima LX", slug: "optima-2015" },
   { year: 2023, make: "Rivian", model: "R1S", slug: "r1s-2023" },
   { year: 2020, make: "Tesla", model: "Model 3", slug: "model-3-2020" },
 ];
