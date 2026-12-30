@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
 import { portalRequest } from "@/components/portal/api";
 import { AdminNav } from "@/components/portal/admin-nav";
 import { MaintenanceFleet } from "@/components/portal/maintenance/maintenance-fleet";
-import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
+import { PortalLogin, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
 import { todayEastern } from "@/lib/portal/ledger";
@@ -57,7 +57,6 @@ export function MaintenanceAdmin() {
       actions={
         <>
           <AdminNav current="maintenance" onLogout={() => setReload((value) => value + 1)} />
-          <PortalLogout onDone={() => setReload((value) => value + 1)} />
         </>
       }
     >
