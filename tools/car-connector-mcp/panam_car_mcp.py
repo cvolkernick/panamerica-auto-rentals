@@ -333,6 +333,10 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(f"Portal {method} {path}: no receipt is attached to that expense.")
     if resp.status_code == 404 and path in ("/cars", "/whoami"):
         raise CarConnectorError("Portal returned 404: the team connector is not enabled on this deploy")
+    if resp.status_code >= 400 and re.fullmatch(r"/cars/[1-9]\d*/telemetry", path):
+        if resp.status_code == 404 and _error_code(resp) == "integration_not_enabled":
+            raise CarConnectorError("This car has no enabled vehicle integration.")
+        raise CarConnectorError(f"Portal vehicle connection check returned HTTP {resp.status_code}.")
     if resp.status_code >= 400:
         detail = resp.text[:400].replace(token, "***")
         raise CarConnectorError(f"Portal {method} {path} returned HTTP {resp.status_code}: {detail}")
@@ -366,6 +370,49 @@ def get_car(car_id: int, transport=None):
 
 INSURANCE_STATUSES = ("active", "pending", "inactive")
 INSURANCE_TYPES = ("liability_only", "full_coverage")
+
+
+def _monitoring_time(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", value):
+        return None
+    try:
+        _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return value
+
+
+def filter_car_telemetry(data: Any, now: _dt.datetime | None = None) -> dict:
+    """Allowlist connection-monitoring fields before any response reaches the MCP client."""
+    if not isinstance(data, dict) or not {"lastSignalAt", "grantExpiresAt", "codes"} <= set(data):
+        raise CarConnectorError("Portal returned an invalid vehicle connection response")
+    if not isinstance(data["codes"], list):
+        raise CarConnectorError("Portal returned an invalid vehicle connection response")
+    current = now or _dt.datetime.now(_dt.timezone.utc)
+    codes = []
+    for item in data["codes"]:
+        if not isinstance(item, dict):
+            continue
+        code = item.get("code")
+        reported = _monitoring_time(item.get("reportedAt"))
+        if not isinstance(code, str) or not re.fullmatch(r"[PCBUpcbu][0-9A-Fa-f]{4}", code) or not reported:
+            continue
+        age = current - _dt.datetime.fromisoformat(reported.replace("Z", "+00:00"))
+        if age <= _dt.timedelta(days=7):
+            codes.append({"code": code, "reportedAt": reported})
+    return {
+        "lastSignalAt": _monitoring_time(data["lastSignalAt"]),
+        "grantExpiresAt": _monitoring_time(data["grantExpiresAt"]),
+        "codes": codes,
+    }
+
+
+def get_car_telemetry(car_id: int, transport=None) -> dict:
+    return filter_car_telemetry(
+        request("GET", f"/cars/{_id('car_id', car_id)}/telemetry", transport=transport)
+    )
 
 
 def _insurance(name: str, value: Any, allowed: tuple) -> str | None:
@@ -1378,7 +1425,7 @@ def create_car(owner_id: int, year, make: str, model: str, color: str, license_p
 
 
 TOOL_NAMES = (
-    "panam_list_cars", "panam_get_car", "panam_update_car",
+    "panam_list_cars", "panam_get_car", "panam_get_car_telemetry", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
     "panam_attach_expense_receipt", "panam_remove_expense_receipt", "panam_download_expense_receipt",
     "panam_add_business_expense", "panam_attach_business_expense_receipt",
@@ -1422,6 +1469,13 @@ def build_server():
         """One car by id, including insuranceStatus (active / pending / inactive) and insuranceType
         (liability_only / full_coverage); null means not set."""
         return get_car(car_id)
+
+    @mcp.tool()
+    def panam_get_car_telemetry(car_id: int) -> dict:
+        """Read-only vehicle connection check for a car with an enabled integration (full team token):
+        last signal time, grant expiry if known, and diagnostic codes reported in the last 7 days with dates.
+        Never returns location, raw telemetry, or credentials."""
+        return get_car_telemetry(car_id)
 
     @mcp.tool()
     def panam_update_car(car_id: int, year: int | None = None, make: str | None = None,

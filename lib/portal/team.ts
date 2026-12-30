@@ -36,6 +36,7 @@
  * - Owner profiles (team-owner-profiles.ts): GET /owners, GET /owners/:id, PATCH /owners/:id { name }. Full token
  *   only; read and expense tokens get 403 owner_profile_scope. Returns id, name, email (read-only) and createdAt;
  *   only name is editable. Payout routes under /owners/:id/ stay payout-token only.
+ * - Vehicle connection monitoring (integrations/team.ts): GET /cars/:id/telemetry, full team token only.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
@@ -90,6 +91,7 @@ import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
 import { handleTeamFleetAvailability, isTeamFleetAvailabilityPath } from "./fleet-availability-sync";
 import { isTeamMaintenancePath, routeTeamMaintenance } from "./maintenance-routes";
 import { businessFinancials, isMissingBusinessTable, parseBusinessPeriod } from "./business-financials";
+import { routeTeamTelemetry, TEAM_TELEMETRY_REST } from "./integrations/team";
 import { readBodyWithReceipt, storeReceiptUpload, discardReceipt } from "./receipts";
 import {
   expenseTokenMayAttachReceipt,
@@ -608,6 +610,15 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (auth instanceof Response) return auth;
   const agent = auth.agent;
   const method = request.method.toUpperCase();
+
+  const telemetryMatch = TEAM_TELEMETRY_REST.exec(rest);
+  if (telemetryMatch) {
+    // Connection monitoring is limited to the full team token. Portal admin and owner sessions never authenticate here.
+    if (auth.scope !== "full") {
+      return json({ error: "forbidden", reason: "telemetry_token_scope" }, 403);
+    }
+    return routeTeamTelemetry(db, env, telemetryMatch[1], method);
+  }
 
   if (isTeamMaintenancePath(path)) {
     const maintenance = await routeTeamMaintenance(request, db, path, method, agent, env);
