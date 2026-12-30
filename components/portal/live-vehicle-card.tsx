@@ -5,6 +5,7 @@ import { portalRequest } from "@/components/portal/api";
 import { LiveVehicleMap } from "@/components/portal/live-vehicle-map";
 import type {
   TelemetryFreshness,
+  TelemetryStoredCodes,
   TelemetryValue,
   VehicleTelemetryPayload,
 } from "@/lib/portal/integrations/types";
@@ -137,6 +138,17 @@ function numericTile(
   );
 }
 
+export function StoredCodesTile({ codes }: { codes: TelemetryStoredCodes | null }) {
+  return (
+    <div className="rounded-lg bg-navy/60 p-3.5 ring-1 ring-white/10" data-signal="stored-codes">
+      <p className="text-xs text-white/60">Stored codes</p>
+      <p className="mt-1 font-heading text-lg font-bold tabular-nums text-white">
+        {codes ? `Codes reported ${formatCodeDate(codes.reportedAt)}` : "—"}
+      </p>
+    </div>
+  );
+}
+
 export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
   const [state, setState] = useState<
     | { kind: "loading" }
@@ -231,17 +243,7 @@ export function LiveVehicleCard({ carId, mode }: LiveVehicleCardProps) {
                 formatMilesExact,
                 "dtc-clear-distance"
               )}
-              <SignalTile
-                label="Stored codes"
-                valueText={
-                  state.payload.signals.storedCodes
-                    ? `Codes reported ${formatCodeDate(state.payload.signals.storedCodes.reportedAt)}`
-                    : "—"
-                }
-                timestamp={state.payload.signals.storedCodes?.reportedAt ?? null}
-                freshness={state.payload.signals.storedCodes?.freshness ?? null}
-                testId="stored-codes"
-              />
+              <StoredCodesTile codes={state.payload.signals.storedCodes} />
             </div>
 
             {mode === "admin" && state.payload.location ? (

@@ -1,3 +1,7 @@
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { StoredCodesTile } from "../../components/portal/live-vehicle-card";
+import { dimoProvider } from "../../lib/portal/integrations/dimo";
 import assert from "node:assert/strict";
 import { describe, it, beforeEach } from "node:test";
 import type { PortalEnv } from "../../lib/portal/env";
@@ -283,7 +287,6 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     assert.equal(adminPayload.signals.distanceSinceDtcClearMiles?.freshness, "offline");
     assert.deepEqual(adminPayload.signals.storedCodes, {
       reportedAt: "2026-12-20T10:00:00Z",
-      freshness: "offline",
     });
     assert.deepEqual(adminPayload.location, {
       latitude: 27.9506,
@@ -321,6 +324,70 @@ describe("DIMO vehicle telemetry & car_integrations (FE-216)", () => {
     assert.equal(ownerQuery?.body?.includes("currentLocationCoordinates"), false);
   });
 
+  it("historical stored codes are neutral and device freshness follows the latest live signal", async () => {
+    const now = new Date("2026-12-29T18:00:00Z");
+    const env: PortalEnv = {
+      DIMO_CLIENT_ID: TEST_CLIENT_ID,
+      DIMO_API_KEY: TEST_PRIV_KEY,
+      DIMO_REDIRECT_URI: TEST_REDIRECT_URI,
+    };
+    const cases: { name: string; live: string | undefined; code: string; expected: ReturnType<typeof computeFreshness> }[] = [
+      { name: "fresh", live: "2026-12-29T17:30:00Z", code: "2026-04-14T19:21:40Z", expected: "fresh" },
+      { name: "fresh with recently stale code", live: "2026-12-29T17:30:00Z", code: "2026-12-27T10:00:00Z", expected: "fresh" },
+      { name: "stale", live: "2026-12-27T18:00:00Z", code: "2026-04-14T19:21:40Z", expected: "stale" },
+      { name: "offline", live: "2026-12-20T18:00:00Z", code: "2026-04-14T19:21:40Z", expected: "offline" },
+      { name: "offline despite newer code", live: "2026-12-20T18:00:00Z", code: "2026-12-29T17:30:00Z", expected: "offline" },
+    ];
+
+    for (const includeLocation of [true, false]) {
+      for (const c of cases) {
+        for (const withDeviceLastSeen of [true, false]) {
+          clearDimoCaches();
+          const signalsLatest: Record<string, unknown> = {
+            obdDTCList: { value: "P0420", timestamp: c.code },
+            powertrainFuelSystemRelativeLevel: { value: 50, timestamp: "2026-12-19T18:00:00Z" },
+          };
+          if (c.live) {
+            if (withDeviceLastSeen) signalsLatest.lastSeen = c.live;
+            else signalsLatest.lowVoltageBatteryCurrentVoltage = { value: 12.6, timestamp: c.live };
+          }
+          const payload = await dimoProvider.fetchTelemetry({
+            externalId: "131908",
+            includeLocation,
+            env,
+            now,
+            fetchImpl: makeMockDimoFetch({ signalsLatest }),
+          });
+          assert.equal(payload.status, "ok", c.name);
+          if (payload.status !== "ok") continue;
+          assert.deepEqual(payload.lastSeen, { timestamp: c.live, freshness: c.expected }, c.name);
+          assert.deepEqual(payload.signals.storedCodes, { reportedAt: c.code }, c.name);
+
+          const tile = renderToStaticMarkup(createElement(StoredCodesTile, { codes: payload.signals.storedCodes }));
+          assert.doesNotMatch(tile, /Offline|>7d|Stale|>24h|text-red|bg-red|ring-red|amber-|data-freshness/i, c.name);
+          assert.match(tile, /Codes reported /, c.name);
+        }
+      }
+
+      clearDimoCaches();
+      const codesOnly = await dimoProvider.fetchTelemetry({
+        externalId: "131908",
+        includeLocation,
+        env,
+        now,
+        fetchImpl: makeMockDimoFetch({
+          signalsLatest: { obdDTCList: { value: "P0420", timestamp: "2026-04-14T19:21:40Z" } },
+        }),
+      });
+      assert.equal(codesOnly.status, "ok");
+      if (codesOnly.status === "ok") assert.equal(codesOnly.lastSeen, null);
+    }
+
+    const html = renderToStaticMarkup(
+      createElement(StoredCodesTile, { codes: { reportedAt: "2026-04-14T19:21:40Z" } })
+    );
+    assert.match(html, /Codes reported Apr 14, 2026/);
+  });
   it("retries once on 401 and degrades cleanly to unavailable on 403/consent revoked", async () => {
     const db = createMemoryD1();
     await seedCarAndOwners(db);
