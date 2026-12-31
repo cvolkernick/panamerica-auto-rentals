@@ -56,7 +56,7 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
 | POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |
 | GET | `/business-expenses/:id` | full or read token: one business expense, same shape as create (`{ entry }`, including `receipt`). 404 if the id is unknown. |
-| PATCH | `/business-expenses/:id` | full token only: any subset of `name`, `category`, `amountCents`, `entryDate`, `note`. Same validation as create. Unknown fields 400. Updates the row in place. |
+| PATCH | `/business-expenses/:id` | full token only: any subset of `name`, `category`, `amountCents`, `entryDate`, `note`. Requires `If-Match` or `expectedUpdatedAt`. Stale: 409 with the current row. Writes `team_write_log`. |
 | GET | `/business-expenses/:id/receipt` | full or read token: the receipt file. |
 | PUT, DELETE | `/business-expenses/:id/receipt` | full token only: attach, replace, or remove the receipt. The expense stays. |
 
@@ -92,11 +92,22 @@ Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:
 
 `POST /business-expenses` already existed. The connector can now read and edit one row:
 
-- `GET /api/portal/team/business-expenses/:id` — full or read token. Response `{ entry }` matches create: `id`, `name`, `category`, `amountCents`, `entryDate`, `note`, `createdAt`, `updatedAt`, `receipt` (`{ id, name, type, sizeBytes }` or `null`). Unknown id: `404`. No token: `401`. Expense token: `403 business_financials_scope`. Payout tokens: `403 payout_token_scope`. Missing `X-Agent-Name`: `400`.
-- `PATCH /api/portal/team/business-expenses/:id` — full token only (same write scope as create). Body may include any subset of `name`, `category`, `amountCents`, `entryDate`, `note`. Same rules as create: name 1–120, category 1–60, amount a positive whole number of cents up to the per-entry cap, date a real `YYYY-MM-DD`, note 500 characters or fewer, no emails or phone numbers in name or note. Unknown fields and an empty body: `400`. The row keeps its id; nothing is deleted or recreated. `updated_at` and `updated_by` are stamped. Business writes have no car, so they are a structured server log line (`business_expense.update`), not a `team_write_log` row. Read token: `403 read_only_token`.
+- `GET /api/portal/team/business-expenses/:id` — full or read token. Response `{ entry }` matches create: `id`, `name`, `category`, `amountCents`, `entryDate`, `note`, `createdAt`, `updatedAt`, `receipt` (`{ id, name, type, sizeBytes }` or `null`). The response also sets `ETag: "<updatedAt>"`. Unknown id: `404`. No token: `401`. Expense token: `403 business_financials_scope`. Payout tokens: `403 payout_token_scope`. Missing `X-Agent-Name`: `400`.
+- `PATCH /api/portal/team/business-expenses/:id` — full token only (same write scope as create). Body may include any subset of `name`, `category`, `amountCents`, `entryDate`, `note`, plus `expectedUpdatedAt`. Same rules as create: name 1–120, category 1–60, amount a positive whole number of cents up to the per-entry cap, date a real `YYYY-MM-DD`, note 500 characters or fewer, no emails or phone numbers in name or note. Unknown fields and an empty body: `400`. The caller must send `If-Match` (the ETag, or the raw `updatedAt`) or `expectedUpdatedAt`. Missing both: `400`. If both are sent they must match. The write is one `UPDATE ... WHERE id = ? AND updated_at = ?`. A stale value: `409` `{ error: "conflict", reason: "stale", entry }` with the current row, and nothing is saved. The row keeps its id; nothing is deleted or recreated. `updated_at` and `updated_by` are stamped. The same D1 batch writes one `team_write_log` row: `action` `business_expense.update`, `car_id` NULL, `entity_id` the expense id, `agent_name` the `X-Agent-Name`, and `before_json` / `after_json` with only the fields whose values changed. Read token: `403 read_only_token`.
 - Closed car statement and payout periods freeze trips, car expenses, `car_ledger`, owner payouts, manager payouts and manager reimbursements. They do not freeze `business_expenses`: those rows are the business's own books and are not on owner statements or payouts. There is no business-financials period close, so a PATCH is not refused for a closed car month. If a later freeze ever raises `period_closed`, the route answers `409` and saves nothing.
-- No list route and no DELETE. No D1 migration: `business_expenses` already has `updated_at` / `updated_by`.
-- MCP: `panam_get_business_expense(business_expense_id)` (read), `panam_update_business_expense(business_expense_id, name?, category?, amount_cents?, entry_date?, note?)` (write).
+- No list route and no DELETE.
+- MCP: `panam_get_business_expense(business_expense_id)` (read), `panam_update_business_expense(business_expense_id, name?, category?, amount_cents?, entry_date?, note?, expected_updated_at?)` (write). If `expected_updated_at` is omitted, the tool reads the row first and sends that `updatedAt`.
+
+### Migration 0053 (not applied by this change)
+
+`team_write_log` cannot store this row until the action CHECK includes `business_expense.update` and `car_id` may be NULL for that action. Apply by hand after a D1 Time Travel bookmark. Do not apply from a deploy. Until it is applied, PATCH answers `409 migration_pending` and writes nothing. GET still works.
+
+```sql
+-- migrations/0053_business_expense_write_log.sql
+-- Rebuilds team_write_log (same pattern as 0032). Exact file is the source of truth.
+```
+
+The full SQL is in `migrations/0053_business_expense_write_log.sql`.
 
 There are no period-close or car create/delete routes (trip imports: see [Trip imports](#trip-imports-headless-trip-import), full token only), and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids for the payout token, any owner for the ops payout token; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
 

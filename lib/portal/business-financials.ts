@@ -623,6 +623,43 @@ export async function businessExpenseFileId(db: PortalD1, id: number): Promise<n
   return row?.file_id ? Number(row.file_id) : null;
 }
 
+/** Fields a team PATCH may change. The write log stores only the ones whose values actually moved. */
+export const BUSINESS_EXPENSE_PATCH_FIELDS = ["name", "category", "amountCents", "entryDate", "note"] as const;
+
+export function businessExpensePatchDiff(
+  before: BusinessEntryJson,
+  after: BusinessEntryJson
+): { before: Partial<BusinessEntryWrite>; after: Partial<BusinessEntryWrite> } {
+  const changedBefore: Partial<BusinessEntryWrite> = {};
+  const changedAfter: Partial<BusinessEntryWrite> = {};
+  for (const field of BUSINESS_EXPENSE_PATCH_FIELDS) {
+    if (before[field] !== after[field]) {
+      (changedBefore as Record<string, unknown>)[field] = before[field];
+      (changedAfter as Record<string, unknown>)[field] = after[field];
+    }
+  }
+  return { before: changedBefore, after: changedAfter };
+}
+
+/**
+ * Conditional UPDATE for a team PATCH: the row changes only when updated_at still matches the value the
+ * caller read. 0 changes means the row is missing or stale. Admin PATCH keeps the unconditional updateEntry.
+ */
+export function businessExpenseConditionalUpdateStatement(
+  db: PortalD1,
+  id: number,
+  entry: BusinessEntryWrite,
+  actorId: number,
+  expectedUpdatedAt: string,
+  nextUpdatedAt: string
+) {
+  return db
+    .prepare(
+      "UPDATE business_expenses SET name = ?, category = ?, amount_cents = ?, entry_date = ?, note = ?, updated_by = ?, updated_at = ? WHERE id = ? AND updated_at = ?"
+    )
+    .bind(entry.name, entry.category, entry.amountCents, entry.entryDate, entry.note, actorId, nextUpdatedAt, id, expectedUpdatedAt);
+}
+
 /**
  * Updates one business expense in place (same id; never deleted or recreated). Any subset of the create
  * fields may change. Stamps updated_by and updated_at. 200 { entry } or 404.
@@ -631,6 +668,8 @@ export async function businessExpenseFileId(db: PortalD1, id: number): Promise<n
  * cover trips, car expenses, car_ledger, payouts, manager payouts and manager reimbursements, and
  * statement_month_locks freeze a manager's paid share. business_expenses is the business's own books
  * (0033) and is not on those statements or payouts. There is no business-financials period close.
+ *
+ * The team route does not use this helper: it needs the conditional UPDATE and the write-log row in one batch.
  */
 export async function updateBusinessExpense(
   db: PortalD1,

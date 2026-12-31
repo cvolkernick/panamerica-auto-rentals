@@ -22,7 +22,8 @@
  *   it (GET .../receipt). Full token: everything. Read token: download only. Expense token: download car expense
  *   receipts, and attach one to a car expense that has none (never replace or remove). Payout tokens: nothing.
  *   Expense JSON carries receipt metadata ({ id, name, type, sizeBytes } or null), never a URL.
- *   GET /business-expenses/:id (full or read) returns one business expense. PATCH (full) edits it in place.
+ *   GET /business-expenses/:id (full or read) returns one business expense and an ETag of updatedAt.
+ *   PATCH (full) edits it in place when If-Match or expectedUpdatedAt matches, and logs business_expense.update.
  * - Business financials: GET /business-financials, read-only, full and read tokens only (scope business_financials:read).
  *   Returns the admin page's rollups through the same businessFinancials() code and omits the free-text expenses[] and
  *   revenues[] lists. The expense, payout and ops payout tokens get 403.

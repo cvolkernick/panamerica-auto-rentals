@@ -1083,26 +1083,50 @@ def test_get_business_expense_reads_one_entry():
 def test_update_business_expense_patches_only_passed_fields():
     seen = []
     pm.update_business_expense(3, amount_cents=9100, note="Costco receipt",
+                               expected_updated_at="2026-12-16T12:00:00.000Z",
                                transport=_transport(200, {"entry": {}}, seen))
     assert seen[0].method == "PATCH"
     assert seen[0].url.path == "/api/portal/team/business-expenses/3"
-    assert json.loads(seen[0].content) == {"amountCents": 9100, "note": "Costco receipt"}
+    assert seen[0].headers["if-match"] == '"2026-12-16T12:00:00.000Z"'
+    assert json.loads(seen[0].content) == {
+        "amountCents": 9100, "note": "Costco receipt", "expectedUpdatedAt": "2026-12-16T12:00:00.000Z"}
     pm.update_business_expense(3, name="Shop vac", category="Supplies", entry_date="2026-12-11",
+                               expected_updated_at="2026-12-16T12:00:00.000Z",
                                transport=_transport(200, {"entry": {}}, seen))
     assert json.loads(seen[1].content) == {
-        "name": "Shop vac", "category": "Supplies", "entryDate": "2026-12-11"}
+        "name": "Shop vac", "category": "Supplies", "entryDate": "2026-12-11",
+        "expectedUpdatedAt": "2026-12-16T12:00:00.000Z"}
+
+
+def test_update_business_expense_reads_updated_at_when_omitted():
+    seen = []
+
+    def handler(req):
+        seen.append(req)
+        if req.method == "GET":
+            return httpx.Response(200, json={"entry": {"id": 3, "updatedAt": "2026-12-16T15:04:05.006Z"}})
+        return httpx.Response(200, json={"entry": {"id": 3}})
+
+    pm.update_business_expense(3, amount_cents=9100, transport=httpx.MockTransport(handler))
+    assert [req.method for req in seen] == ["GET", "PATCH"]
+    assert json.loads(seen[1].content)["expectedUpdatedAt"] == "2026-12-16T15:04:05.006Z"
+    assert seen[1].headers["if-match"] == '"2026-12-16T15:04:05.006Z"'
 
 
 def test_update_business_expense_rejects_bad_input_before_sending():
     seen = []
     with pytest.raises(pm.CarConnectorError, match="nothing to update"):
-        pm.update_business_expense(3, transport=_transport(seen=seen))
+        pm.update_business_expense(3, expected_updated_at="2026-12-16T12:00:00.000Z",
+                                   transport=_transport(seen=seen))
     with pytest.raises(pm.CarConnectorError):
-        pm.update_business_expense(3, amount_cents=0, transport=_transport(seen=seen))
+        pm.update_business_expense(3, amount_cents=0, expected_updated_at="2026-12-16T12:00:00.000Z",
+                                   transport=_transport(seen=seen))
     with pytest.raises(pm.CarConnectorError):
-        pm.update_business_expense(3, entry_date="12/11/2026", transport=_transport(seen=seen))
+        pm.update_business_expense(3, entry_date="12/11/2026", expected_updated_at="2026-12-16T12:00:00.000Z",
+                                   transport=_transport(seen=seen))
     with pytest.raises(pm.CarConnectorError):
-        pm.update_business_expense(3, name="x" * 121, transport=_transport(seen=seen))
+        pm.update_business_expense(3, name="x" * 121, expected_updated_at="2026-12-16T12:00:00.000Z",
+                                   transport=_transport(seen=seen))
     with pytest.raises(pm.CarConnectorError):
         pm.get_business_expense(0, transport=_transport(seen=seen))
     assert seen == []
@@ -1110,8 +1134,14 @@ def test_update_business_expense_rejects_bad_input_before_sending():
 
 def test_update_business_expense_period_closed_is_explained():
     with pytest.raises(pm.CarConnectorError, match="closed statement or payout period"):
-        pm.update_business_expense(3, amount_cents=100, transport=_transport(
-            409, {"error": "conflict", "reason": "period_closed"}))
+        pm.update_business_expense(3, amount_cents=100, expected_updated_at="2026-12-16T12:00:00.000Z",
+                                   transport=_transport(409, {"error": "conflict", "reason": "period_closed"}))
+
+
+def test_update_business_expense_stale_is_explained():
+    with pytest.raises(pm.CarConnectorError, match="changed since it was read"):
+        pm.update_business_expense(3, amount_cents=100, expected_updated_at="2026-12-16T12:00:00.000Z",
+                                   transport=_transport(409, {"error": "conflict", "reason": "stale"}))
 
 
 def test_business_receipt_routes(tmp_path):

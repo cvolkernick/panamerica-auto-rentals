@@ -83,7 +83,7 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_update_business_expense",
     access: "write",
-    summary: "Full token: correct a business expense's name, category, amount, date, or note. The row is updated in place and never deleted.",
+    summary: "Full token: correct a business expense's name, category, amount, date, or note. Send the updatedAt you read; a stale edit is refused. The row is updated in place and never deleted.",
   },
   { name: "panam_attach_business_expense_receipt", access: "write", summary: "Full token: attach or replace a business expense's receipt file." },
   { name: "panam_remove_business_expense_receipt", access: "write", summary: "Full token: remove a business expense's receipt. The expense stays." },
@@ -299,7 +299,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "Trip imports need the full team token. A preview writes no trips; commit is refused while any row is unmatched or ambiguous, skips closed periods and retired cars, and updates a trip already imported instead of adding it.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
-  "Receipts: the full team token attaches, replaces and removes receipt files on car and business expenses; the expense token can attach a receipt to a car expense that has none (never replace or remove) and download car expense receipts; the read token downloads only; payout tokens are refused. A replaced or removed file is deleted for good. Car expense receipt changes are write-log rows (expense.update); business expenses have no car, so their writes are logged as a structured server log line instead.",
+  "Receipts: the full team token attaches, replaces and removes receipt files on car and business expenses; the expense token can attach a receipt to a car expense that has none (never replace or remove) and download car expense receipts; the read token downloads only; payout tokens are refused. A replaced or removed file is deleted for good. Car expense receipt changes are write-log rows (expense.update). A team PATCH of a business expense is a write-log row (business_expense.update, no car). Business expense create and receipt changes stay a structured server log line.",
   "Maintenance writes are audit events on the item, not team write-log rows. The expense, payout, and ops payout tokens are refused before any read. A read token can list and get items only. Linking does not create or change an expense.",
 ];
 

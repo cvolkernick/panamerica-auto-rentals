@@ -177,7 +177,8 @@ _IMPORT_CONFLICTS = {
 
 def request(method: str, path: str, *, params: dict | None = None, body: dict | None = None,
             transport: httpx.BaseTransport | None = None, payout: bool = False,
-            files: dict | None = None, data: dict | None = None, raw: bool = False) -> Any:
+            files: dict | None = None, data: dict | None = None, raw: bool = False,
+            extra_headers: dict | None = None) -> Any:
     """Call the team API and return the decoded JSON. payout=True picks the payout token (see _token).
     files/data send multipart/form-data instead of JSON (receipt uploads). raw=True returns the httpx.Response
     (receipt downloads) after the same error checks."""
@@ -188,6 +189,8 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         "Accept": "application/json",
         "X-Agent-Name": quote(_agent(), safe=" ._-()"),
     }
+    if extra_headers:
+        headers.update(extra_headers)
     kwargs: dict[str, Any] = {"timeout": float(os.environ.get("PANAM_TIMEOUT", "20"))}
     if transport is not None:
         kwargs["transport"] = transport
@@ -308,6 +311,11 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         raise CarConnectorError(
             f"Portal refused {method} {path}: this business expense is in a closed statement or payout period "
             "and cannot be changed. Nothing was saved."
+        )
+    if resp.status_code == 409 and path.startswith("/business-expenses") and _error_reason(resp) == "stale":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: this business expense changed since it was read. "
+            "Nothing was saved. Read it again and retry with the new updatedAt."
         )
     if resp.status_code == 413 and path.endswith("/photo") and "/expenses/" not in path and not path.startswith("/business-expenses"):
         raise CarConnectorError(f"Portal refused {method} {path}: the photo is over 5 MB. Nothing was saved.")
@@ -669,11 +677,23 @@ def _business_patch(name, category, amount_cents, entry_date, note) -> dict:
 
 def update_business_expense(business_expense_id: int, name: str | None = None, category: str | None = None,
                             amount_cents: int | None = None, entry_date: str | None = None,
-                            note: str | None = None, transport=None):
-    """Correct a business operating expense. Only the fields you pass change (full team token)."""
+                            note: str | None = None, expected_updated_at: str | None = None, transport=None):
+    """Correct a business operating expense. Only the fields you pass change (full team token).
+    expected_updated_at is the updatedAt from the last read. If omitted, this tool reads the row first."""
     body = _business_patch(name, category, amount_cents, entry_date, note)
+    stamp = expected_updated_at
+    if stamp is None:
+        current = get_business_expense(business_expense_id, transport=transport)
+        stamp = (current.get("entry") or {}).get("updatedAt") if isinstance(current, dict) else None
+        if not isinstance(stamp, str) or not stamp:
+            raise CarConnectorError("could not read updatedAt for this business expense")
+    elif not isinstance(stamp, str) or not stamp.strip():
+        raise CarConnectorError("expected_updated_at must be the updatedAt from the last read")
+    else:
+        stamp = stamp.strip()
+    body["expectedUpdatedAt"] = stamp
     return request("PATCH", f"/business-expenses/{_id('business_expense_id', business_expense_id)}",
-                   body=body, transport=transport)
+                   body=body, extra_headers={"If-Match": f'"{stamp}"'}, transport=transport)
 
 
 def attach_business_expense_receipt(business_expense_id: int, receipt_path: str, transport=None):
@@ -1641,11 +1661,16 @@ def build_server():
     @mcp.tool()
     def panam_update_business_expense(business_expense_id: int, name: str | None = None,
                                       category: str | None = None, amount_cents: int | None = None,
-                                      entry_date: str | None = None, note: str | None = None) -> dict:
+                                      entry_date: str | None = None, note: str | None = None,
+                                      expected_updated_at: str | None = None) -> dict:
         """Full team token only: correct a business operating expense. Only the fields you pass change
         (name, category, amount_cents, entry_date, note). The row is updated in place, never deleted.
-        Same validation as create: amount_cents a positive integer, entry_date YYYY-MM-DD, length limits."""
-        return update_business_expense(business_expense_id, name, category, amount_cents, entry_date, note)
+        Same validation as create: amount_cents a positive integer, entry_date YYYY-MM-DD, length limits.
+        Pass expected_updated_at from the last read. If you omit it, this tool reads the row first and
+        sends that updatedAt. A stale value is refused and nothing is saved."""
+        return update_business_expense(
+            business_expense_id, name, category, amount_cents, entry_date, note, expected_updated_at
+        )
 
     @mcp.tool()
     def panam_attach_business_expense_receipt(business_expense_id: int, receipt_path: str) -> dict:

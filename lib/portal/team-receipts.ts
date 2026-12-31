@@ -10,8 +10,8 @@
  *                                            with "data" = the same JSON and an optional "file").
  *   GET    /business-expenses/:id            full and read tokens: one entry, same shape as create (including receipt).
  *   PATCH  /business-expenses/:id            full token only: any subset of name, category, amountCents, entryDate, note.
- *                                            Updates the row in place. Closed car statement / payout periods do not
- *                                            freeze business expenses (they are not on those books).
+ *                                            Requires If-Match or expectedUpdatedAt. Conditional UPDATE on updated_at.
+ *                                            Writes team_write_log business_expense.update (migration 0053).
  *   GET    /business-expenses/:id/receipt    full and read tokens: the file.
  *   PUT    /business-expenses/:id/receipt    full token only: attach or replace.
  *   DELETE /business-expenses/:id/receipt    full token only.
@@ -23,8 +23,9 @@
  * first bytes (PDF, JPG, PNG or HEIC), at most 10 MB, a random object key, storage first then the expense_files row
  * then the link, and the replaced or removed file deleted for good. Files are never served by a public URL: only these
  * token-gated routes and the signed-in GET /api/portal/files/:id. Car expense receipt changes land in team_write_log as
- * expense.update (before/after = the receipt metadata). Business expense writes have no car, so they are logged as one
- * structured console line ({"teamWrite": ...}) and stamped updated_by like the admin page.
+ * expense.update (before/after = the receipt metadata). Business expense create and receipt changes have no car, so
+ * they stay a structured console line. A team PATCH of a business expense writes team_write_log
+ * (action business_expense.update, car_id NULL, entity_id = the expense id) once migration 0053 is applied.
  */
 import {
   attachBusinessExpenseFile,
@@ -35,10 +36,13 @@ import {
   parseBusinessEntryCreate,
   parseBusinessEntryPatch,
   removeBusinessExpenseFile,
-  updateBusinessExpense,
+  businessExpenseConditionalUpdateStatement,
+  businessExpensePatchDiff,
+  type BusinessEntryJson,
+  type BusinessEntryWrite,
 } from "./business-financials";
 import { guardConflictCode } from "./car-history";
-import type { PortalD1 } from "./d1";
+import type { D1Prepared, PortalD1 } from "./d1";
 import { getCarById } from "./db";
 import type { PortalEnv } from "./env";
 import { json, readJson, validationError } from "./http";
@@ -54,7 +58,7 @@ import {
   storeReceiptUpload,
 } from "./receipts";
 import { noteLooksLikePii } from "./team-guard";
-import { MAX_ENTRY_CENTS, runLogged, setExpenseFileStatement, teamActorId, writeLogStatement } from "./team-store";
+import { businessExpenseLogReady, MAX_ENTRY_CENTS, runLogged, setExpenseFileStatement, teamActorId, writeLogStatement } from "./team-store";
 
 export type TeamReceiptScope = "full" | "read" | "expense";
 
@@ -191,6 +195,63 @@ function logBusinessWrite(agent: string, action: string, id: number | null, file
   console.log(JSON.stringify({ teamWrite: action, agent, businessExpenseId: id, fileId }));
 }
 
+function businessExpenseEtag(updatedAt: string): string {
+  return `"${updatedAt}"`;
+}
+
+function normalizeEtag(raw: string): string {
+  return raw.trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** If-Match or expectedUpdatedAt. Both may be sent; they must name the same updatedAt. */
+function expectedBusinessExpenseUpdatedAt(
+  request: Request,
+  body: unknown
+): { ok: true; value: string } | { ok: false; response: Response } {
+  const header = request.headers.get("if-match");
+  const fromHeader = header && header.trim() !== "*" ? normalizeEtag(header) : "";
+  const fromBody = isRecord(body) && typeof body.expectedUpdatedAt === "string" ? body.expectedUpdatedAt.trim() : "";
+  if (fromHeader && fromBody && fromHeader !== fromBody) {
+    return { ok: false, response: validationError({ expectedUpdatedAt: "If-Match and expectedUpdatedAt must match." }) };
+  }
+  const value = fromHeader || fromBody;
+  if (!value) {
+    return {
+      ok: false,
+      response: validationError({ expectedUpdatedAt: "Send If-Match or expectedUpdatedAt from the updatedAt you read." }),
+    };
+  }
+  return { ok: true, value };
+}
+
+function stripExpectedUpdatedAt(body: unknown): unknown {
+  if (!isRecord(body) || !("expectedUpdatedAt" in body)) return body;
+  const rest = { ...body };
+  delete rest.expectedUpdatedAt;
+  return rest;
+}
+
+/** Insert the write-log row only when the preceding conditional UPDATE changed a row. */
+function businessExpenseLogIfUpdatedStatement(
+  db: PortalD1,
+  agent: string,
+  id: number,
+  before: unknown,
+  after: unknown
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO team_write_log (agent_name, action, car_id, entity_id, before_json, after_json)
+       SELECT ?, 'business_expense.update', NULL, ?, ?, ?
+       WHERE changes() > 0`
+    )
+    .bind(agent, id, JSON.stringify(before), JSON.stringify(after));
+}
+
 /** POST /business-expenses, GET/PATCH /business-expenses/:id, and GET/PUT/DELETE /business-expenses/:id/receipt. */
 export async function routeTeamBusinessExpenses(
   request: Request,
@@ -251,7 +312,7 @@ async function businessInner(
         return json({ error: "forbidden", reason: "business_financials_scope", detail: "Business expenses need the full or read team token. Nothing was read." }, 403);
       }
       const entry = await getBusinessExpenseJson(db, id);
-      return entry ? json({ entry }) : notFound();
+      return entry ? json({ entry }, 200, { etag: businessExpenseEtag(entry.updatedAt) }) : notFound();
     }
     if (method !== "PATCH") return methodNotAllowed("GET, PATCH");
     if (scope !== "full") return json({ error: "read_only_token" }, 403);
@@ -259,7 +320,10 @@ async function businessInner(
     if (!existing) return notFound();
     const body = await readJson(request);
     if (!body.ok) return body.response;
-    const parsed = parseBusinessEntryPatch(body.value);
+    const expected = expectedBusinessExpenseUpdatedAt(request, body.value);
+    if (!expected.ok) return expected.response;
+    const patchBody = stripExpectedUpdatedAt(body.value);
+    const parsed = parseBusinessEntryPatch(patchBody);
     if (!parsed.ok) return validationError(parsed.fields);
     if (parsed.value.amountCents !== undefined && parsed.value.amountCents > MAX_ENTRY_CENTS) {
       return validationError({ amountCents: "At most " + MAX_ENTRY_CENTS + " cents per entry." });
@@ -267,12 +331,49 @@ async function businessInner(
     if (noteLooksLikePii(parsed.value.note) || noteLooksLikePii(parsed.value.name)) {
       return validationError({ note: "Leave out emails and phone numbers. Name the vendor and what the expense was." });
     }
+    if (!(await businessExpenseLogReady(db))) {
+      return json(
+        {
+          error: "conflict",
+          reason: "migration_pending",
+          detail: "Migration 0053 (business expense write log) is not applied yet. Nothing was saved.",
+        },
+        409
+      );
+    }
     const actorId = await teamActorId(db);
     if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);
+    const next: BusinessEntryWrite = {
+      name: parsed.value.name ?? existing.name,
+      category: parsed.value.category ?? existing.category,
+      amountCents: parsed.value.amountCents ?? existing.amountCents,
+      entryDate: parsed.value.entryDate ?? existing.entryDate,
+      note: parsed.value.note !== undefined ? parsed.value.note : existing.note,
+    };
+    const nextUpdatedAt = new Date().toISOString();
+    const preview: BusinessEntryJson = { ...existing, ...next, updatedAt: nextUpdatedAt };
+    const diff = businessExpensePatchDiff(existing, preview);
     try {
-      const response = await updateBusinessExpense(db, id, parsed.value, actorId);
-      if (response.ok) logBusinessWrite(agent, "business_expense.update", id, existing.receipt?.id ?? null);
-      return response;
+      if (typeof db.batch !== "function") throw new Error("d1_batch_unavailable");
+      const results = (await db.batch([
+        businessExpenseConditionalUpdateStatement(db, id, next, actorId, expected.value, nextUpdatedAt),
+        businessExpenseLogIfUpdatedStatement(db, agent, id, diff.before, diff.after),
+      ])) as { meta?: { changes?: number } }[];
+      const changes = Number(results[0]?.meta?.changes ?? 0);
+      if (changes === 0) {
+        const current = await getBusinessExpenseJson(db, id);
+        if (!current) return notFound();
+        return json(
+          {
+            error: "conflict",
+            reason: "stale",
+            detail: "This business expense changed since it was read. Nothing was saved.",
+            entry: current,
+          },
+          409,
+          { etag: businessExpenseEtag(current.updatedAt) }
+        );
+      }
     } catch (error) {
       if (guardConflictCode(error) === "period_closed") {
         return json(
@@ -286,6 +387,10 @@ async function businessInner(
       }
       throw error;
     }
+    const row = await getBusinessExpenseJson(db, id);
+    if (!row) return notFound();
+    logBusinessWrite(agent, "business_expense.update", id, row.receipt?.id ?? null);
+    return json({ entry: row }, 200, { etag: businessExpenseEtag(row.updatedAt) });
   }
   const match = BUSINESS_RECEIPT_PATH.exec(rest);
   if (!match) return notFound();
