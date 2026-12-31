@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-29",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts",
+  updated: "2026-12-31",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts + business expense read and edit",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -74,6 +74,16 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     name: "panam_add_business_expense",
     access: "write",
     summary: "Full token: add one Panamerica business operating expense (name, category, amount, date, note), optionally with a receipt file.",
+  },
+  {
+    name: "panam_get_business_expense",
+    access: "read",
+    summary: "Full or read token: read one business operating expense by id, including receipt metadata. Does not list every line.",
+  },
+  {
+    name: "panam_update_business_expense",
+    access: "write",
+    summary: "Full token: correct a business expense's name, category, amount, date, or note. The row is updated in place and never deleted.",
   },
   { name: "panam_attach_business_expense_receipt", access: "write", summary: "Full token: attach or replace a business expense's receipt file." },
   { name: "panam_remove_business_expense_receipt", access: "write", summary: "Full token: remove a business expense's receipt. The expense stays." },
@@ -270,7 +280,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Creating or deleting cars, or moving a car to another owner.",
   "Owners, invites or logins.",
   "Guest names, emails, phone numbers or addresses from trip import CSVs. Import responses carry trip, car and money fields only.",
-  "Business financials line items: the free-text expense and revenue entries the admin keeps (names, notes). The connector reads monthly rollups only. It can add a business expense (full token) but never lists, edits or deletes business expense or revenue lines.",
+  "Business financials line items as a list: GET /business-financials stays monthly rollups only. The connector can add a business expense, read one by id, and edit one (full token; a single read also works with the read token). It never lists every business expense, never deletes one, and never reads or writes business revenue lines.",
   "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
   "Maintenance for the expense, payout, or ops payout token. Reopening a maintenance item, deleting one, or linking a reimbursement.",
 ];

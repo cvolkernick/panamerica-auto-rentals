@@ -623,6 +623,37 @@ export async function businessExpenseFileId(db: PortalD1, id: number): Promise<n
   return row?.file_id ? Number(row.file_id) : null;
 }
 
+/**
+ * Updates one business expense in place (same id; never deleted or recreated). Any subset of the create
+ * fields may change. Stamps updated_by and updated_at. 200 { entry } or 404.
+ *
+ * Closed car statement / payout periods do not freeze these rows: migration 0022's period_closed triggers
+ * cover trips, car expenses, car_ledger, payouts, manager payouts and manager reimbursements, and
+ * statement_month_locks freeze a manager's paid share. business_expenses is the business's own books
+ * (0033) and is not on those statements or payouts. There is no business-financials period close.
+ */
+export async function updateBusinessExpense(
+  db: PortalD1,
+  id: number,
+  patch: Partial<BusinessEntryWrite>,
+  actorId: number
+): Promise<Response> {
+  const existing = await getEntry(db, "expenses", id);
+  if (!existing) return notFound();
+  const current = businessEntryJson(existing, "expenses");
+  const next: BusinessEntryWrite = {
+    name: patch.name ?? current.name,
+    category: patch.category ?? current.category,
+    amountCents: patch.amountCents ?? current.amountCents,
+    entryDate: patch.entryDate ?? current.entryDate,
+    note: patch.note !== undefined ? patch.note : current.note,
+  };
+  await updateEntry(db, "expenses", id, next, actorId);
+  const row = await getEntry(db, "expenses", id);
+  if (!row) return notFound();
+  return json({ entry: businessEntryJson(row, "expenses") });
+}
+
 /** Inserts one business expense, with a receipt when one is given. 201 { entry } or an error Response. */
 export async function createBusinessExpense(
   db: PortalD1,

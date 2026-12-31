@@ -1072,6 +1072,48 @@ def test_add_business_expense_rejects_bad_input_before_sending(kwargs):
     assert seen == []
 
 
+def test_get_business_expense_reads_one_entry():
+    seen = []
+    out = pm.get_business_expense(3, transport=_transport(200, {"entry": {"id": 3}}, seen))
+    assert out == {"entry": {"id": 3}}
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/business-expenses/3"
+
+
+def test_update_business_expense_patches_only_passed_fields():
+    seen = []
+    pm.update_business_expense(3, amount_cents=9100, note="Costco receipt",
+                               transport=_transport(200, {"entry": {}}, seen))
+    assert seen[0].method == "PATCH"
+    assert seen[0].url.path == "/api/portal/team/business-expenses/3"
+    assert json.loads(seen[0].content) == {"amountCents": 9100, "note": "Costco receipt"}
+    pm.update_business_expense(3, name="Shop vac", category="Supplies", entry_date="2026-12-11",
+                               transport=_transport(200, {"entry": {}}, seen))
+    assert json.loads(seen[1].content) == {
+        "name": "Shop vac", "category": "Supplies", "entryDate": "2026-12-11"}
+
+
+def test_update_business_expense_rejects_bad_input_before_sending():
+    seen = []
+    with pytest.raises(pm.CarConnectorError, match="nothing to update"):
+        pm.update_business_expense(3, transport=_transport(seen=seen))
+    with pytest.raises(pm.CarConnectorError):
+        pm.update_business_expense(3, amount_cents=0, transport=_transport(seen=seen))
+    with pytest.raises(pm.CarConnectorError):
+        pm.update_business_expense(3, entry_date="12/11/2026", transport=_transport(seen=seen))
+    with pytest.raises(pm.CarConnectorError):
+        pm.update_business_expense(3, name="x" * 121, transport=_transport(seen=seen))
+    with pytest.raises(pm.CarConnectorError):
+        pm.get_business_expense(0, transport=_transport(seen=seen))
+    assert seen == []
+
+
+def test_update_business_expense_period_closed_is_explained():
+    with pytest.raises(pm.CarConnectorError, match="closed statement or payout period"):
+        pm.update_business_expense(3, amount_cents=100, transport=_transport(
+            409, {"error": "conflict", "reason": "period_closed"}))
+
+
 def test_business_receipt_routes(tmp_path):
     seen = []
     pm.attach_business_expense_receipt(3, _receipt(tmp_path), transport=_transport(200, {"entry": {}}, seen))

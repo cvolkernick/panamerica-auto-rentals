@@ -54,6 +54,11 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/cars/:id/manager` | read-only; today's manager (America/New_York) or `null`, plus `owner_type`; 404 for an unknown car |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
 | GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
+| POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |
+| GET | `/business-expenses/:id` | full or read token: one business expense, same shape as create (`{ entry }`, including `receipt`). 404 if the id is unknown. |
+| PATCH | `/business-expenses/:id` | full token only: any subset of `name`, `category`, `amountCents`, `entryDate`, `note`. Same validation as create. Unknown fields 400. Updates the row in place. |
+| GET | `/business-expenses/:id/receipt` | full or read token: the receipt file. |
+| PUT, DELETE | `/business-expenses/:id/receipt` | full token only: attach, replace, or remove the receipt. The expense stays. |
 
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
 
@@ -82,6 +87,16 @@ Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:
 
 - Deliberately **not** returned: the admin's `expenses[]` and `revenues[]` line items (free-text names, categories and notes). `operatingExpensesCents` and `manualRevenueCents` in `summary` are totals only. No owner, manager, car, trip, booking or renter identifiers appear anywhere. Retained extras and renter reimbursements count from 2026-11-01.
 - MCP tool: `panam_get_business_financials(period?, month?)` (read).
+
+### Business expenses (single entry)
+
+`POST /business-expenses` already existed. The connector can now read and edit one row:
+
+- `GET /api/portal/team/business-expenses/:id` — full or read token. Response `{ entry }` matches create: `id`, `name`, `category`, `amountCents`, `entryDate`, `note`, `createdAt`, `updatedAt`, `receipt` (`{ id, name, type, sizeBytes }` or `null`). Unknown id: `404`. No token: `401`. Expense token: `403 business_financials_scope`. Payout tokens: `403 payout_token_scope`. Missing `X-Agent-Name`: `400`.
+- `PATCH /api/portal/team/business-expenses/:id` — full token only (same write scope as create). Body may include any subset of `name`, `category`, `amountCents`, `entryDate`, `note`. Same rules as create: name 1–120, category 1–60, amount a positive whole number of cents up to the per-entry cap, date a real `YYYY-MM-DD`, note 500 characters or fewer, no emails or phone numbers in name or note. Unknown fields and an empty body: `400`. The row keeps its id; nothing is deleted or recreated. `updated_at` and `updated_by` are stamped. Business writes have no car, so they are a structured server log line (`business_expense.update`), not a `team_write_log` row. Read token: `403 read_only_token`.
+- Closed car statement and payout periods freeze trips, car expenses, `car_ledger`, owner payouts, manager payouts and manager reimbursements. They do not freeze `business_expenses`: those rows are the business's own books and are not on owner statements or payouts. There is no business-financials period close, so a PATCH is not refused for a closed car month. If a later freeze ever raises `period_closed`, the route answers `409` and saves nothing.
+- No list route and no DELETE. No D1 migration: `business_expenses` already has `updated_at` / `updated_by`.
+- MCP: `panam_get_business_expense(business_expense_id)` (read), `panam_update_business_expense(business_expense_id, name?, category?, amount_cents?, entry_date?, note?)` (write).
 
 There are no period-close or car create/delete routes (trip imports: see [Trip imports](#trip-imports-headless-trip-import), full token only), and no payout route for the full, read or expense tokens. The only owner routes are the two payout-token routes in [naka-owner-payouts.md](./naka-owner-payouts.md): `GET /owners/:id/fleet-statement` and `POST /owners/:id/payouts` (allow-listed owner ids for the payout token, any owner for the ops payout token; migration 0030 adds `payouts.reference` and the `owner_payout.create` log action).
 
