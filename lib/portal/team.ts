@@ -22,6 +22,7 @@
  *   it (GET .../receipt). Full token: everything. Read token: download only. Expense token: download car expense
  *   receipts, and attach one to a car expense that has none (never replace or remove). Payout tokens: nothing.
  *   Expense JSON carries receipt metadata ({ id, name, type, sizeBytes } or null), never a URL.
+ *   GET /business-expenses/:id (full or read) returns one business expense. PATCH (full) edits it in place.
  * - Business financials: GET /business-financials, read-only, full and read tokens only (scope business_financials:read).
  *   Returns the admin page's rollups through the same businessFinancials() code and omits the free-text expenses[] and
  *   revenues[] lists. The expense, payout and ops payout tokens get 403.
@@ -213,8 +214,8 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:write",
-  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read,maintenance:read,expense_receipts:read",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:read,business_expenses:write",
+  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read,maintenance:read,expense_receipts:read,business_expenses:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt,expense_receipts:read,expense_receipts:attach",
   payout: "owner_fleet_statement:read,owner_payouts:create",

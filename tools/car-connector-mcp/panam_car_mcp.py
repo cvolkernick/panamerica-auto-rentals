@@ -301,8 +301,13 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
         )
     if resp.status_code == 403 and path.startswith("/business-expenses") and _error_reason(resp) == "business_financials_scope":
         raise CarConnectorError(
-            f"Portal refused {method} {path}: business expenses need the full team token (receipt downloads: full "
-            "or read token). Nothing was read or saved."
+            f"Portal refused {method} {path}: business expenses need the full team token (reads and receipt "
+            "downloads: full or read token). Nothing was read or saved."
+        )
+    if resp.status_code == 409 and path.startswith("/business-expenses") and _error_reason(resp) == "period_closed":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: this business expense is in a closed statement or payout period "
+            "and cannot be changed. Nothing was saved."
         )
     if resp.status_code == 413 and path.endswith("/photo") and "/expenses/" not in path and not path.startswith("/business-expenses"):
         raise CarConnectorError(f"Portal refused {method} {path}: the photo is over 5 MB. Nothing was saved.")
@@ -625,6 +630,50 @@ def add_business_expense(name: str, category: str, amount_cents: int, entry_date
         return request("POST", "/business-expenses", files=_receipt_files(receipt_path),
                        data={"data": json.dumps(body)}, transport=transport)
     return request("POST", "/business-expenses", body=body, transport=transport)
+
+
+def get_business_expense(business_expense_id: int, transport=None):
+    """Read one business operating expense (full or read team token)."""
+    return request("GET", f"/business-expenses/{_id('business_expense_id', business_expense_id)}",
+                   transport=transport)
+
+
+def _business_patch(name, category, amount_cents, entry_date, note) -> dict:
+    body: dict = {}
+    if name is not None:
+        if not isinstance(name, str) or not name.strip():
+            raise CarConnectorError("name is required")
+        if len(name.strip()) > BUSINESS_NAME_MAX:
+            raise CarConnectorError(f"name must be {BUSINESS_NAME_MAX} characters or fewer")
+        body["name"] = name.strip()
+    if category is not None:
+        if not isinstance(category, str) or not category.strip():
+            raise CarConnectorError("category is required")
+        if len(category.strip()) > BUSINESS_CATEGORY_MAX:
+            raise CarConnectorError(f"category must be {BUSINESS_CATEGORY_MAX} characters or fewer")
+        body["category"] = category.strip()
+    if amount_cents is not None:
+        _check_cents("amount_cents", amount_cents)
+        body["amountCents"] = amount_cents
+    if entry_date is not None:
+        _check_date("entry_date", entry_date)
+        body["entryDate"] = entry_date
+    if note is not None:
+        if len(note) > BUSINESS_NOTE_MAX:
+            raise CarConnectorError(f"note must be {BUSINESS_NOTE_MAX} characters or fewer")
+        body["note"] = note
+    if not body:
+        raise CarConnectorError("nothing to update")
+    return body
+
+
+def update_business_expense(business_expense_id: int, name: str | None = None, category: str | None = None,
+                            amount_cents: int | None = None, entry_date: str | None = None,
+                            note: str | None = None, transport=None):
+    """Correct a business operating expense. Only the fields you pass change (full team token)."""
+    body = _business_patch(name, category, amount_cents, entry_date, note)
+    return request("PATCH", f"/business-expenses/{_id('business_expense_id', business_expense_id)}",
+                   body=body, transport=transport)
 
 
 def attach_business_expense_receipt(business_expense_id: int, receipt_path: str, transport=None):
@@ -1428,7 +1477,8 @@ TOOL_NAMES = (
     "panam_list_cars", "panam_get_car", "panam_get_car_telemetry", "panam_update_car",
     "panam_list_expenses", "panam_add_expense", "panam_update_expense", "panam_delete_expense",
     "panam_attach_expense_receipt", "panam_remove_expense_receipt", "panam_download_expense_receipt",
-    "panam_add_business_expense", "panam_attach_business_expense_receipt",
+    "panam_add_business_expense", "panam_get_business_expense", "panam_update_business_expense",
+    "panam_attach_business_expense_receipt",
     "panam_remove_business_expense_receipt", "panam_download_business_expense_receipt",
     "panam_upload_car_photo", "panam_remove_car_photo", "panam_download_car_photo",
     "panam_list_car_blocks", "panam_create_car_block", "panam_delete_car_block",
@@ -1581,6 +1631,21 @@ def build_server():
         Fees & Licenses, Other. amount_cents positive integer; entry_date YYYY-MM-DD; note (<=500) optional,
         no emails or phone numbers."""
         return add_business_expense(name, category, amount_cents, entry_date, note, receipt_path)
+
+    @mcp.tool()
+    def panam_get_business_expense(business_expense_id: int) -> dict:
+        """Read one Panamerica business operating expense by id (full or read team token). Returns the same
+        entry shape as create, including receipt metadata or null. 404 if the id is unknown."""
+        return get_business_expense(business_expense_id)
+
+    @mcp.tool()
+    def panam_update_business_expense(business_expense_id: int, name: str | None = None,
+                                      category: str | None = None, amount_cents: int | None = None,
+                                      entry_date: str | None = None, note: str | None = None) -> dict:
+        """Full team token only: correct a business operating expense. Only the fields you pass change
+        (name, category, amount_cents, entry_date, note). The row is updated in place, never deleted.
+        Same validation as create: amount_cents a positive integer, entry_date YYYY-MM-DD, length limits."""
+        return update_business_expense(business_expense_id, name, category, amount_cents, entry_date, note)
 
     @mcp.tool()
     def panam_attach_business_expense_receipt(business_expense_id: int, receipt_path: str) -> dict:

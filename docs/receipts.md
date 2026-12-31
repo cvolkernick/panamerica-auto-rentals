@@ -53,6 +53,8 @@ bookmark instead to keep them).
 | `PUT /api/portal/team/cars/:id/expenses/:eid/receipt` | attach or replace | 403 | attach only when none (409 `receipt_exists`) | 403 |
 | `DELETE /api/portal/team/cars/:id/expenses/:eid/receipt` | yes | 403 | 403 | 403 |
 | `POST /api/portal/team/business-expenses` (JSON, or multipart `data` + `file`) | yes | 403 | 403 | 403 |
+| `GET /api/portal/team/business-expenses/:id` | yes | yes | 403 | 403 |
+| `PATCH /api/portal/team/business-expenses/:id` | yes | 403 | 403 | 403 |
 | `GET /api/portal/team/business-expenses/:id/receipt` | yes | yes | 403 | 403 |
 | `PUT` / `DELETE /api/portal/team/business-expenses/:id/receipt` | yes | 403 | 403 | 403 |
 
@@ -61,7 +63,8 @@ receipt changes are `team_write_log` rows (`expense.update`, before/after = rece
 puts the receipt in `after_json`). Business expenses have no car, so their team writes are one structured log line
 (`{"teamWrite": "business_expense.create" | ...}`). MCP tools: `panam_add_expense(receipt_path=...)`,
 `panam_attach_expense_receipt`, `panam_remove_expense_receipt`, `panam_download_expense_receipt`,
-`panam_add_business_expense`, `panam_attach_business_expense_receipt`, `panam_remove_business_expense_receipt`,
+`panam_add_business_expense`, `panam_get_business_expense`, `panam_update_business_expense`,
+`panam_attach_business_expense_receipt`, `panam_remove_business_expense_receipt`,
 `panam_download_business_expense_receipt`.
 
 ## Who can open a file

@@ -125,6 +125,8 @@ describe("team read-only token", () => {
       ["POST", `/cars/${carId}/manager`, {}],
       ["POST", "/managers/assignments", {}],
       ["POST", "/whoami", {}],
+      ["POST", "/business-expenses", { name: "Shop vacuum", category: "Supplies", amountCents: 100, entryDate: "2026-12-10" }],
+      ["PATCH", "/business-expenses/1", { amountCents: 100 }],
     ];
     for (const [method, path, body] of writes) {
       const res = await team(env, READ, method, path, body);

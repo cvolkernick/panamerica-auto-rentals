@@ -8,6 +8,10 @@
  *   DELETE /cars/:id/expenses/:eid/receipt   full token only: unlink and remove the file. The expense stays.
  *   POST   /business-expenses                full token only: add one business operating expense (JSON, or multipart
  *                                            with "data" = the same JSON and an optional "file").
+ *   GET    /business-expenses/:id            full and read tokens: one entry, same shape as create (including receipt).
+ *   PATCH  /business-expenses/:id            full token only: any subset of name, category, amountCents, entryDate, note.
+ *                                            Updates the row in place. Closed car statement / payout periods do not
+ *                                            freeze business expenses (they are not on those books).
  *   GET    /business-expenses/:id/receipt    full and read tokens: the file.
  *   PUT    /business-expenses/:id/receipt    full token only: attach or replace.
  *   DELETE /business-expenses/:id/receipt    full token only.
@@ -26,14 +30,18 @@ import {
   attachBusinessExpenseFile,
   businessExpenseFileId,
   createBusinessExpense,
+  getBusinessExpenseJson,
   isMissingBusinessTable,
   parseBusinessEntryCreate,
+  parseBusinessEntryPatch,
   removeBusinessExpenseFile,
+  updateBusinessExpense,
 } from "./business-financials";
+import { guardConflictCode } from "./car-history";
 import type { PortalD1 } from "./d1";
 import { getCarById } from "./db";
 import type { PortalEnv } from "./env";
-import { json, validationError } from "./http";
+import { json, readJson, validationError } from "./http";
 import { expenseWithReceiptJson, getExpense, type ExpenseRow } from "./money-store";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
 import {
@@ -53,6 +61,7 @@ export type TeamReceiptScope = "full" | "read" | "expense";
 export const TEAM_BUSINESS_EXPENSES_REST = "/business-expenses";
 export const TEAM_EXPENSE_RECEIPT_PATH = /^\/cars\/([1-9]\d*)\/expenses\/([1-9]\d*)\/receipt$/;
 const BUSINESS_RECEIPT_PATH = /^\/business-expenses\/([1-9]\d*)\/receipt$/;
+const BUSINESS_ENTRY_PATH = /^\/business-expenses\/([1-9]\d*)$/;
 
 export function isTeamBusinessExpensePath(rest: string): boolean {
   return rest === TEAM_BUSINESS_EXPENSES_REST || rest.startsWith(TEAM_BUSINESS_EXPENSES_REST + "/");
@@ -182,7 +191,7 @@ function logBusinessWrite(agent: string, action: string, id: number | null, file
   console.log(JSON.stringify({ teamWrite: action, agent, businessExpenseId: id, fileId }));
 }
 
-/** POST /business-expenses and GET/PUT/DELETE /business-expenses/:id/receipt. */
+/** POST /business-expenses, GET/PATCH /business-expenses/:id, and GET/PUT/DELETE /business-expenses/:id/receipt. */
 export async function routeTeamBusinessExpenses(
   request: Request,
   env: PortalEnv,
@@ -232,6 +241,51 @@ async function businessInner(
       logBusinessWrite(agent, "business_expense.create", body.entry.id, body.entry.receipt?.id ?? null);
     }
     return response;
+  }
+  const entryMatch = BUSINESS_ENTRY_PATH.exec(rest);
+  if (entryMatch) {
+    const id = Number(entryMatch[1]);
+    if (!Number.isSafeInteger(id)) return notFound();
+    if (method === "GET") {
+      if (scope !== "full" && scope !== "read") {
+        return json({ error: "forbidden", reason: "business_financials_scope", detail: "Business expenses need the full or read team token. Nothing was read." }, 403);
+      }
+      const entry = await getBusinessExpenseJson(db, id);
+      return entry ? json({ entry }) : notFound();
+    }
+    if (method !== "PATCH") return methodNotAllowed("GET, PATCH");
+    if (scope !== "full") return json({ error: "read_only_token" }, 403);
+    const existing = await getBusinessExpenseJson(db, id);
+    if (!existing) return notFound();
+    const body = await readJson(request);
+    if (!body.ok) return body.response;
+    const parsed = parseBusinessEntryPatch(body.value);
+    if (!parsed.ok) return validationError(parsed.fields);
+    if (parsed.value.amountCents !== undefined && parsed.value.amountCents > MAX_ENTRY_CENTS) {
+      return validationError({ amountCents: "At most " + MAX_ENTRY_CENTS + " cents per entry." });
+    }
+    if (noteLooksLikePii(parsed.value.note) || noteLooksLikePii(parsed.value.name)) {
+      return validationError({ note: "Leave out emails and phone numbers. Name the vendor and what the expense was." });
+    }
+    const actorId = await teamActorId(db);
+    if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);
+    try {
+      const response = await updateBusinessExpense(db, id, parsed.value, actorId);
+      if (response.ok) logBusinessWrite(agent, "business_expense.update", id, existing.receipt?.id ?? null);
+      return response;
+    } catch (error) {
+      if (guardConflictCode(error) === "period_closed") {
+        return json(
+          {
+            error: "conflict",
+            reason: "period_closed",
+            detail: "This business expense is in a closed statement or payout period and cannot be changed. Nothing was saved.",
+          },
+          409
+        );
+      }
+      throw error;
+    }
   }
   const match = BUSINESS_RECEIPT_PATH.exec(rest);
   if (!match) return notFound();

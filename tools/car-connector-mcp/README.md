@@ -20,6 +20,8 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_remove_expense_receipt(car_id, expense_id)` | `DELETE /cars/:id/expenses/:eid/receipt` (full token) | write |
 | `panam_download_expense_receipt(car_id, expense_id, save_to)` | `GET /cars/:id/expenses/:eid/receipt` | read |
 | `panam_add_business_expense(name, category, amount_cents, entry_date, note?, receipt_path?)` | `POST /business-expenses` (full token) | write |
+| `panam_get_business_expense(business_expense_id)` | `GET /business-expenses/:id` (full or read token) | read |
+| `panam_update_business_expense(business_expense_id, name?, category?, amount_cents?, entry_date?, note?)` | `PATCH /business-expenses/:id` (full token) | write |
 | `panam_attach_business_expense_receipt(business_expense_id, receipt_path)` | `PUT /business-expenses/:id/receipt` (full token) | write |
 | `panam_remove_business_expense_receipt(business_expense_id)` | `DELETE /business-expenses/:id/receipt` (full token) | write |
 | `panam_download_business_expense_receipt(business_expense_id, save_to)` | `GET /business-expenses/:id/receipt` (full or read token) | read |
