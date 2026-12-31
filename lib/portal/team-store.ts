@@ -30,14 +30,15 @@ export type TeamAction =
   | "trip_import.row_skip"
   | "trip_import.row_discard"
   | "trip_import.commit"
-  | "trip_import.discard";
+  | "trip_import.discard"
+  | "business_expense.update";
 
 export type WriteLogRow = {
   id: number;
   created_at: string;
   agent_name: string;
   action: TeamAction;
-  /** NULL only on trip_import.* rows (migration 0032): an import is not one car. */
+  /** NULL on trip_import.* rows (0032) and business_expense.update rows (0053): neither is one car. */
   car_id: number | null;
   entity_id: number;
   before_json: string | null;
@@ -95,7 +96,7 @@ export const MAX_ENTRY_CENTS = 5_000_000;
 type LogEntry = {
   agentName: string;
   action: TeamAction;
-  /** null only for trip_import.* actions (migration 0032). */
+  /** null for trip_import.* (0032) and business_expense.update (0053). */
   carId: number | null;
   /** "last_insert" binds to the row the previous statement in the same batch inserted. */
   entityId: number | "last_insert";
@@ -195,6 +196,19 @@ export function updateCarStatement(
        WHERE id = ?`
     )
     .bind(car.year, car.make, car.model, car.color, car.licensePlate, car.vin, carId);
+}
+
+/** True when team_write_log accepts business_expense.update rows with a NULL car_id (migration 0053). */
+export async function businessExpenseLogReady(db: PortalD1): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'team_write_log'")
+      .bind()
+      .first<{ sql: string | null }>();
+    return typeof row?.sql === "string" && row.sql.includes("'business_expense.update'");
+  } catch {
+    return false;
+  }
 }
 
 export async function listWriteLog(

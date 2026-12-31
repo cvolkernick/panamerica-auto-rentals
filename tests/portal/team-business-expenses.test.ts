@@ -4,7 +4,11 @@
  * Synthetic names only. Receipt bytes are a tiny PDF header, never a real receipt.
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { beforeEach, describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import type { PortalD1 } from "../../lib/portal/d1";
 import type { PortalEnv } from "../../lib/portal/env";
@@ -60,9 +64,9 @@ async function team(
   token: string | null,
   method: string,
   path: string,
-  options: { body?: unknown; form?: FormData; agent?: string | null } = {}
+  options: { body?: unknown; form?: FormData; agent?: string | null; headers?: Record<string, string> } = {}
 ) {
-  const headers = new Headers();
+  const headers = new Headers(options.headers);
   if (options.agent !== null) headers.set("x-agent-name", options.agent ?? AGENT);
   if (token !== null) headers.set("authorization", "Bearer " + token);
   if (options.body !== undefined) headers.set("content-type", "application/json");
@@ -70,10 +74,16 @@ async function team(
   return read(await handlePortal(new Request("http://127.0.0.1/api/portal/team" + path, { method, headers, body }), env));
 }
 
+async function updatedAt(env: PortalEnv, id: number): Promise<string> {
+  const got = await team(env, FULL, "GET", "/business-expenses/" + id);
+  assert.equal(got.status, 200, JSON.stringify(got.data));
+  return String(got.data!.entry.updatedAt);
+}
+
 type Fixture = { env: PortalEnv; db: MemoryD1; carId: number };
 
-async function fixture(): Promise<Fixture> {
-  const db = createMemoryD1();
+async function fixture(options: { skip?: string[] } = {}): Promise<Fixture> {
+  const db = createMemoryD1({ skip: options.skip });
   const env: PortalEnv = {
     DB: db,
     PORTAL_DEV_AUTH: "1",
@@ -120,6 +130,7 @@ describe("team business expenses: GET and PATCH one entry", () => {
     const got = await team(f.env, FULL, "GET", "/business-expenses/" + id);
     assert.equal(got.status, 200, JSON.stringify(got.data));
     assert.deepEqual(got.data!.entry, created.data!.entry);
+    assert.equal(got.headers.get("etag"), '"' + got.data!.entry.updatedAt + '"');
     assert.equal(got.data!.entry.receipt.name, "costco.pdf");
     assert.equal(Object.keys(got.data!.entry).sort().join(","), "amountCents,category,createdAt,entryDate,id,name,note,receipt,updatedAt");
 
@@ -164,7 +175,9 @@ describe("team business expenses: GET and PATCH one entry", () => {
       .first<{ id: number; updated_at: string; updated_by: number; file_id: number }>();
     assert.ok(before);
 
-    const patched = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, { body: { amountCents: 9100, note: null } });
+    const patched = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, {
+      body: { amountCents: 9100, note: null, expectedUpdatedAt: before!.updated_at },
+    });
     assert.equal(patched.status, 200, JSON.stringify(patched.data));
     assert.equal(patched.data!.entry.id, id);
     assert.equal(patched.data!.entry.amountCents, 9100);
@@ -187,7 +200,7 @@ describe("team business expenses: GET and PATCH one entry", () => {
     assert.ok(after!.updated_at >= before!.updated_at);
 
     const renamed = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, {
-      body: { name: "Shop vac", category: "Supplies", entryDate: "2026-12-11" },
+      body: { name: "Shop vac", category: "Supplies", entryDate: "2026-12-11", expectedUpdatedAt: after!.updated_at },
     });
     assert.equal(renamed.status, 200);
     assert.equal(renamed.data!.entry.name, "Shop vac");
@@ -200,24 +213,25 @@ describe("team business expenses: GET and PATCH one entry", () => {
     const f = await fixture();
     const created = await team(f.env, FULL, "POST", "/business-expenses", { body: BIZ });
     const path = "/business-expenses/" + created.data!.entry.id;
+    const stamp = created.data!.entry.updatedAt as string;
 
-    const unknown = await team(f.env, FULL, "PATCH", path, { body: { owner: 1 } });
+    const unknown = await team(f.env, FULL, "PATCH", path, { body: { owner: 1, expectedUpdatedAt: stamp } });
     assert.equal(unknown.status, 400);
     assert.equal(unknown.data!.fields.owner, "Unknown field.");
 
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: {} })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { amountCents: 0 } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { amountCents: 12.5 } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { amountCents: MAX_ENTRY_CENTS + 1 } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { entryDate: "2026-02-30" } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { entryDate: "12/10/2026" } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { name: " " } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { name: "x".repeat(121) } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { category: "" } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { category: "x".repeat(61) } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { note: "x".repeat(501) } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { note: "call 239-555-0199" } })).status, 400);
-    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { name: "mail me@example.com" } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { amountCents: 0, expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { amountCents: 12.5, expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { amountCents: MAX_ENTRY_CENTS + 1, expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { entryDate: "2026-02-30", expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { entryDate: "12/10/2026", expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { name: " ", expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { name: "x".repeat(121), expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { category: "", expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { category: "x".repeat(61), expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { note: "x".repeat(501), expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { note: "call 239-555-0199", expectedUpdatedAt: stamp } })).status, 400);
+    assert.equal((await team(f.env, FULL, "PATCH", path, { body: { name: "mail me@example.com", expectedUpdatedAt: stamp } })).status, 400);
 
     const still = await team(f.env, FULL, "GET", path);
     assert.equal(still.data!.entry.amountCents, 8999);
@@ -270,7 +284,9 @@ describe("team business expenses: GET and PATCH one entry", () => {
       f.db.prepare("INSERT INTO expenses (car_id, entry_date, category, amount_cents, note, created_by) VALUES (?, '2026-12-10', 'fuel', 100, null, 1)").bind(f.carId).run()
     );
 
-    const patched = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, { body: { amountCents: 9200 } });
+    const patched = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, {
+      body: { amountCents: 9200, expectedUpdatedAt: await updatedAt(f.env, id) },
+    });
     assert.equal(patched.status, 200, JSON.stringify(patched.data));
     assert.equal(patched.data!.entry.amountCents, 9200);
     assert.equal(patched.data!.entry.id, id);
@@ -284,5 +300,91 @@ describe("team business expenses: GET and PATCH one entry", () => {
     assert.equal(TEAM_SCOPES.read.split(",").includes("business_expenses:write"), false);
     assert.match((await team(f.env, FULL, "GET", "/whoami")).data!.scope, /business_expenses:read/);
     assert.match((await team(f.env, READ, "GET", "/whoami")).data!.scope, /business_expenses:read/);
+  });
+
+  test("PATCH writes one team_write_log row with only the changed fields", async () => {
+    const f = await fixture();
+    const created = await team(f.env, FULL, "POST", "/business-expenses", { body: BIZ });
+    const id = created.data!.entry.id;
+    const stamp = created.data!.entry.updatedAt as string;
+    const patched = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, {
+      body: { amountCents: 9100, entryDate: "2026-12-12", expectedUpdatedAt: stamp },
+    });
+    assert.equal(patched.status, 200, JSON.stringify(patched.data));
+    const rows = (
+      await f.db
+        .prepare("SELECT agent_name, action, car_id, entity_id, before_json, after_json FROM team_write_log WHERE action = 'business_expense.update'")
+        .all<{ agent_name: string; action: string; car_id: number | null; entity_id: number; before_json: string; after_json: string }>()
+    ).results;
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].agent_name, AGENT);
+    assert.equal(rows[0].car_id, null);
+    assert.equal(Number(rows[0].entity_id), id);
+    assert.deepEqual(JSON.parse(rows[0].before_json), { amountCents: 8999, entryDate: "2026-12-10" });
+    assert.deepEqual(JSON.parse(rows[0].after_json), { amountCents: 9100, entryDate: "2026-12-12" });
+  });
+
+  test("PATCH requires If-Match or expectedUpdatedAt, and a stale value returns 409 with the current row", async () => {
+    const f = await fixture();
+    const created = await team(f.env, FULL, "POST", "/business-expenses", { body: BIZ });
+    const id = created.data!.entry.id;
+    const path = "/business-expenses/" + id;
+    const stamp = created.data!.entry.updatedAt as string;
+
+    const missing = await team(f.env, FULL, "PATCH", path, { body: { amountCents: 9100 } });
+    assert.equal(missing.status, 400);
+    assert.equal((await team(f.env, FULL, "GET", path)).data!.entry.amountCents, 8999);
+
+    const viaHeader = await team(f.env, FULL, "PATCH", path, {
+      body: { category: "Supplies" },
+      headers: { "if-match": '"' + stamp + '"' },
+    });
+    assert.equal(viaHeader.status, 200, JSON.stringify(viaHeader.data));
+    assert.equal(viaHeader.data!.entry.category, "Supplies");
+    const nextStamp = viaHeader.data!.entry.updatedAt as string;
+    assert.notEqual(nextStamp, stamp);
+
+    const stale = await team(f.env, FULL, "PATCH", path, { body: { amountCents: 1, expectedUpdatedAt: stamp } });
+    assert.equal(stale.status, 409);
+    assert.equal(stale.data!.reason, "stale");
+    assert.equal(stale.data!.entry.amountCents, 8999);
+    assert.equal(stale.data!.entry.category, "Supplies");
+    assert.equal(stale.data!.entry.updatedAt, nextStamp);
+    assert.equal(stale.headers.get("etag"), '"' + nextStamp + '"');
+    assert.equal((await team(f.env, FULL, "GET", path)).data!.entry.amountCents, 8999);
+
+    const logs = await f.db.prepare("SELECT COUNT(*) AS n FROM team_write_log WHERE action = 'business_expense.update'").first<{ n: number }>();
+    assert.equal(Number(logs?.n), 1, "a stale PATCH writes no log row");
+  });
+
+  test("before migration 0053, PATCH is 409 migration_pending and GET still works", async () => {
+    const f = await fixture({ skip: ["0053_business_expense_write_log.sql"] });
+    const created = await team(f.env, FULL, "POST", "/business-expenses", { body: BIZ });
+    assert.equal(created.status, 201, JSON.stringify(created.data));
+    const id = created.data!.entry.id;
+    const got = await team(f.env, FULL, "GET", "/business-expenses/" + id);
+    assert.equal(got.status, 200);
+    const patched = await team(f.env, FULL, "PATCH", "/business-expenses/" + id, {
+      body: { amountCents: 9100, expectedUpdatedAt: got.data!.entry.updatedAt },
+    });
+    assert.equal(patched.status, 409);
+    assert.equal(patched.data!.reason, "migration_pending");
+    assert.equal((await team(f.env, FULL, "GET", "/business-expenses/" + id)).data!.entry.amountCents, 8999);
+  });
+});
+
+describe("migration 0053", () => {
+  test("is pinned and lets a business expense update log with a null car id", async () => {
+    const sql = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../migrations/0053_business_expense_write_log.sql"));
+    assert.equal(createHash("sha256").update(sql).digest("hex"), "417e5bf1b87c51c05ab58b85d1e26067177de0aef70ad695632c5f373f61e279");
+    const db = createMemoryD1();
+    await db
+      .prepare(
+        "INSERT INTO team_write_log (agent_name, action, car_id, entity_id, before_json, after_json) VALUES ('Helm', 'business_expense.update', NULL, 7, '{}', '{}')"
+      )
+      .run();
+    const row = await db.prepare("SELECT car_id, entity_id FROM team_write_log WHERE action = 'business_expense.update'").first<{ car_id: number | null; entity_id: number }>();
+    assert.equal(row!.car_id, null);
+    assert.equal(Number(row!.entity_id), 7);
   });
 });
