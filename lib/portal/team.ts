@@ -31,6 +31,11 @@
  *   Full token reads and writes. Read token is GET only. Expense, payout and ops payout tokens
  *   get 403 maintenance_token_scope before D1. No reopen, no delete, no reimbursement link.
  *   Writes are maintenance_item_events, not team_write_log.
+ *   GET /maintenance/:id/files lists linked files; GET /maintenance/:id/files/:fileId streams one
+ *   file only when it is linked to that item. GET /maintenance/:id/approval is the current
+ *   revision, amount, owner/admin steps and history. No file upload, approve, or decline.
+ * - Expense approvals: GET /expense-approvals?status=pending is a read-only queue of pending
+ *   manager requests and agent batch lines (item, car, ownerId, amount, stage, submittedAt).
  * - Fleet availability (fleet-availability-sync.ts, migration 0039): POST /fleet-availability/emails ingests Turo and
  *   Wheelbase booking/change/cancellation emails into fleet_availability_bookings (full token only); GET
  *   /fleet-availability/bookings lists stored rows (full or read token). No renter data is stored or returned.
@@ -92,6 +97,7 @@ import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } 
 import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
 import { handleTeamFleetAvailability, isTeamFleetAvailabilityPath } from "./fleet-availability-sync";
 import { isTeamMaintenancePath, routeTeamMaintenance } from "./maintenance-routes";
+import { listTeamExpenseApprovals, TEAM_EXPENSE_APPROVALS_REST } from "./team-expense-approvals";
 import { businessFinancials, isMissingBusinessTable, parseBusinessPeriod } from "./business-financials";
 import { routeTeamTelemetry, TEAM_TELEMETRY_REST } from "./integrations/team";
 import { readBodyWithReceipt, storeReceiptUpload, discardReceipt } from "./receipts";
@@ -625,6 +631,12 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (isTeamMaintenancePath(path)) {
     const maintenance = await routeTeamMaintenance(request, db, path, method, agent, env);
     return maintenance ?? notFound();
+  }
+
+  if (rest === TEAM_EXPENSE_APPROVALS_REST) {
+    if (auth.scope === "payout" || auth.scope === "ops_payout") return notFound();
+    if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
+    return listTeamExpenseApprovals(request, db);
   }
 
   if (isOwnerProfilePath(rest)) {

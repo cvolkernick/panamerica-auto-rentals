@@ -423,16 +423,17 @@ describe("payout due matches the admin manager ledger", () => {
     const ariel = await seedManager(db, "Ariel Manager", "ariel.manager@example.com");
     await seedManager(db, "Other Manager", "other.manager@example.com");
     await assignManager(db, carId, ariel.id, "2026-11-01");
+    const today = todayEastern();
     await db
       .prepare(
         `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, reimbursement_cents, extras_cents)
-         VALUES (?, 'turo', 'trip-fe25', '2026-12-01', '2026-12-05', 'Completed', 1, 100000, 5000, 2000)`
+         VALUES (?, 'turo', 'trip-fe25', ?, ?, 'Completed', 1, 100000, 5000, 2000)`
       )
-      .bind(carId)
+      .bind(carId, today, today)
       .run();
     const manager = { ...portalEnv(db, "ariel.manager@example.com"), RECEIPTS: bucket };
     const admin = { ...adminEnv(db), RECEIPTS: bucket };
-    const created = await send(manager, "POST", PATH, body(carId, { amountCents: 4500, note: "Smoke smell" }));
+    const created = await send(manager, "POST", PATH, body(carId, { amountCents: 4500, note: "Smoke smell", entryDate: today }));
     const requestRow = (created.data?.request as { id: number; version: number; summaryHash: string });
     await send(admin, "POST", `/api/portal/admin/expense-requests/${requestRow.id}/approve`, {
       billing: "owner",
@@ -441,7 +442,7 @@ describe("payout due matches the admin manager ledger", () => {
     });
 
     const income = ownerIncomeOf({ payout_cents: 100000, reimbursement_cents: 5000, extras_cents: 2000 });
-    const days = tripLengthDays("2026-12-01", "2026-12-05");
+    const days = tripLengthDays(today, today);
     const share = managerShareCents(managementFeeCents(income, feeRateBps(days)), 1000);
     const grossShare = managerShareCents(managementFeeCents(100000, feeRateBps(days)), 1000);
     assert.ok(share < grossShare);

@@ -762,6 +762,37 @@ def get_maintenance(item_id: int, transport=None):
     return request("GET", f"/maintenance/{_id('item_id', item_id)}", transport=transport)
 
 
+def list_maintenance_files(item_id: int, transport=None):
+    """Linked quote/invoice/photo files on one maintenance item (full or read team token)."""
+    return request("GET", f"/maintenance/{_id('item_id', item_id)}/files", transport=transport)
+
+
+def download_maintenance_file(item_id: int, file_id: int, save_to: str, transport=None):
+    """Save one file linked to a maintenance item. 404 if that file is not linked to the item."""
+    resp = request(
+        "GET",
+        f"/maintenance/{_id('item_id', item_id)}/files/{_id('file_id', file_id)}",
+        raw=True,
+        transport=transport,
+    )
+    return _save_download(resp, save_to)
+
+
+def get_maintenance_approval(item_id: int, transport=None):
+    """Current approval revision, amount, owner/admin steps, and revision history. Read-only."""
+    return request("GET", f"/maintenance/{_id('item_id', item_id)}/approval", transport=transport)
+
+
+def list_expense_approvals(status: str | None = None, transport=None):
+    """Pending expense-approvals queue (manager requests and agent batch lines). Read-only."""
+    params = None
+    if status not in (None, ""):
+        if status != "pending":
+            raise CarConnectorError("status must be pending")
+        params = {"status": status}
+    return request("GET", "/expense-approvals", params=params, transport=transport)
+
+
 def add_maintenance(car_id: int, title: str, category: str, priority: str | None = None,
                     rental_impact: str | None = None, status: str | None = None,
                     estimate_cents: int | None = None, note: str | None = None,
@@ -1519,6 +1550,8 @@ TOOL_NAMES = (
     "panam_list_maintenance", "panam_get_maintenance", "panam_add_maintenance",
     "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
     "panam_unlink_maintenance",
+    "panam_list_maintenance_files", "panam_download_maintenance_file",
+    "panam_get_maintenance_approval", "panam_list_expense_approvals",
 )
 
 
@@ -1959,6 +1992,31 @@ def build_server():
     def panam_get_maintenance(item_id: int) -> dict:
         """One maintenance item, its activity, and its linked records."""
         return get_maintenance(item_id)
+
+    @mcp.tool()
+    def panam_list_maintenance_files(item_id: int) -> dict:
+        """List files linked to a maintenance item: id, name, mime, size, uploaded_at, fileUrl.
+        Full or read team token. Read-only."""
+        return list_maintenance_files(item_id)
+
+    @mcp.tool()
+    def panam_download_maintenance_file(item_id: int, file_id: int, save_to: str) -> dict:
+        """Save a file linked to this maintenance item to a new local path. Returns path, contentType,
+        and sizeBytes. 404 if the file is not linked to that item. Full or read team token. Read-only."""
+        return download_maintenance_file(item_id, file_id, save_to)
+
+    @mcp.tool()
+    def panam_get_maintenance_approval(item_id: int) -> dict:
+        """Read-only approval state for a maintenance item: current revision, submitted amount in cents,
+        owner step status and timestamp, admin step status and timestamp, and revision history.
+        Full or read team token. Does not approve or decline."""
+        return get_maintenance_approval(item_id)
+
+    @mcp.tool()
+    def panam_list_expense_approvals(status: str | None = None) -> dict:
+        """Read-only pending expense-approvals queue: item, car, ownerId, amount, stage, submittedAt.
+        status defaults to pending. Full, read, or expense team token. Does not approve or decline."""
+        return list_expense_approvals(status)
 
     @mcp.tool()
     def panam_add_maintenance(car_id: int, title: str, category: str, priority: str | None = None,

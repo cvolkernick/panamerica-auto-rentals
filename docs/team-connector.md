@@ -271,14 +271,22 @@ and stages nothing.
 Full team token: list, read, create, update, note, link, and unlink maintenance items.
 
 - `GET /maintenance` and `GET /cars/:id/maintenance` use the same filters as the admin list (`status`, `priority`, `carId`, `managerId`, `assignedManagerId`, `rentalImpact`, `overdue=1`, `needsRecord=1`).
-- `GET /maintenance/:itemId` returns the item, its events, and resolved links.
+- `GET /maintenance/:itemId` returns the item, its events, resolved links, and linked files (`id`/`fileId`, `name`, `mime`, `size`, `uploaded_at`, `fileUrl` under `/api/portal/team/maintenance/:id/files/:fileId`).
+- `GET /maintenance/:itemId/files` lists those file links. `GET /maintenance/:itemId/files/:fileId` streams the file only when it is linked to that item (otherwise 404). Session `GET /api/portal/files/:id` stays closed to team tokens.
+- `GET /maintenance/:itemId/approval` returns the current revision, submitted amount in cents, owner step status and timestamp, admin step status and timestamp, and revision history. Read-only: no approve or decline.
 - `POST /cars/:id/maintenance`, `PATCH /maintenance/:itemId` (`expectedVersion`), `POST /maintenance/:itemId/notes`.
 - `POST /maintenance/:itemId/links` links an existing expense or expense-request entry. A reimbursement link is `409` `connector_reimbursement` and the reimbursement row is not read.
 - `DELETE /maintenance/:itemId/links/:linkId` soft-unlinks.
 
-The read token can GET those routes. Any other method is `403` `read_only_token`. The expense, payout, and ops payout tokens are `403` `maintenance_token_scope` before D1, including GET. There is no reopen and no delete. Maintenance writes are `maintenance_item_events`, not `team_write_log`.
+The read token can GET those routes. Any other method is `403` `read_only_token`. The expense, payout, and ops payout tokens are `403` `maintenance_token_scope` before D1, including GET. There is no reopen and no delete. Maintenance writes are `maintenance_item_events`, not `team_write_log`. Team tokens cannot upload or remove maintenance files.
 
-MCP tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
+MCP tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_list_maintenance_files`, `panam_download_maintenance_file`, `panam_get_maintenance_approval`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
+
+## Expense approvals (read-only)
+
+`GET /api/portal/team/expense-approvals?status=pending` lists pending manager expense requests and pending agent batch lines. Each row has `kind`, `id`, `itemId`, `carId`, `car`, `ownerId`, `amountCents`, `stage`, and `submittedAt`. No owner name or email. Full, read, and expense tokens. POST/PATCH/DELETE answer 405. There is no team approve or decline route.
+
+MCP tool: `panam_list_expense_approvals`.
 
 `panam_add_maintenance` takes optional `assigned_manager_id`, `due_date` and `vendor`, and `estimate_cents` may be 0 (never negative). `panam_update_maintenance` leaves omitted fields unchanged; to remove a value, name it in `clear` (for example `clear=["assigned_manager_id"]` to unassign, or `["due_date", "vendor", "blocked_reason"]`), which sends `null` for those fields.
 

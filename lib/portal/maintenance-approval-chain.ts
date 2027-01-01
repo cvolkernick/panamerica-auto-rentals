@@ -161,6 +161,20 @@ async function runBatch(db: PortalD1, statements: D1Prepared[]): Promise<unknown
 const ROUND_COLS =
   "id, item_id, revision, estimate_cents, owner_id, status, submitted_by, owner_decided_by, owner_decided_at, admin_decided_by, admin_decided_at, decline_reason, created_at";
 
+export async function loadApprovalRounds(db: PortalD1, itemId: number): Promise<ApprovalRoundRow[]> {
+  try {
+    return (
+      await db
+        .prepare(`SELECT ${ROUND_COLS} FROM maintenance_approval_rounds WHERE item_id = ? ORDER BY revision ASC`)
+        .bind(itemId)
+        .all<ApprovalRoundRow>()
+    ).results;
+  } catch (error) {
+    if (isMissingApprovalChainSchema(error)) return [];
+    throw error;
+  }
+}
+
 export async function loadLatestRound(
   db: PortalD1,
   itemId: number
