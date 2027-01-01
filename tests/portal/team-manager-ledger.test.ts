@@ -254,6 +254,47 @@ describe("team manager ledger reads", () => {
     assert.equal(redactTeamText("ok"), "ok");
   });
 
+  test("redaction masks grouped account numbers but keeps dates, money, and short IDs", async () => {
+    const cases: [string, string][] = [
+      ["Account 1234 5678 9012", "Account [redacted]"],
+      ["Account 1234-5678", "Account [redacted]"],
+      ["Account 0012  3456", "Account [redacted]"],
+      ["2027-01-01 1234-5678", "2027-01-01 [redacted]"],
+      ["Payment $25.00 to 9876 5432 on 2027-01-02", "Payment $25.00 to [redacted] on 2027-01-02"],
+    ];
+    for (const [input, expected] of cases) assert.equal(redactTeamText(input), expected, input);
+
+    const unchanged = [
+      "2027-01-01",
+      "Maintenance · expense date 2027-01-01 · oil change",
+      "2027-01-01 - 2027-01-03",
+      "01-02-2027",
+      "$1,234.56 and $803.00",
+      "1234.56 - 2500.75",
+      "Expense #36, car 11, ref 1234 567",
+      "Trip 12-34",
+      "Share for 2026-12",
+    ];
+    for (const input of unchanged) assert.equal(redactTeamText(input), input, input);
+
+    const w = await seedWorld();
+    await w.db
+      .prepare(
+        "INSERT INTO manager_reimbursements (manager_id, date, amount_cents, description, status, created_by) VALUES (?, ?, 200, ?, 'approved', 1)"
+      )
+      .bind(w.managerId, w.today, "Repair 2027-01-01 $120.50 account 1234 5678 9012")
+      .run();
+    await w.db
+      .prepare("INSERT INTO manager_payouts (manager_id, date, amount_cents, note, created_by) VALUES (?, ?, 50, ?, 1)")
+      .bind(w.managerId, w.today, "Wire 1234-5678 ref 36")
+      .run();
+    const ledger = await team(w.admin, READ, "GET", "/managers/" + w.managerId + "/ledger");
+    assert.equal(ledger.status, 200, ledger.text);
+    const descriptions = (ledger.data!.entries as any[]).map((entry) => entry.description);
+    assert.ok(descriptions.includes("Repair 2027-01-01 $120.50 account [redacted]"));
+    assert.ok(descriptions.includes("Wire [redacted] ref 36"));
+  });
+
   test("declined, pending, pre-start, and future-dated rows stay off the running balance", async () => {
     const w = await seedWorld();
     const before = await team(w.admin, FULL, "GET", `/managers/${w.managerId}/ledger`);

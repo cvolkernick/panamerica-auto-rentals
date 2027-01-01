@@ -17,9 +17,35 @@ export function noteLooksLikePii(note: string | null | undefined): boolean {
   return EMAIL_LIKE.test(note) || PHONE_LIKE.test(note);
 }
 
+const GROUPED_DIGITS = /\d+(?:[ -]+\d+)+/g;
+// Keep dates and monetary amounts separate from neighboring digit groups.
+const DATE_OR_MONEY = new RegExp(
+  [
+    /(?<![\d-])\d{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])(?![\d-])/.source,
+    /(?<![\d/-])(?:0?[1-9]|1[0-2])-(?:0?[1-9]|[12]\d|3[01])-\d{4}(?![\d/-])/.source,
+    /(?<![\d.])\$\s?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?(?!\d)/.source,
+    /(?<![\d.])(?:\d{1,3}(?:,\d{3})+|\d+)\.\d{2}(?!\d)/.source,
+  ].join("|"),
+  "g"
+);
+
 /** Mask emails, phone numbers, and account-like digit runs in team-visible free text. */
 export function redactTeamText(text: string): string {
-  return text.replace(EMAIL_GLOBAL, "[redacted]").replace(PHONE_GLOBAL, "[redacted]").replace(ACCOUNT_DIGITS, "[redacted]");
+  const withoutEmails = text.replace(EMAIL_GLOBAL, "[redacted]");
+  const maskDigits = (part: string): string =>
+    part
+      .replace(GROUPED_DIGITS, (match) => (match.replace(/[^0-9]/g, "").length >= 8 ? "[redacted]" : match))
+      .replace(PHONE_GLOBAL, "[redacted]")
+      .replace(ACCOUNT_DIGITS, "[redacted]");
+
+  let result = "";
+  let last = 0;
+  for (const match of withoutEmails.matchAll(DATE_OR_MONEY)) {
+    const start = match.index ?? 0;
+    result += maskDigits(withoutEmails.slice(last, start)) + match[0];
+    last = start + match[0].length;
+  }
+  return result + maskDigits(withoutEmails.slice(last));
 }
 
 export function expenseGuard(value: Partial<ExpenseWrite>): FieldErrors | null {
