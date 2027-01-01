@@ -816,7 +816,32 @@ def test_maintenance_tools_are_registered():
         "panam_list_maintenance", "panam_get_maintenance", "panam_add_maintenance",
         "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
         "panam_unlink_maintenance",
+        "panam_list_maintenance_files", "panam_download_maintenance_file",
+        "panam_get_maintenance_approval", "panam_list_expense_approvals",
     } <= names
+
+
+def test_list_maintenance_files_and_approval_paths():
+    seen = []
+    pm.list_maintenance_files(45, transport=_transport(body={"files": []}, seen=seen))
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/maintenance/45/files"
+    pm.get_maintenance_approval(45, transport=_transport(body={"revision": 1}, seen=seen))
+    assert seen[1].url.path == "/api/portal/team/maintenance/45/approval"
+    pm.list_expense_approvals(transport=_transport(body={"approvals": []}, seen=seen))
+    assert seen[2].url.path == "/api/portal/team/expense-approvals"
+    pm.list_expense_approvals("pending", transport=_transport(body={"approvals": []}, seen=seen))
+    assert seen[3].url.params["status"] == "pending"
+
+
+def test_download_maintenance_file_saves_a_new_file(tmp_path):
+    seen = []
+    target = tmp_path / "invoice.pdf"
+    out = pm.download_maintenance_file(45, 13, str(target), transport=_bytes_transport(PDF_BYTES, seen=seen))
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/maintenance/45/files/13"
+    assert target.read_bytes() == PDF_BYTES
+    assert out == {"path": str(target), "contentType": "application/pdf", "sizeBytes": len(PDF_BYTES)}
 
 
 

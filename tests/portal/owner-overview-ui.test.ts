@@ -15,6 +15,7 @@ import { metadata } from "../../app/owner/overview/page";
 import { OwnerAppShell, OwnerMonthPicker } from "../../components/portal/owner-app-shell";
 import type { OwnerOverviewJson } from "../../lib/portal/owner-analytics-json";
 import { axisLabel, chartGeometry, niceStep } from "../../lib/portal/owner-overview-chart";
+import { formatMonthLabel, todayEastern } from "../../lib/portal/ledger";
 import { call } from "./support";
 import { addExpense, as, OWNER_A, OWNER_C, seed, SENTINELS } from "./owner-analytics-fixture";
 
@@ -129,10 +130,12 @@ describe("owner overview: rendered view", () => {
   });
 
   test("AC2: an open month says figures through today and shows deltas against the prior month", async () => {
-    const { data } = await overview("2026-12");
+    const month = todayEastern().slice(0, 7);
+    const { data } = await overview(month);
     const html = render(data);
-    assert.match(html, /December 2026 is in progress: figures through today/);
-    assert.ok(html.includes("vs Nov"));
+    assert.equal(data.open, true);
+    assert.match(html, new RegExp(`${formatMonthLabel(month)} is in progress: figures through today`));
+    assert.ok(data.previous);
     assert.ok(!html.includes("— no prior month"));
   });
 
