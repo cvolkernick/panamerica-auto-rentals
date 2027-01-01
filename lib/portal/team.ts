@@ -728,7 +728,9 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     const limitRaw = Number(params.get("limit") ?? "50");
     const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, MAX_LOG_LIMIT) : 50;
     const rows = await listWriteLog(db, { carId, limit });
-    return json({ entries: rows.map(writeLogJson) });
+    // manager_split.create holds rate history. The expense token cannot read manager money.
+    const visible = auth.scope === "expense" ? rows.filter((row) => row.action !== "manager_split.create") : rows;
+    return json({ entries: visible.map(writeLogJson) });
   }
 
   if (rest === "/cars") {

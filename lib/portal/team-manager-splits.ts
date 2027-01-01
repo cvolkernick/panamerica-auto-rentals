@@ -17,8 +17,8 @@ import { todayEastern } from "./ledger";
 import { getManager, isRealDate, MAX_SHARE_BPS } from "./managers";
 import { nextMonth } from "./statement";
 import { listLocks } from "./statement-locks";
-import { noteLooksLikePii } from "./team-guard";
-import { runLogged, teamActorId, writeLogStatement } from "./team-store";
+import { noteLooksLikePii, redactTeamText } from "./team-guard";
+import { teamActorId } from "./team-store";
 
 type TeamSplitScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
@@ -85,13 +85,18 @@ export function isTeamManagerSplitPath(rest: string): boolean {
   return SPLITS_REST.test(rest);
 }
 
+function redactOrNull(value: string | null): string | null {
+  return value == null ? null : redactTeamText(value);
+}
+
 export function splitJson(row: SplitHistoryRow) {
+  const actor = row.actor && row.actor.trim() ? row.actor : `admin:${Number(row.created_by)}`;
   return {
     rate: Number(row.share_bps),
     effectiveDate: row.effective_from,
     createdAt: row.created_at,
-    actor: row.actor && row.actor.trim() ? row.actor : `admin:${Number(row.created_by)}`,
-    note: row.note,
+    actor: redactTeamText(actor),
+    note: redactOrNull(row.note),
   };
 }
 
@@ -100,8 +105,7 @@ export function parseSplitCreate(body: unknown): { ok: true; value: SplitWrite }
   const fields: Record<string, string> = {};
   let rateBps: number | undefined;
   if (typeof body.rateBps === "number") rateBps = body.rateBps;
-  else if (typeof body.rateBps === "string" && /^\d+$/.test(body.rateBps.trim())) rateBps = Number(body.rateBps.trim());
-  else fields.rateBps = "Enter the rate as whole basis points (5000 = 50%).";
+  else fields.rateBps = "Enter the rate as a JSON integer of basis points (5000 = 50%).";
   if (rateBps !== undefined && (!Number.isSafeInteger(rateBps) || rateBps < 0 || rateBps > MAX_SHARE_BPS)) {
     fields.rateBps = "Use 0 to 10000 basis points (0% to 100%).";
     rateBps = undefined;
@@ -198,6 +202,54 @@ async function historyJson(db: PortalD1, managerId: number) {
   return { managerId, splits: rows.map(splitJson) };
 }
 
+type PrepaidWarning = { tripCount: number; months: string[]; detail: string };
+
+/** Trips starting on or after the new rate whose deposits already landed in an earlier month. */
+async function prepaidDepositWarning(db: PortalD1, managerId: number, effectiveDate: string): Promise<PrepaidWarning | null> {
+  try {
+    const result = await db
+      .prepare(
+        `SELECT DISTINCT substr(p.deposit_date, 1, 7) AS month, t.id AS trip_id
+           FROM trips t
+           JOIN car_manager_assignments a
+             ON a.car_id = t.car_id AND a.manager_id = ?
+            AND t.start_date >= a.start_date
+            AND (a.end_date IS NULL OR t.start_date < a.end_date)
+           JOIN wheelbase_payments p
+             ON t.platform = 'wheelbase' AND p.booking_id = t.external_trip_id
+          WHERE t.start_date >= ?
+            AND p.deposit_date IS NOT NULL
+            AND substr(p.deposit_date, 1, 7) < substr(?, 1, 7)
+          ORDER BY month, trip_id`
+      )
+      .bind(managerId, effectiveDate, effectiveDate)
+      .all<{ month: string; trip_id: number }>();
+    if (result.results.length === 0) return null;
+    const tripIds = new Set(result.results.map((row) => Number(row.trip_id)));
+    const months = [...new Set(result.results.map((row) => row.month))].sort();
+    return {
+      tripCount: tripIds.size,
+      months,
+      detail:
+        `${tripIds.size} trip${tripIds.size === 1 ? "" : "s"} starting on or after ${effectiveDate} already ${tripIds.size === 1 ? "has" : "have"} deposits in ${months.join(", ")}. Those earlier-month statement amounts will shift, or land as an adjustment if that month is locked.`,
+    };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/no such table:\s*(main\.)?wheelbase_payments/i.test(message)) return null;
+    throw error;
+  }
+}
+
+function changesOf(result: unknown): number {
+  const meta = (result as { meta?: { changes?: unknown } } | null)?.meta;
+  return Number(meta?.changes ?? 0);
+}
+
+function lastIdOf(result: unknown): number {
+  const meta = (result as { meta?: { last_row_id?: unknown } } | null)?.meta;
+  return Number(meta?.last_row_id ?? 0);
+}
+
 async function postSplit(request: Request, db: PortalD1, managerId: number, agent: string): Promise<Response> {
   if (!(await splitSchemaReady(db))) return migrationPending();
   const body = await readJson(request);
@@ -223,34 +275,65 @@ async function postSplit(request: Request, db: PortalD1, managerId: number, agen
   const actorId = await teamActorId(db);
   if (actorId === null) return json({ error: "server_error" }, 500);
 
+  const warning = await prepaidDepositWarning(db, managerId, parsed.value.effectiveDate);
   const before = { managerId, splits: rows.map(splitJson) };
   const afterSplit = {
     rate: parsed.value.rateBps,
     effectiveDate: parsed.value.effectiveDate,
-    actor: agent,
-    note: parsed.value.note,
+    actor: redactTeamText(agent),
+    note: redactTeamText(parsed.value.note),
   };
+  if (typeof db.batch !== "function") throw new Error("d1_batch_unavailable");
   try {
-    const ids = await runLogged(
-      db,
+    // The latest-rate check is inside the INSERT, so two writers cannot both append.
+    // The audit row is written only when that INSERT changed a row.
+    const results = await db.batch([
       db
         .prepare(
           `INSERT INTO manager_share_rates (manager_id, share_bps, effective_from, created_by, note, actor)
-           VALUES (?, ?, ?, ?, ?, ?)`
+           SELECT ?, ?, ?, ?, ?, ?
+            WHERE NOT EXISTS (
+              SELECT 1 FROM manager_share_rates WHERE manager_id = ? AND effective_from >= ?
+            )`
         )
-        .bind(managerId, parsed.value.rateBps, parsed.value.effectiveDate, actorId, parsed.value.note, agent),
-      writeLogStatement(db, {
-        agentName: agent,
-        action: "manager_split.create",
-        carId: null,
-        entityId: "last_insert",
-        before,
-        after: { managerId, split: afterSplit, note: parsed.value.note },
-      })
-    );
-    const created = (await listSplitRows(db, managerId)).find((row) => Number(row.id) === ids[0]);
+        .bind(
+          managerId,
+          parsed.value.rateBps,
+          parsed.value.effectiveDate,
+          actorId,
+          parsed.value.note,
+          agent,
+          managerId,
+          parsed.value.effectiveDate
+        ),
+      db
+        .prepare(
+          `INSERT INTO team_write_log (agent_name, action, car_id, entity_id, before_json, after_json)
+           SELECT ?, 'manager_split.create', NULL, last_insert_rowid(), ?, ?
+            WHERE changes() = 1`
+        )
+        .bind(agent, JSON.stringify(before), JSON.stringify({ managerId, split: afterSplit, note: afterSplit.note })),
+    ]);
+    if (changesOf(results[0]) !== 1) {
+      const again = (await listSplitRows(db, managerId)).find(
+        (row) => Number(row.share_bps) === parsed.value.rateBps && row.effective_from === parsed.value.effectiveDate
+      );
+      if (again) return json({ managerId, split: splitJson(again), unchanged: true, ...(warning ? { warning } : {}) });
+      return json(
+        {
+          error: "conflict",
+          reason: "rate_changed",
+          fields: { effectiveDate: "A later rate was saved first. Reload the split history and try again." },
+        },
+        409
+      );
+    }
+    const created = (await listSplitRows(db, managerId)).find((row) => Number(row.id) === lastIdOf(results[0]));
     if (!created) return json({ error: "server_error" }, 500);
-    return json({ managerId, split: splitJson(created), writeLogId: ids[1] }, 201);
+    return json(
+      { managerId, split: splitJson(created), writeLogId: lastIdOf(results[1]), ...(warning ? { warning } : {}) },
+      201
+    );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/UNIQUE/i.test(message)) {
@@ -258,7 +341,14 @@ async function postSplit(request: Request, db: PortalD1, managerId: number, agen
         (row) => Number(row.share_bps) === parsed.value.rateBps && row.effective_from === parsed.value.effectiveDate
       );
       if (again) return json({ managerId, split: splitJson(again), unchanged: true });
-      return validationError({ effectiveDate: `A rate already starts on ${parsed.value.effectiveDate}.` });
+      return json(
+        {
+          error: "conflict",
+          reason: "rate_changed",
+          fields: { effectiveDate: `A rate already starts on ${parsed.value.effectiveDate}.` },
+        },
+        409
+      );
     }
     if (isMissingSplitColumn(error) || isMissingSplitLog(error)) return migrationPending();
     throw error;
