@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { afterEach, describe, test } from "node:test";
 
 import { handlePortal } from "../../lib/portal/handler";
 import type { PortalEnv } from "../../lib/portal/env";
+import {
+  setEmailTransportOverride,
+  type EmailMessage,
+  type EmailSendResult,
+  type EmailTransport,
+} from "../../lib/portal/notifications/transport";
 import type { MaintenanceDetailJson, MaintenanceItemJson } from "../../lib/portal/types";
 import { createMemoryD1, type MemoryD1 } from "./memory-d1";
 import { assignManager, moneyCounts, portalEnv, seedCar, seedManager, seedOwner } from "./maintenance-fixture";
@@ -10,6 +16,20 @@ import { call } from "./support";
 
 const FULL_TOKEN = "team-full-token-0123456789abcdef0123456789";
 const REASON = "Owner approved this estimate outside the portal.";
+
+class MockTransport implements EmailTransport {
+  readonly name = "mock";
+  readonly configured = true;
+  sent: EmailMessage[] = [];
+  async send(message: EmailMessage): Promise<EmailSendResult> {
+    this.sent.push(message);
+    return { ok: true, id: "msg_" + this.sent.length };
+  }
+}
+
+afterEach(() => {
+  setEmailTransportOverride(null);
+});
 
 type JsonObj = Record<string, unknown>;
 
@@ -218,5 +238,142 @@ describe("admin owner-step override", () => {
     });
     assert.equal(stale.status, 409);
     assert.equal(stale.data?.reason, "stale_revision");
+  });
+
+  test("multiline reasons are accepted after whitespace is collapsed", async () => {
+    const w = await seedWorld();
+    const item = await pendingOwnerItem(w);
+    const overridden = await call(
+      w.admin,
+      "POST",
+      `/api/portal/admin/maintenance/${item.id}/override-owner-approval`,
+      { revision: item.revision, reason: "Owner approved\nthis estimate outside the portal." }
+    );
+    assert.equal(overridden.status, 200, overridden.text);
+    const detail = await call(w.admin, "GET", `/api/portal/admin/maintenance/${item.id}`);
+    const events = (detail.data as unknown as MaintenanceDetailJson).events;
+    const overrideEvent = events.find((event) => event.changes && "ownerStepOverrideReason" in event.changes);
+    assert.deepEqual(overrideEvent?.changes?.ownerStepOverrideReason, [
+      null,
+      "Owner approved this estimate outside the portal.",
+    ]);
+  });
+
+  test("two concurrent overrides write exactly one success and one audit event", async () => {
+    const w = await seedWorld();
+    const item = await pendingOwnerItem(w);
+    const path = `/api/portal/admin/maintenance/${item.id}/override-owner-approval`;
+    const payload = { revision: item.revision, reason: REASON };
+    const [first, second] = await Promise.all([
+      call(w.admin, "POST", path, payload),
+      call(w.admin, "POST", path, payload),
+    ]);
+    const statuses = [first.status, second.status].sort();
+    assert.deepEqual(statuses, [200, 409]);
+    const events = await w.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM maintenance_item_events WHERE item_id = ? AND changes LIKE '%owner_step_overridden%'"
+      )
+      .bind(item.id)
+      .first<{ n: number }>();
+    assert.equal(Number(events?.n ?? 0), 1);
+    const round = await w.db
+      .prepare("SELECT status FROM maintenance_approval_rounds WHERE item_id = ?")
+      .bind(item.id)
+      .first<{ status: string }>();
+    assert.equal(round?.status, "pending_admin");
+  });
+
+  test("item changed between read and write returns 409 and writes nothing", async () => {
+    const w = await seedWorld();
+    const item = await pendingOwnerItem(w);
+    const originalBatch = w.db.batch!.bind(w.db);
+    let bumped = false;
+    w.db.batch = async (statements) => {
+      if (!bumped) {
+        bumped = true;
+        await w.db
+          .prepare("UPDATE maintenance_items SET version = version + 1 WHERE id = ?")
+          .bind(item.id)
+          .run();
+      }
+      return originalBatch(statements);
+    };
+    const overridden = await call(
+      w.admin,
+      "POST",
+      `/api/portal/admin/maintenance/${item.id}/override-owner-approval`,
+      { revision: item.revision, reason: REASON }
+    );
+    assert.equal(overridden.status, 409, overridden.text);
+    const round = await w.db
+      .prepare("SELECT status, owner_decided_at FROM maintenance_approval_rounds WHERE item_id = ?")
+      .bind(item.id)
+      .first<{ status: string; owner_decided_at: string | null }>();
+    assert.equal(round?.status, "pending_owner");
+    assert.equal(round?.owner_decided_at, null);
+    const events = await w.db
+      .prepare(
+        "SELECT COUNT(*) AS n FROM maintenance_item_events WHERE item_id = ? AND changes LIKE '%owner_step_overridden%'"
+      )
+      .bind(item.id)
+      .first<{ n: number }>();
+    assert.equal(Number(events?.n ?? 0), 0);
+  });
+
+  test("override admin email says the owner step was overridden and includes the reason", async () => {
+    const mock = new MockTransport();
+    setEmailTransportOverride(mock);
+    const w = await seedWorld();
+    const item = await pendingOwnerItem(w);
+    mock.sent = [];
+    const overridden = await call(
+      w.admin,
+      "POST",
+      `/api/portal/admin/maintenance/${item.id}/override-owner-approval`,
+      { revision: item.revision, reason: REASON }
+    );
+    assert.equal(overridden.status, 200, overridden.text);
+    assert.equal(mock.sent.length, 1);
+    assert.match(mock.sent[0].text, /admin overrode the owner approval step/i);
+    assert.match(mock.sent[0].text, new RegExp(REASON.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.doesNotMatch(mock.sent[0].text, /The owner approved this maintenance estimate/);
+  });
+
+  test("final admin approval does not ask for a new reimbursement when an expense is already linked", async () => {
+    const mock = new MockTransport();
+    setEmailTransportOverride(mock);
+    const w = await seedWorld();
+    const item = await pendingOwnerItem(w);
+    const expense = await call(w.admin, "POST", `/api/portal/admin/cars/${w.carId}/expenses`, {
+      entryDate: "2026-12-15",
+      category: "maintenance",
+      amountCents: 80300,
+      note: "Already logged shop invoice",
+    });
+    assert.equal(expense.status, 201, expense.text);
+    const expenseId = (expense.data?.expense as { id: number }).id;
+    const linked = await call(w.admin, "POST", `/api/portal/admin/maintenance/${item.id}/links`, {
+      linkType: "expense",
+      targetId: expenseId,
+      documentKind: "invoice",
+    });
+    assert.equal(linked.status, 201, linked.text);
+    const overridden = await call(
+      w.admin,
+      "POST",
+      `/api/portal/admin/maintenance/${item.id}/override-owner-approval`,
+      { revision: item.revision, reason: REASON }
+    );
+    assert.equal(overridden.status, 200, overridden.text);
+    mock.sent = [];
+    const approved = await call(w.admin, "POST", `/api/portal/admin/maintenance/${item.id}/approve`, {
+      revision: item.revision,
+    });
+    assert.equal(approved.status, 200, approved.text);
+    assert.equal(mock.sent.length, 1);
+    assert.equal(mock.sent[0].to, "manny@example.com");
+    assert.match(mock.sent[0].text, /expense is already linked/i);
+    assert.doesNotMatch(mock.sent[0].text, /submit your reimbursement/i);
   });
 });

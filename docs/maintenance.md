@@ -180,13 +180,15 @@ Admin (admin session; otherwise `403` `not_admin`, signed out `401`):
 
 ### Admin override of a stuck owner step
 
-Admin session only (`403` `not_admin` for a signed-in non-admin; `401` signed out). Team tokens, managers, and owners cannot call it. Body: `{ revision, reason }`. `reason` is required, trimmed, 10–500 characters, and refused when it looks like an email or phone number.
+Admin session only (`403` `not_admin` for a signed-in non-admin; `401` signed out). Team tokens, managers, and owners cannot call it. Body: `{ revision, reason }`. `reason` is required. Newlines and other whitespace are collapsed, then the result must be 10–500 characters, and it is refused when it looks like an email or phone number.
 
 Applies only to the current revision. If that round is not `pending_owner`, the route answers `409` `not_pending_owner` and writes nothing. A stale revision is `409` `stale_revision`.
 
 On success the round moves `pending_owner` → `pending_admin`, the same next state as a real owner approval. `owner_decided_by` is the acting admin and `owner_decided_at` is the server clock (required by the 0052 CHECK before `pending_admin`). The item version increments. One `maintenance_item_events` row is written with action `update` and changes `approvalStatus`, `ownerStepOverride` (`owner_step_overridden`), `ownerStepOverrideReason`, and `ownerStepOverriddenBy`. Item GET returns that event in `events`. `team_write_log` is not used.
 
-The override does **not** insert an expense, ledger row, reimbursement, or link, and it does not call `onOwnerMaintenanceApproved`. After commit it sends the same admin email as a real owner approval (`maintenance.admin_approval_requested`). Admin still has to approve the estimate before work can start or complete.
+The round update, item version bump, and audit event run in one D1 batch. The round update also requires the item to still be open and at the version read for this request. If any of those three writes does not change exactly one row, the batch rolls back and the route returns `409`.
+
+The override does **not** insert an expense, ledger row, reimbursement, or link, and it does not call `onOwnerMaintenanceApproved`. After commit it emails admins that an admin overrode the owner step, and includes the reason. Admin still has to approve the estimate before work can start or complete. When that later admin approval emails the manager, and the item already has an active linked expense, the email says the expense is already linked and does not ask for a new reimbursement.
 
 No new migration. The existing `maintenance_approval_rounds` and `maintenance_item_events` tables are reused. On the item detail, an admin sees **Override owner approval** while the current round is `pending_owner`. Managers and owners do not.
 

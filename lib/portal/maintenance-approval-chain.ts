@@ -20,6 +20,7 @@ import {
   buildMaintenanceEvent,
   isOpenStatus,
   maintenanceCarLabel,
+  OPEN_MAINTENANCE_STATUSES,
   type MaintenanceActor,
   type MaintenanceCategory,
   type MaintenanceImpact,
@@ -581,8 +582,11 @@ export function parseOwnerStepOverride(
   if (typeof body.reason !== "string" || body.reason.trim().length === 0) {
     fields.reason = "A reason is required to override owner approval.";
   } else {
-    reason = body.reason.trim();
-    if (reason.length < OWNER_STEP_OVERRIDE_REASON_MIN) {
+    // Textareas send newlines. Collapse all whitespace so the audit JSON stays a single line.
+    reason = body.reason.replace(/\s+/g, " ").trim();
+    if (reason.length === 0) {
+      fields.reason = "A reason is required to override owner approval.";
+    } else if (reason.length < OWNER_STEP_OVERRIDE_REASON_MIN) {
       fields.reason = `Enter a reason of at least ${OWNER_STEP_OVERRIDE_REASON_MIN} characters.`;
     } else if (reason.length > OWNER_STEP_OVERRIDE_REASON_MAX) {
       fields.reason = `Keep the override reason at ${OWNER_STEP_OVERRIDE_REASON_MAX} characters or fewer.`;
@@ -1081,58 +1085,134 @@ async function overrideOwnerApproval(
   if (!built.ok) return json({ error: "conflict", reason: built.reason }, 409);
 
   const nextVersion = built.event.stamp.version;
-  const results = await runBatch(db, [
-    db
-      .prepare(
-        `UPDATE maintenance_approval_rounds
-            SET status = 'pending_admin', owner_decided_by = ?, owner_decided_at = ?
-          WHERE id = ? AND revision = ? AND status = 'pending_owner'`
-      )
-      .bind(actorId, now, Number(round.id), parsed.revision),
-    db
-      .prepare(
-        `UPDATE maintenance_items
-            SET version = ?, updated_at = ?, updated_by = ?
-          WHERE id = ? AND version = ?
-            AND EXISTS (SELECT 1 FROM maintenance_approval_rounds WHERE id = ? AND status = 'pending_admin')`
-      )
-      .bind(nextVersion, built.event.stamp.at, actorId, itemId, Number(item.version), Number(round.id)),
-    db
-      .prepare(
-        `INSERT INTO maintenance_item_events
-           (item_id, car_id, at, actor_type, actor_user_id, actor_manager_id, agent_name, token_scope,
-            action, from_status, to_status, changes, note_text, link_id)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
-          WHERE EXISTS (SELECT 1 FROM maintenance_items WHERE id = ? AND version = ?)`
-      )
-      .bind(
-        built.event.itemId,
-        built.event.carId,
-        built.event.at,
-        built.event.actorType,
-        built.event.actorUserId,
-        built.event.actorManagerId,
-        built.event.agentName,
-        built.event.tokenScope,
-        built.event.action,
-        built.event.fromStatus,
-        built.event.toStatus,
-        built.event.changesJson,
-        built.event.noteText,
-        built.event.linkId,
-        itemId,
-        nextVersion
-      ),
-  ]);
-
-  const roundChanges = Number((results[0] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
-  if (roundChanges !== 1) {
+  const stamp = built.event.stamp.at;
+  const openList = OPEN_MAINTENANCE_STATUSES.map((status) => `'${status}'`).join(", ");
+  let results: unknown[];
+  try {
+    results = await runBatch(db, [
+      db
+        .prepare(
+          `UPDATE maintenance_approval_rounds
+              SET status = 'pending_admin', owner_decided_by = ?, owner_decided_at = ?
+            WHERE id = ? AND revision = ? AND status = 'pending_owner'
+              AND EXISTS (
+                SELECT 1 FROM maintenance_items
+                 WHERE id = ? AND version = ? AND status IN (${openList})
+              )`
+        )
+        .bind(actorId, stamp, Number(round.id), parsed.revision, itemId, Number(item.version)),
+      db
+        .prepare(
+          `UPDATE maintenance_items
+              SET version = ?, updated_at = ?, updated_by = ?
+            WHERE id = ? AND version = ? AND status IN (${openList})
+              AND EXISTS (
+                SELECT 1 FROM maintenance_approval_rounds
+                 WHERE id = ? AND revision = ? AND status = 'pending_admin' AND owner_decided_at = ?
+              )`
+        )
+        .bind(
+          nextVersion,
+          stamp,
+          actorId,
+          itemId,
+          Number(item.version),
+          Number(round.id),
+          parsed.revision,
+          stamp
+        ),
+      db
+        .prepare(
+          `INSERT INTO maintenance_item_events
+             (item_id, car_id, at, actor_type, actor_user_id, actor_manager_id, agent_name, token_scope,
+              action, from_status, to_status, changes, note_text, link_id)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+            WHERE EXISTS (
+                    SELECT 1 FROM maintenance_items
+                     WHERE id = ? AND version = ? AND updated_at = ? AND updated_by = ?
+                  )
+              AND EXISTS (
+                    SELECT 1 FROM maintenance_approval_rounds
+                     WHERE id = ? AND revision = ? AND status = 'pending_admin' AND owner_decided_at = ?
+                  )
+              AND NOT EXISTS (
+                    SELECT 1 FROM maintenance_item_events
+                     WHERE item_id = ? AND changes LIKE '%owner_step_overridden%'
+                       AND changes LIKE ?
+                  )`
+        )
+        .bind(
+          built.event.itemId,
+          built.event.carId,
+          built.event.at,
+          built.event.actorType,
+          built.event.actorUserId,
+          built.event.actorManagerId,
+          built.event.agentName,
+          built.event.tokenScope,
+          built.event.action,
+          built.event.fromStatus,
+          built.event.toStatus,
+          built.event.changesJson,
+          built.event.noteText,
+          built.event.linkId,
+          itemId,
+          nextVersion,
+          stamp,
+          actorId,
+          Number(round.id),
+          parsed.revision,
+          stamp,
+          itemId,
+          `%"approvalRevision":[${parsed.revision},${parsed.revision}]%`
+        ),
+      // Abort the D1 transaction unless this stamp landed on the round, item, and event.
+      db
+        .prepare(
+          `INSERT INTO owners (name, email, is_admin)
+           SELECT NULL, NULL, NULL
+            WHERE NOT EXISTS (
+                    SELECT 1 FROM maintenance_items
+                     WHERE id = ? AND version = ? AND updated_at = ? AND updated_by = ?
+                  )
+               OR NOT EXISTS (
+                    SELECT 1 FROM maintenance_approval_rounds
+                     WHERE id = ? AND revision = ? AND status = 'pending_admin' AND owner_decided_at = ?
+                  )
+               OR NOT EXISTS (
+                    SELECT 1 FROM maintenance_item_events
+                     WHERE item_id = ? AND at = ? AND actor_user_id = ? AND action = 'update'
+                       AND changes LIKE '%owner_step_overridden%'
+                  )`
+        )
+        .bind(
+          itemId,
+          nextVersion,
+          stamp,
+          actorId,
+          Number(round.id),
+          parsed.revision,
+          stamp,
+          itemId,
+          stamp,
+          actorId
+        ),
+    ]);
+  } catch {
     return json({ error: "conflict", reason: "already_decided" }, 409);
   }
 
-  // Same post-commit admin email as a real owner approval. No expense, ledger, or payment hook.
+  const changed = (index: number) =>
+    Number((results[index] as { meta?: { changes?: number } } | undefined)?.meta?.changes ?? 0);
+  if (changed(0) !== 1 || changed(1) !== 1 || changed(2) !== 1) {
+    return json({ error: "conflict", reason: "already_decided" }, 409);
+  }
+
+  // Admin email must say the owner step was overridden, not that the owner approved.
   await notifyAdminApprovalRequested(db, env, itemId, {
-    ownerApproved: true,
+    ownerApproved: false,
+    ownerStepOverridden: true,
+    overrideReason: parsed.reason,
     revision: parsed.revision,
   });
 
