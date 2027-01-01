@@ -57,6 +57,10 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_get_business_financials(period?, month?)` | `GET /business-financials` (full or read token only; monthly rollups, no line items) | read |
 | `panam_list_maintenance(status?, priority?, car_id?, ...)` | `GET /maintenance` (full or read token) | read |
 | `panam_get_maintenance(item_id)` | `GET /maintenance/:id` (activity and links) | read |
+| `panam_list_maintenance_files(item_id)` | `GET /maintenance/:id/files` (full or read token) | read |
+| `panam_download_maintenance_file(item_id, file_id, save_to)` | `GET /maintenance/:id/files/:fileId` (full or read token; 404 if not linked) | read |
+| `panam_get_maintenance_approval(item_id)` | `GET /maintenance/:id/approval` (full or read token) | read |
+| `panam_list_expense_approvals(status?)` | `GET /expense-approvals?status=pending` (full, read, or expense token) | read |
 | `panam_add_maintenance(car_id, title, category, ...)` | `POST /cars/:id/maintenance` (full token; does not create an expense) | write |
 | `panam_update_maintenance(item_id, expected_version, ...)` | `PATCH /maintenance/:id` (full token; omitted fields stay; `clear` removes a value) | write |
 | `panam_add_maintenance_note(item_id, text)` | `POST /maintenance/:id/notes` (full token) | write |

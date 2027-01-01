@@ -58,7 +58,10 @@ import { teamActorId } from "./team-store";
 import { canOpenReceipt } from "./receipts";
 import {
   loadMaintenanceItemFiles,
+  loadTeamMaintenanceFiles,
   removeMaintenanceItemFile,
+  streamTeamMaintenanceFile,
+  teamMaintenanceFileJson,
   uploadMaintenanceItemFile,
 } from "./maintenance-files";
 import {
@@ -67,10 +70,12 @@ import {
 } from "./owner-maintenance-approval";
 import {
   APPROVAL_THRESHOLD_CENTS,
+  approvalChainMigrationPending,
   approvalChainSchemaReady,
   buildNewApprovalRoundStatements,
   checkWorkApprovalGate,
   evaluateOverrun,
+  loadApprovalRounds,
   loadCumulativeMaintenanceCostCents,
   loadLatestRound,
   loadLatestRoundsMap,
@@ -210,7 +215,7 @@ function isMaintenancePath(prefix: string, path: string): boolean {
   return (
     path === `${prefix}/maintenance` ||
     new RegExp(
-      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|estimate|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready|files(?:/[1-9]\\d*)?))?$`
+      `^${prefix}/maintenance/[1-9]\\d*(?:/(?:notes|reopen|estimate|approval|links(?:/[1-9]\\d*)?|record-expense|mark-paid-ready|files(?:/[1-9]\\d*)?))?$`
     ).test(path) ||
     new RegExp(`^${prefix}/cars/[1-9]\\d*/maintenance$`).test(path)
   );
@@ -305,7 +310,8 @@ type PathMatch =
   | { kind: "record-expense"; itemId: number }
   | { kind: "mark-paid-ready"; itemId: number }
   | { kind: "files"; itemId: number }
-  | { kind: "file"; itemId: number; attachmentId: number };
+  | { kind: "file"; itemId: number; attachmentId: number }
+  | { kind: "approval"; itemId: number };
 
 function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (path === `${prefix}/maintenance`) return { kind: "list" };
@@ -315,6 +321,8 @@ function matchMaintenancePath(prefix: string, path: string): PathMatch | null {
   if (reopen) return { kind: "reopen", itemId: Number(reopen[1]) };
   const estimate = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/estimate$`).exec(path);
   if (estimate) return { kind: "estimate", itemId: Number(estimate[1]) };
+  const approval = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/approval$`).exec(path);
+  if (approval) return { kind: "approval", itemId: Number(approval[1]) };
   const unlink = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/links/([1-9]\\d*)$`).exec(path);
   if (unlink) return { kind: "unlink", itemId: Number(unlink[1]), linkId: Number(unlink[2]) };
   const links = new RegExp(`^${prefix}/maintenance/([1-9]\\d*)/links$`).exec(path);
@@ -365,6 +373,11 @@ async function dispatch(
     if (method !== "POST") return methodNotAllowed("POST");
     return submitMaintenanceEstimate(request, db, match.itemId, actor, managerCars, env);
   }
+  if (match.kind === "approval") {
+    if (actor.type !== "connector") return json({ error: "not_found" }, 404);
+    if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
+    return getTeamMaintenanceApproval(db, match.itemId);
+  }
   if (match.kind === "links") {
     if (method !== "POST") return methodNotAllowed("POST");
     return linkItem(request, db, match.itemId, actor, managerCars);
@@ -379,8 +392,13 @@ async function dispatch(
     return recordExpense(request, db, match.itemId, actor);
   }
   if (match.kind === "files" || match.kind === "file") {
-    // Uploads and removals are for the admin and manager portals only, never the team connector.
-    if (actor.type === "connector") return json({ error: "not_found" }, 404);
+    if (actor.type === "connector") {
+      // Team tokens may list and stream files already linked to the item. Uploads and removals stay 404.
+      if (method !== "GET" && method !== "HEAD") return json({ error: "not_found" }, 404);
+      if (match.kind === "files") return listTeamMaintenanceFiles(db, match.itemId);
+      if (!env) return json({ error: "not_found" }, 404);
+      return streamTeamMaintenanceFile(env, db, match.itemId, match.attachmentId);
+    }
     if (match.kind === "files") {
       if (method !== "POST") return methodNotAllowed("POST");
       return uploadFileToItem(request, db, match.itemId, actor, managerCars, env);
@@ -468,15 +486,83 @@ async function getItem(
   ]);
   const total = linkedTotalCents(links.map(linkAmount));
   const attached = await loadMaintenanceItemFiles(db, itemId, actor);
+  const files =
+    actor.type === "connector"
+      ? attached.files.map((file) => teamMaintenanceFileJson(itemId, file))
+      : attached.files;
   const body: MaintenanceDetailJson = {
     item: itemJson(row, today, total, round),
     events,
     links,
     linkedTotalCents: total,
-    files: attached.files,
+    files: files as MaintenanceDetailJson["files"],
     filesAvailable: attached.available,
   };
   return json(body);
+}
+
+async function listTeamMaintenanceFiles(db: PortalD1, itemId: number): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row) return json({ error: "not_found" }, 404);
+  const loaded = await loadTeamMaintenanceFiles(db, itemId);
+  return json({ files: loaded.files, filesAvailable: loaded.available });
+}
+
+function ownerStepJson(round: ApprovalRoundRow): { status: string; at: string | null } {
+  if (Number(round.estimate_cents) <= APPROVAL_THRESHOLD_CENTS) return { status: "skipped", at: null };
+  if (round.status === "pending_owner") return { status: "pending", at: null };
+  if (round.owner_decided_at) {
+    const declinedByOwner = round.status === "declined" && round.admin_decided_at === null;
+    return { status: declinedByOwner ? "declined" : "approved", at: round.owner_decided_at };
+  }
+  return { status: "pending", at: null };
+}
+
+function adminStepJson(round: ApprovalRoundRow): { status: string; at: string | null } {
+  if (round.status === "pending_owner") return { status: "waiting_owner", at: null };
+  if (round.status === "pending_admin") return { status: "pending", at: null };
+  if (round.status === "approved") return { status: "approved", at: round.admin_decided_at };
+  if (round.status === "declined" && round.admin_decided_at) return { status: "declined", at: round.admin_decided_at };
+  if (round.status === "declined") return { status: "not_reached", at: null };
+  if (round.status === "superseded") return { status: "superseded", at: round.admin_decided_at };
+  return { status: round.status, at: round.admin_decided_at };
+}
+
+async function getTeamMaintenanceApproval(db: PortalD1, itemId: number): Promise<Response> {
+  const row = await loadItem(db, itemId);
+  if (!row) return json({ error: "not_found" }, 404);
+  if (!(await approvalChainSchemaReady(db))) return approvalChainMigrationPending();
+  const rounds = await loadApprovalRounds(db, itemId);
+  const current = rounds.length > 0 ? rounds[rounds.length - 1] : null;
+  return json({
+    itemId,
+    revision: current ? Number(current.revision) : null,
+    amountCents: current ? Number(current.estimate_cents) : null,
+    submittedAmountCents: current ? Number(current.estimate_cents) : null,
+    stage: current ? current.status : null,
+    submittedAt: current ? current.created_at : null,
+    ownerStep: current ? ownerStepJson(current) : { status: "none", at: null },
+    adminStep: current ? adminStepJson(current) : { status: "none", at: null },
+    current: current
+      ? {
+          revision: Number(current.revision),
+          amountCents: Number(current.estimate_cents),
+          status: current.status,
+          submittedAt: current.created_at,
+          ownerStep: ownerStepJson(current),
+          adminStep: adminStepJson(current),
+        }
+      : null,
+    history: rounds.map((round) => ({
+      revision: Number(round.revision),
+      amountCents: Number(round.estimate_cents),
+      status: round.status,
+      submittedAt: round.created_at,
+      ownerStep: ownerStepJson(round),
+      adminStep: adminStepJson(round),
+      declineReason: round.decline_reason,
+    })),
+  });
 }
 
 /**

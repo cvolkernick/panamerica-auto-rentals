@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2026-12-31",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts + business expense read and edit",
+  updated: "2027-01-01",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -260,6 +260,10 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     summary: "Full token: link an existing expense or request line. Does not create an expense and cannot link a reimbursement.",
   },
   { name: "panam_unlink_maintenance", access: "write", summary: "Full token: soft-unlink a maintenance record. The expense or request line stays." },
+  { name: "panam_list_maintenance_files", access: "read", summary: "List files linked to a maintenance item (id, name, mime, size, uploaded_at). Full or read token." },
+  { name: "panam_download_maintenance_file", access: "read", summary: "Save a file linked to a maintenance item to a new local file. 404 if that file is not linked to the item. Full or read token." },
+  { name: "panam_get_maintenance_approval", access: "read", summary: "Read a maintenance item's current approval revision, amount, owner and admin steps, and revision history. Full or read token." },
+  { name: "panam_list_expense_approvals", access: "read", summary: "Read the pending expense-approvals queue (item, car, owner id, amount, stage, submitted time). Full, read, or expense token." },
 ];
 
 /** Things the connector refuses or does not have. Keep each one true of the current code. */

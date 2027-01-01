@@ -17,10 +17,12 @@ import type { MaintenanceActor } from "./maintenance";
 import {
   MAX_RECEIPT_REQUEST_BYTES,
   discardReceipt,
+  getReceiptFile,
   isMissingSchema,
   maintenanceItemFilesReady,
   readReceiptPart,
   receiptsUnavailable,
+  serveReceiptFile,
   storeReceiptUpload,
   type ReceiptType,
 } from "./receipts";
@@ -102,6 +104,96 @@ export async function loadMaintenanceItemFiles(
     });
   }
   return { files, available: true };
+}
+
+export function teamMaintenanceFileUrl(itemId: number, fileId: number): string {
+  return `/api/portal/team/maintenance/${itemId}/files/${fileId}`;
+}
+
+/** Team list shape: file id plus name, mime, size, uploaded_at, and a team-token download URL. */
+export type TeamMaintenanceFileJson = {
+  id: number;
+  fileId: number;
+  attachmentId: number;
+  name: string;
+  mime: string;
+  type: ReceiptType;
+  size: number;
+  sizeBytes: number;
+  uploaded_at: string;
+  uploadedAt: string;
+  documentKind: MaintenanceFileKind;
+  fileUrl: string;
+};
+
+export function teamMaintenanceFileJson(itemId: number, file: MaintenanceItemFileJson): TeamMaintenanceFileJson {
+  return {
+    id: file.fileId,
+    fileId: file.fileId,
+    attachmentId: file.id,
+    name: file.name,
+    mime: file.type,
+    type: file.type,
+    size: file.sizeBytes,
+    sizeBytes: file.sizeBytes,
+    uploaded_at: file.uploadedAt,
+    uploadedAt: file.uploadedAt,
+    documentKind: file.documentKind,
+    fileUrl: teamMaintenanceFileUrl(itemId, file.fileId),
+  };
+}
+
+export async function loadTeamMaintenanceFiles(
+  db: PortalD1,
+  itemId: number
+): Promise<{ files: TeamMaintenanceFileJson[]; available: boolean }> {
+  const loaded = await loadMaintenanceItemFiles(db, itemId, null);
+  return {
+    files: loaded.files.map((file) => teamMaintenanceFileJson(itemId, file)),
+    available: loaded.available,
+  };
+}
+
+/** True when this file is an active attachment on the item. Soft-removed rows do not count. */
+export async function maintenanceFileLinkedToItem(db: PortalD1, itemId: number, fileId: number): Promise<boolean> {
+  if (!(await maintenanceItemFilesReady(db))) return false;
+  try {
+    const row = await db
+      .prepare(
+        `SELECT 1 AS ok FROM maintenance_item_files
+         WHERE item_id = ? AND file_id = ? AND removed_at IS NULL LIMIT 1`
+      )
+      .bind(itemId, fileId)
+      .first<{ ok: number }>();
+    return Boolean(row);
+  } catch (error) {
+    if (isMissingSchema(error)) return false;
+    throw error;
+  }
+}
+
+/**
+ * Stream one file that is linked to this maintenance item. Unlinked or unknown files are 404.
+ * Callers must already have authenticated a team token.
+ */
+export async function streamTeamMaintenanceFile(
+  env: PortalEnv,
+  db: PortalD1,
+  itemId: number,
+  fileId: number
+): Promise<Response> {
+  const item = await db.prepare(`SELECT id FROM maintenance_items WHERE id = ?`).bind(itemId).first<{ id: number }>();
+  if (!item) return json({ error: "not_found" }, 404);
+  if (!(await maintenanceFileLinkedToItem(db, itemId, fileId))) return json({ error: "not_found" }, 404);
+  let row;
+  try {
+    row = await getReceiptFile(db, fileId);
+  } catch (error) {
+    if (isMissingSchema(error)) return json({ error: "not_found" }, 404);
+    throw error;
+  }
+  if (!row) return json({ error: "not_found" }, 404);
+  return serveReceiptFile(env, row);
 }
 
 /** Active attachments for several items at once (owner approval list). Empty before 0048. */
