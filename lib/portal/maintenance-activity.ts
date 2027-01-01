@@ -73,6 +73,11 @@ const FIELD_LABELS: Record<string, string> = {
   resolutionNote: "Resolution note",
   status: "Status",
   ownerApprovalStatus: "Owner approval",
+  approvalStatus: "Approval status",
+  approvalRevision: "Approval revision",
+  ownerStepOverride: "Owner step override",
+  ownerStepOverrideReason: "Override reason",
+  ownerStepOverriddenBy: "Overridden by admin",
   ownerDeclineReason: "Owner decline reason",
   ownerApprovedAt: "Owner approved",
   ownerDeclinedAt: "Owner declined",
@@ -169,8 +174,11 @@ function formatFieldValue(field: string, value: unknown, ctx: ActivityContext | 
   if (field === "priority") return maintenancePriorityLabel(value);
   if (field === "status") return maintenanceStatusLabel(value);
   if (field === "rentalImpact") return RENTAL_IMPACT_LABELS[String(value)] ?? humanizeToken(String(value));
-  if (field === "ownerApprovalStatus") {
+  if (field === "ownerApprovalStatus" || field === "approvalStatus") {
     return OWNER_APPROVAL_LABELS[value as OwnerApprovalStatus] ?? humanizeToken(String(value));
+  }
+  if (field === "ownerStepOverride") {
+    return value === "owner_step_overridden" ? "Owner step overridden" : String(value);
   }
   if (TIMESTAMP_FIELDS.has(field)) return formatEastern(String(value));
   if (field === "odometerMi") {
@@ -227,7 +235,9 @@ export function activityVerb(event: MaintenanceEventJson): string {
     case "create":
       return "Created item";
     case "update":
+      if (event.changes && "ownerStepOverrideReason" in event.changes) return "Owner step overridden";
       if (event.changes && "ownerApprovalStatus" in event.changes) return "Owner approval updated";
+      if (event.changes && "approvalStatus" in event.changes) return "Estimate approval updated";
       return "Updated item";
     case "status":
       return "Status updated";
@@ -291,7 +301,7 @@ export function formatActivityEvent(event: MaintenanceEventJson, ctx?: ActivityC
       details.push(event.linkId !== null ? `${humanizeToken(what)} #${event.linkId}` : humanizeToken(what));
     }
     for (const [field, raw] of Object.entries(changes)) {
-      if (field === "linkType" || field === "documentKind") continue;
+      if (field === "linkType" || field === "documentKind" || field === "ownerStepOverride") continue;
       const pair = pairOf(raw);
       if (!pair) continue;
       if (field === "status" && (event.action === "status" || event.action === "reopen")) continue;

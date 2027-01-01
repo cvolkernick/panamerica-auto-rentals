@@ -89,7 +89,12 @@ export async function notifyAdminApprovalRequested(
   db: PortalD1,
   env: PortalEnv | null | undefined,
   itemId: number,
-  opts: { ownerApproved: boolean; revision: number }
+  opts: {
+    ownerApproved: boolean;
+    revision: number;
+    ownerStepOverridden?: boolean;
+    overrideReason?: string | null;
+  }
 ): Promise<DispatchSummary | null> {
   let summary: DispatchSummary | null = null;
   await safelyNotify("maintenance.admin_approval_requested", async () => {
@@ -104,6 +109,8 @@ export async function notifyAdminApprovalRequested(
       estimateCents: ctx.estimateCents,
       ownerApproved: opts.ownerApproved,
       revision: opts.revision,
+      ownerStepOverridden: opts.ownerStepOverridden === true,
+      overrideReason: opts.overrideReason ?? null,
     }, admins);
   });
   return summary;
@@ -122,6 +129,14 @@ export async function notifyAdminApprovedGoAhead(
     const targets: Array<NotificationRecipient | null> = ctx.assignedManager
       ? [ctx.assignedManager]
       : await loadAdminRecipients(db, env);
+    const linked = await db
+      .prepare(
+        `SELECT 1 AS ok FROM maintenance_links
+          WHERE item_id = ? AND link_type = 'expense' AND unlinked_at IS NULL
+          LIMIT 1`
+      )
+      .bind(itemId)
+      .first<{ ok: number }>();
     summary = await dispatchNotification(env, "maintenance.admin_approved_go_ahead", {
       itemId: ctx.itemId,
       carLabel: ctx.carLabel,
@@ -129,6 +144,7 @@ export async function notifyAdminApprovedGoAhead(
       description: ctx.description,
       estimateCents: ctx.estimateCents,
       revision,
+      expenseAlreadyLinked: linked !== null,
     }, targets);
   });
   return summary;

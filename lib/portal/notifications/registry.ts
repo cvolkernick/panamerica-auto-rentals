@@ -53,10 +53,13 @@ export type MaintenancePaidReadyPayload = MaintenanceEmailItem;
 export type MaintenanceAdminApprovalRequestedPayload = MaintenanceEmailItem & {
   ownerApproved: boolean;
   revision: number;
+  ownerStepOverridden?: boolean;
+  overrideReason?: string | null;
 };
 
 export type MaintenanceAdminApprovedPayload = MaintenanceEmailItem & {
   revision: number;
+  expenseAlreadyLinked?: boolean;
 };
 
 export type MaintenanceAdminDeclinedPayload = MaintenanceEmailItem & {
@@ -209,12 +212,18 @@ export function registerBuiltInTemplates(): void {
 
   registerNotificationTemplate("maintenance.admin_approval_requested", {
     render(p) {
-      const intro = p.ownerApproved
-        ? ["The owner approved this maintenance estimate. It now needs admin approval before work begins."]
-        : ["A maintenance estimate ($300 or less) was submitted and needs admin approval before work begins."];
+      const intro = p.ownerStepOverridden
+        ? ["An admin overrode the owner approval step for this maintenance estimate. It now needs admin approval before work begins."]
+        : p.ownerApproved
+          ? ["The owner approved this maintenance estimate. It now needs admin approval before work begins."]
+          : ["A maintenance estimate ($300 or less) was submitted and needs admin approval before work begins."];
+      const lines = [...itemLines(p, false), { label: "Revision", value: "#" + p.revision }];
+      if (p.ownerStepOverridden && p.overrideReason) {
+        lines.push({ label: "Override reason", value: p.overrideReason });
+      }
       const rendered = compose(
         intro,
-        [...itemLines(p, false), { label: "Revision", value: "#" + p.revision }],
+        lines,
         ["Approve or decline this estimate from the admin maintenance queue."],
         { label: "Review admin approvals", url: ADMIN_MAINTENANCE_URL }
       );
@@ -227,7 +236,11 @@ export function registerBuiltInTemplates(): void {
       const rendered = compose(
         ["Admin approved this maintenance estimate. You have the go-ahead to start the work."],
         [...itemLines(p, false), { label: "Revision", value: "#" + p.revision }],
-        ["When finished, mark the item completed and submit your reimbursement linked to this item."],
+        [
+          p.expenseAlreadyLinked
+            ? "An expense is already linked to this item. Do not submit a new reimbursement for that linked expense."
+            : "When finished, mark the item completed and submit your reimbursement linked to this item.",
+        ],
         { label: "Open the manager portal", url: MANAGER_PORTAL_URL }
       );
       return { ...rendered, subject: "Go-ahead approved: " + p.title + " for " + p.carLabel };
