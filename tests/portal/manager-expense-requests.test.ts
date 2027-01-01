@@ -3,7 +3,7 @@
  * Declined is stored as status 'rejected' (migration 0016) and returned as "declined".
  */
 import assert from "node:assert/strict";
-import { describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 
 import { handlePortal } from "../../lib/portal/handler";
 import type { PortalEnv } from "../../lib/portal/env";
@@ -14,7 +14,11 @@ import { feeRateBps, managementFeeCents, tripLengthDays } from "../../lib/portal
 import { ownerIncomeOf } from "../../lib/portal/reimbursements";
 import { createMemoryD1 } from "./memory-d1";
 import { adminEnv, assignManager, portalEnv, seedCar, seedManager, seedOwner } from "./maintenance-fixture";
+import { freezeClock, unfreezeClock } from "./freeze-clock";
 import { request, requireDb } from "./support";
+
+before(() => freezeClock());
+after(() => unfreezeClock());
 
 const PDF = () => new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34, 0x0a]);
 

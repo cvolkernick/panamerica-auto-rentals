@@ -44,7 +44,10 @@ describe("Wheelbase Owner Refund sign (2026-12-20 export)", () => {
     const trip = tripOf("17348337");
     // 161.81 + 69.16 - 1.00 - 296.73 + 254.34 = 187.58
     assert.equal(trip.payoutCents, 18758);
-    assert.deepEqual(parseExport().reviewItems, []);
+    assert.equal(
+      parseExport().reviewItems.every((item) => item.externalTripId === "17284424"),
+      true
+    );
     const ownerRefund = trip.payments?.find((p) => p.typeRaw === "Owner Refund");
     assert.equal(ownerRefund?.payoutCents, 25434);
     assert.equal(ownerRefund?.depositDate, "2026-12-17");
@@ -65,6 +68,12 @@ describe("Wheelbase Owner Refund sign (2026-12-20 export)", () => {
     assert.equal(trip.payoutCents, -72);
     assert.equal(trip.countsAsIncome, false);
     assert.equal(trip.payments?.some((p) => p.typeRaw === "Owner Refund"), false);
+    assert.equal(
+      parseExport().reviewItems.some(
+        (item) => item.externalTripId === "17284424" && item.detail.reason === "cancelled_clawback_mismatch"
+      ),
+      true
+    );
   });
 
   test("Refund + Reversal on #17052800 and trips without Owner Refund are unchanged", () => {
