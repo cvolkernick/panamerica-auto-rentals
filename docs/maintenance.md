@@ -174,6 +174,21 @@ Admin (admin session; otherwise `403` `not_admin`, signed out `401`):
 - `POST /api/portal/admin/maintenance/:itemId/links`
 - `DELETE /api/portal/admin/maintenance/:itemId/links/:linkId` (soft unlink)
 - `POST /api/portal/admin/maintenance/:itemId/reopen`
+- `POST /api/portal/admin/maintenance/:itemId/approve` (`{ revision }`)
+- `POST /api/portal/admin/maintenance/:itemId/decline` (`{ revision, reason }`)
+- `POST /api/portal/admin/maintenance/:itemId/override-owner-approval` (`{ revision, reason }`)
+
+### Admin override of a stuck owner step
+
+Admin session only (`403` `not_admin` for a signed-in non-admin; `401` signed out). Team tokens, managers, and owners cannot call it. Body: `{ revision, reason }`. `reason` is required, trimmed, 10–500 characters, and refused when it looks like an email or phone number.
+
+Applies only to the current revision. If that round is not `pending_owner`, the route answers `409` `not_pending_owner` and writes nothing. A stale revision is `409` `stale_revision`.
+
+On success the round moves `pending_owner` → `pending_admin`, the same next state as a real owner approval. `owner_decided_by` is the acting admin and `owner_decided_at` is the server clock (required by the 0052 CHECK before `pending_admin`). The item version increments. One `maintenance_item_events` row is written with action `update` and changes `approvalStatus`, `ownerStepOverride` (`owner_step_overridden`), `ownerStepOverrideReason`, and `ownerStepOverriddenBy`. Item GET returns that event in `events`. `team_write_log` is not used.
+
+The override does **not** insert an expense, ledger row, reimbursement, or link, and it does not call `onOwnerMaintenanceApproved`. After commit it sends the same admin email as a real owner approval (`maintenance.admin_approval_requested`). Admin still has to approve the estimate before work can start or complete.
+
+No new migration. The existing `maintenance_approval_rounds` and `maintenance_item_events` tables are reused. On the item detail, an admin sees **Override owner approval** while the current round is `pending_owner`. Managers and owners do not.
 
 Manager (open assignment only; any other car is `404`, never `403`):
 
@@ -205,6 +220,8 @@ The per-car panel is on the admin car page and inside a manager's current car ca
 An admin, or a manager on a car they currently manage, can edit an existing item: title, category, priority, due date, vendor, assignee, estimate, and rental impact. Save sends `PATCH .../maintenance/:itemId` with `expectedVersion`. A `409` `stale` answer shows "This item was changed by someone else. Reload to see the latest." and a Reload action. A `409` `bad_transition` and field validation errors are shown as plain text. The form keeps what was typed.
 
 The item detail can link an existing `expense` or `expense_request_entry`, and a `manager_reimbursement` where the API already allows it (admin, or a manager linking their own). That is `POST .../links`. Unlink is `DELETE .../links/:linkId` and only clears the pointer. A manager sees Unlink only on a link they added. There is no delete for the item, the event, or the link row.
+
+When the current estimate revision is `pending_owner`, the admin item detail shows **Override owner approval** with a reason textarea and confirm. The control is hidden for managers. Confirm posts `POST /api/portal/admin/maintenance/:itemId/override-owner-approval`. The activity list then shows **Owner step overridden** with the reason.
 
 ## Apply and rollback
 

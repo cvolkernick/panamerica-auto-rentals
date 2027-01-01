@@ -70,6 +70,8 @@ export function MaintenanceDetail({
   const [adminDeclineOpen, setAdminDeclineOpen] = useState(false);
   const [adminDeclineReason, setAdminDeclineReason] = useState("");
   const [adminActionError, setAdminActionError] = useState("");
+  const [ownerOverrideOpen, setOwnerOverrideOpen] = useState(false);
+  const [ownerOverrideReason, setOwnerOverrideReason] = useState("");
   const [seenId, setSeenId] = useState(detail.item.id);
   const [seenVersion, setSeenVersion] = useState(detail.item.version);
   if (seenId !== detail.item.id || seenVersion !== detail.item.version) {
@@ -178,6 +180,32 @@ export function MaintenanceDetail({
     }
     setAdminDeclineOpen(false);
     setAdminDeclineReason("");
+    onChanged();
+  }
+
+  async function adminOverrideOwnerApproval() {
+    const rev = detail.item.approvalRound?.revision;
+    if (!rev) return;
+    const reason = ownerOverrideReason.trim();
+    if (reason.length < 10) {
+      setAdminActionError("Enter a reason of at least 10 characters.");
+      return;
+    }
+    setAdminBusy(true);
+    setAdminActionError("");
+    const result = await portalRequest(
+      `/api/portal/admin/maintenance/${detail.item.id}/override-owner-approval`,
+      { method: "POST", body: { revision: rev, reason } }
+    );
+    setAdminBusy(false);
+    if (!result.ok) {
+      setAdminActionError(
+        result.error?.fields?.reason ?? result.error?.reason ?? "Could not override owner approval."
+      );
+      return;
+    }
+    setOwnerOverrideOpen(false);
+    setOwnerOverrideReason("");
     onChanged();
   }
 
@@ -332,6 +360,71 @@ export function MaintenanceDetail({
                 Submit for reimbursement
               </Link>
             ) : null}
+          </div>
+        ) : null}
+        {actor === "admin" && detail.item.approvalRound?.status === "pending_owner" ? (
+          <div className="grid gap-2 border-t border-white/10 pt-3" data-admin-override-owner-panel>
+            <p className="text-xs text-white/70">
+              Use this only when the owner already approved outside the portal. It records the owner
+              step and sends the estimate to admin approval. It does not create an expense.
+            </p>
+            {!ownerOverrideOpen ? (
+              <Button
+                type="button"
+                variant="outline"
+                className={secondaryButton}
+                disabled={adminBusy}
+                data-admin-override-owner-btn
+                onClick={() => {
+                  setOwnerOverrideOpen(true);
+                  setAdminActionError("");
+                }}
+              >
+                Override owner approval
+              </Button>
+            ) : (
+              <div className="grid gap-2 rounded-md bg-navy p-3 ring-1 ring-white/15">
+                <label
+                  className="font-heading text-xs tracking-[0.14em] text-white/70 uppercase"
+                  htmlFor={`owner-override-reason-${detail.item.id}`}
+                >
+                  Override reason
+                </label>
+                <Textarea
+                  id={`owner-override-reason-${detail.item.id}`}
+                  rows={3}
+                  value={ownerOverrideReason}
+                  onChange={(e) => setOwnerOverrideReason(e.target.value)}
+                  placeholder="Why the owner step can be skipped (at least 10 characters)…"
+                  className={portalInputClass}
+                  data-admin-override-owner-reason
+                />
+                <div className="flex flex-wrap gap-2">
+                  <Button
+                    type="button"
+                    className="h-9 bg-gold px-4 font-heading text-xs font-bold tracking-[0.14em] text-navy uppercase hover:bg-gold/90"
+                    disabled={adminBusy}
+                    data-admin-override-owner-confirm
+                    onClick={() => void adminOverrideOwnerApproval()}
+                  >
+                    {adminBusy ? "Working…" : "Confirm override"}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="h-9 border-white/25 bg-transparent px-4 text-xs text-white"
+                    onClick={() => {
+                      setOwnerOverrideOpen(false);
+                      setOwnerOverrideReason("");
+                      setAdminActionError("");
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              </div>
+            )}
+            {adminActionError ? <p className="text-xs text-red-300">{adminActionError}</p> : null}
           </div>
         ) : null}
         {actor === "admin" && detail.item.approvalRound?.status === "pending_admin" ? (

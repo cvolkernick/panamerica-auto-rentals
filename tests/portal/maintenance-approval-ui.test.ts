@@ -204,6 +204,121 @@ describe("maintenance approval chain UI", () => {
     assert.match(html, /Owner step skipped/);
     assert.match(html, /data-admin-queue-approve="10"/);
   });
+
+  test("admin item detail shows Override owner approval only while pending_owner", () => {
+    const pendingOwnerItem: MaintenanceDetailJson["item"] = {
+      id: 45,
+      carId: 9,
+      carLabel: "2015 Kia Optima · OPT-15",
+      title: "Engine repair",
+      description: null,
+      category: "engine_drivetrain",
+      priority: "p1",
+      rentalImpact: "none",
+      status: "in_progress",
+      assignedManagerId: 2,
+      assigneeName: "Manny Manager",
+      assigneeDrift: false,
+      currentManagerId: 2,
+      currentManagerName: "Manny Manager",
+      needsRecord: false,
+      linkedTotalCents: 80300,
+      createdByUserId: 2,
+      updatedByUserId: 2,
+      ownerApprovedAt: null,
+      ownerDeclinedAt: null,
+      ownerPaymentConfirmedAt: null,
+      blockedReason: null,
+      dueDate: null,
+      scheduledDate: null,
+      vendor: null,
+      estimateCents: 80300,
+      actualCents: null,
+      odometerMi: null,
+      completedDate: null,
+      resolutionNote: null,
+      source: "manager",
+      agentName: null,
+      version: 3,
+      createdAt: "2026-12-20T12:00:00Z",
+      updatedAt: "2026-12-20T12:00:00Z",
+      overdue: false,
+      ownerApprovalStatus: "pending_owner",
+      ownerDeclineReason: null,
+      approvalRound: {
+        id: 8,
+        itemId: 45,
+        revision: 1,
+        estimateCents: 80300,
+        ownerId: 1,
+        status: "pending_owner",
+        submittedBy: 2,
+        ownerDecidedBy: null,
+        ownerDecidedAt: null,
+        adminDecidedBy: null,
+        adminDecidedAt: null,
+        declineReason: null,
+        createdAt: "2026-12-20T12:00:00Z",
+      },
+    };
+    const detail: MaintenanceDetailJson = {
+      item: pendingOwnerItem,
+      links: [],
+      events: [],
+      files: [],
+      filesAvailable: false,
+      linkedTotalCents: 80300,
+    };
+    const adminHtml = renderToStaticMarkup(
+      createElement(MaintenanceDetail, {
+        detail,
+        today: "2026-12-29",
+        canRecordExpense: true,
+        canReopen: false,
+        apiBase: "/api/portal/admin",
+        actor: "admin",
+        onChanged: () => {},
+      })
+    );
+    assert.match(adminHtml, /data-admin-override-owner-panel/);
+    assert.match(adminHtml, /Override owner approval/);
+    assert.doesNotMatch(adminHtml, /data-admin-approve-round-btn/);
+
+    const managerHtml = renderToStaticMarkup(
+      createElement(MaintenanceDetail, {
+        detail,
+        today: "2026-12-29",
+        canRecordExpense: false,
+        canReopen: false,
+        apiBase: "/api/portal/manager",
+        actor: "manager",
+        onChanged: () => {},
+      })
+    );
+    assert.doesNotMatch(managerHtml, /data-admin-override-owner-panel/);
+    assert.doesNotMatch(managerHtml, /Override owner approval/);
+
+    const pendingAdminHtml = renderToStaticMarkup(
+      createElement(MaintenanceDetail, {
+        detail: {
+          ...detail,
+          item: {
+            ...pendingOwnerItem,
+            ownerApprovalStatus: "pending_admin",
+            approvalRound: { ...pendingOwnerItem.approvalRound!, status: "pending_admin" },
+          },
+        },
+        today: "2026-12-29",
+        canRecordExpense: true,
+        canReopen: false,
+        apiBase: "/api/portal/admin",
+        actor: "admin",
+        onChanged: () => {},
+      })
+    );
+    assert.doesNotMatch(pendingAdminHtml, /data-admin-override-owner-panel/);
+    assert.match(pendingAdminHtml, /data-admin-approve-round-btn/);
+  });
 });
 
 describe("maintenance approval UI polish", () => {
