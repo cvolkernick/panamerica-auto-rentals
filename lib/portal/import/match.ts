@@ -47,7 +47,15 @@ export async function matchMappedTrip(
       )
       .bind(platform, trip.externalVehicleId)
       .first<CarIdRow>();
-    if (remembered) return { matchStatus: "matched", carId: Number(remembered.car_id), error: null };
+    if (remembered) {
+      if (wheelbasePlateBlank) {
+        const fleetCarId = portalCarIdForWheelbaseRentalId(trip.externalVehicleId);
+        if (fleetCarId !== null && fleetCarId !== Number(remembered.car_id)) {
+          return { matchStatus: "unmatched", carId: null, error: "rental_id_mapping_conflict" };
+        }
+      }
+      return { matchStatus: "matched", carId: Number(remembered.car_id), error: null };
+    }
   }
   if (wheelbasePlateBlank && trip.externalVehicleId) {
     const fleetCarId = portalCarIdForWheelbaseRentalId(trip.externalVehicleId);

@@ -18,6 +18,7 @@ import {
   sumPlatformLines,
 } from "./payment-month-money";
 import type { ExpenseCategory } from "./expenses";
+import { portalCarIdForWheelbaseRentalId } from "./import/match";
 import { isOwnerOrRenterCancelled, plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
@@ -385,29 +386,6 @@ export async function rememberPlatformVehicle(
     .run();
 }
 
-/** Insert a platform vehicle mapping only when that id is unused. A different car is a conflict. */
-export async function rememberPlatformVehicleIfAbsent(
-  db: PortalD1,
-  carId: number,
-  platform: string,
-  externalVehicleId: string,
-  actorId: number
-): Promise<"inserted" | "kept" | "conflict"> {
-  const existing = await db
-    .prepare(`SELECT car_id FROM car_platform_ids WHERE platform = ? AND external_vehicle_id = ?`)
-    .bind(platform, externalVehicleId)
-    .first<{ car_id: number }>();
-  if (existing) return Number(existing.car_id) === carId ? "kept" : "conflict";
-  await db
-    .prepare(
-      `INSERT INTO car_platform_ids (car_id, platform, external_vehicle_id, created_by)
-       VALUES (?, ?, ?, ?)`
-    )
-    .bind(carId, platform, externalVehicleId, actorId)
-    .run();
-  return "inserted";
-}
-
 export async function assignImportLine(
   db: PortalD1,
   importId: number,
@@ -510,7 +488,13 @@ export async function commitTripImport(
   if (!header) return "missing";
   if (header.status !== "preview") return "closed";
   const lines = await listImportLines(db, importId);
-  if (lines.some((line) => line.match_status === "unmatched" || line.match_status === "ambiguous")) {
+  if (
+    lines.some(
+      (line) =>
+        (line.match_status === "unmatched" || line.match_status === "ambiguous") &&
+        line.error !== "rental_id_mapping_conflict"
+    )
+  ) {
     return "unresolved";
   }
   const ready = lines.filter((line) => line.match_status === "matched");
@@ -546,13 +530,15 @@ export async function commitTripImport(
   for (const line of ready) {
     const reasons = line.external_trip_id ? reviewReasons.get(line.external_trip_id) : undefined;
     const cancelled = isOwnerOrRenterCancelled(line.status_raw ?? "");
-    let mappingConflict = false;
-    if (header.platform === "wheelbase" && !line.plate && line.external_vehicle_id && line.car_id !== null) {
+    let mappingConflict = line.error === "rental_id_mapping_conflict";
+    if (header.platform === "wheelbase" && !line.plate && line.external_vehicle_id) {
       const existing = await db
         .prepare(`SELECT car_id FROM car_platform_ids WHERE platform = ? AND external_vehicle_id = ?`)
         .bind(header.platform, line.external_vehicle_id)
         .first<{ car_id: number }>();
-      mappingConflict = Boolean(existing && Number(existing.car_id) !== line.car_id);
+      const fleetCarId = portalCarIdForWheelbaseRentalId(line.external_vehicle_id);
+      if (existing && line.car_id !== null && Number(existing.car_id) !== line.car_id) mappingConflict = true;
+      if (existing && fleetCarId !== null && Number(existing.car_id) !== fleetCarId) mappingConflict = true;
     }
     if (mappingConflict) {
       await insertReviewItem(db, importId, {
@@ -569,10 +555,10 @@ export async function commitTripImport(
       continue;
     }
     if (
-      cancelled &&
-      (reasons?.has("cancelled_without_charges") ||
-        reasons?.has("cancelled_unparsed_charge") ||
-        reasons?.has("unparsed_charge_amount"))
+      reasons?.has("unparsed_charge_amount") ||
+      reasons?.has("unparsed_charge") ||
+      reasons?.has("cancelled_unparsed_charge") ||
+      (cancelled && reasons?.has("cancelled_without_charges"))
     ) {
       continue;
     }
@@ -657,21 +643,8 @@ export async function commitTripImport(
         .bind(Math.max(0, line.extra_mileage_cents), header.platform, line.external_trip_id)
         .run();
     }
-    if (line.external_vehicle_id && line.car_id !== null) {
-      if (header.platform === "wheelbase") {
-        // Persist a Rental ID only when Vehicle Internal ID (plate) was blank, and never overwrite.
-        if (!line.plate) {
-          await rememberPlatformVehicleIfAbsent(
-            db,
-            line.car_id,
-            header.platform,
-            line.external_vehicle_id,
-            actorId
-          );
-        }
-      } else {
-        await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
-      }
+    if (line.external_vehicle_id && line.car_id !== null && header.platform !== "wheelbase") {
+      await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
     }
   }
   // FE-76: keep the payments of the Wheelbase trips this commit wrote. Never deletes or zeroes stored rows.

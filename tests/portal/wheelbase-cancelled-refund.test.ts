@@ -124,6 +124,11 @@ describe("wheelbase cancelled refunds", () => {
       .bind()
       .first<{ total: number }>();
     assert.equal(Number(payments?.total), 0);
+    const remembered = await db
+      .prepare(`SELECT COUNT(*) AS n FROM car_platform_ids WHERE platform = 'wheelbase' AND external_vehicle_id = '586460'`)
+      .bind()
+      .first<{ n: number }>();
+    assert.equal(Number(remembered?.n), 0);
   });
 
   test("blank Vehicle Internal ID stays no_vehicle_key when Rental ID is not mapped", async () => {
@@ -222,7 +227,7 @@ describe("wheelbase cancelled refunds", () => {
     assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "cancelled_without_charges"), true);
   });
 
-  test("a cancelled booking with a negative charge net is not income, clears pending, and is reviewed", () => {
+  test("a cancelled booking with a negative charge net keeps pending income and is reviewed", () => {
     const bookings = [
       "Booking ID,Status,Rental ID,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
       "17572380,Owner Cancelled,586460,,2026-12-20,2026-12-21,36000,36000,50.00",
@@ -238,9 +243,11 @@ describe("wheelbase cancelled refunds", () => {
     });
     if (!parsed.ok) throw new Error(parsed.error);
     const trip = parsed.value.trips[0];
-    assert.equal(trip.countsAsIncome, false);
-    assert.equal(trip.hasPending, false);
-    assert.equal(trip.pendingPayoutCents, 0);
+    // Charge credit 48.50 is still pending; a negative net is not a full reversal.
+    assert.equal(trip.payoutCents, 4850);
+    assert.equal(trip.countsAsIncome, true);
+    assert.equal(trip.hasPending, true);
+    assert.equal(trip.pendingPayoutCents, 4850);
     assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "cancelled_negative_net"), true);
   });
 
@@ -259,7 +266,8 @@ describe("wheelbase cancelled refunds", () => {
     });
     if (!parsed.ok) throw new Error(parsed.error);
     assert.equal(parsed.value.trips[0].payoutCents, 1900);
-    assert.equal(parsed.value.reviewItems[0].detail.reason, "unparsed_charge_amount");
+    assert.equal(parsed.value.trips[0].countsAsIncome, false);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "unparsed_charge_amount"), true);
   });
 
   test("commit stores a blank-plate Rental ID only when no mapping exists, and never overwrites", async () => {
@@ -413,5 +421,287 @@ describe("wheelbase cancelled refunds", () => {
       .first<{ payout_cents: number; counts_as_income: number }>();
     assert.equal(Number(trip?.payout_cents), 4800);
     assert.equal(Number(trip?.counts_as_income), 1);
+  });
+
+  test("a stored Rental ID that disagrees with fleet data is parked and the trip is not committed", async () => {
+    const env = devEnv(PANAMERICA);
+    const db = requireDb(env);
+    await db
+      .prepare(
+        `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+         VALUES (11, 1, 2015, 'Kia', 'Optima', 'Blue', 'TEST011', '1TSTCAR0000000011')`
+      )
+      .bind()
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+         VALUES (12, 1, 2014, 'Kia', 'Soul', 'Silver', 'TEST012', '1TSTCAR0000000012')`
+      )
+      .bind()
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO car_platform_ids (car_id, platform, external_vehicle_id, created_by)
+         VALUES (12, 'wheelbase', '586460', 1)`
+      )
+      .bind()
+      .run();
+    const form = new FormData();
+    form.set("reservations", csvFile("booking-export.csv", fixture("wheelbase_cancelled_full_refund_bookings.csv")));
+    form.set(
+      "transactions",
+      csvFile("transactions-export.csv", fixture("wheelbase_cancelled_full_refund_transactions.csv"))
+    );
+    const uploaded = await uploadImport(env, form);
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const payload = uploaded.data as {
+      import: { id: number };
+      rows: { matchStatus: string; carId: number | null; error: string | null }[];
+      reviewItems: { detail: Record<string, string> }[];
+    };
+    assert.equal(payload.rows[0].matchStatus, "unmatched");
+    assert.equal(payload.rows[0].carId, null);
+    assert.equal(payload.rows[0].error, "rental_id_mapping_conflict");
+    assert.equal(payload.reviewItems.some((item) => item.detail.reason === "rental_id_mapping_conflict"), true);
+    const committed = await call(env, "POST", `/api/portal/admin/imports/${payload.import.id}/commit`);
+    assert.equal(committed.status, 200, committed.text);
+    const trip = await db
+      .prepare(`SELECT COUNT(*) AS n FROM trips WHERE platform = 'wheelbase' AND external_trip_id = '17572377'`)
+      .bind()
+      .first<{ n: number }>();
+    assert.equal(Number(trip?.n), 0);
+    const stored = await db
+      .prepare(`SELECT car_id FROM car_platform_ids WHERE platform = 'wheelbase' AND external_vehicle_id = '586460'`)
+      .bind()
+      .first<{ car_id: number }>();
+    assert.equal(Number(stored?.car_id), 12);
+  });
+
+  test("a Returned booking with an unparsed charge Amount is not income and does not overwrite the trip", async () => {
+    const env = devEnv(PANAMERICA);
+    const db = requireDb(env);
+    await db
+      .prepare(
+        `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+         VALUES (1, 1, 2020, 'Test', 'Car', 'White', 'TEST001', '1TSTCAR0000000001')`
+      )
+      .bind()
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents, pending_payout_cents, has_pending)
+         VALUES (1, 'wheelbase', '91000009', '2026-11-01', '2026-11-02', 'Returned', 1, 1000, 0, 900, 0, 0, 0)`
+      )
+      .bind()
+      .run();
+    const reservations = [
+      "Booking ID,Status,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "91000009,Returned,TEST001,2026-11-01,2026-11-02,0,0,10.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-11-01,2026-11-02,#91000009 - Test Guest,Full Reservation Charge,abc,$1.00,$0.00,$19.00,$0.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "r.csv", text: reservations, bytes: reservations.length },
+      transactions: { filename: "t.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    assert.equal(parsed.value.trips[0].countsAsIncome, false);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "unparsed_charge_amount"), true);
+
+    const form = new FormData();
+    form.set("reservations", csvFile("booking-export.csv", reservations));
+    form.set("transactions", csvFile("transactions-export.csv", transactions));
+    const uploaded = await uploadImport(env, form);
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const importId = (uploaded.data as { import: { id: number } }).import.id;
+    const committed = await call(env, "POST", `/api/portal/admin/imports/${importId}/commit`);
+    assert.equal(committed.status, 200, committed.text);
+    const trip = await db
+      .prepare(`SELECT payout_cents, counts_as_income FROM trips WHERE external_trip_id = '91000009'`)
+      .bind()
+      .first<{ payout_cents: number; counts_as_income: number }>();
+    assert.equal(Number(trip?.payout_cents), 900);
+    assert.equal(Number(trip?.counts_as_income), 1);
+  });
+
+  test("a cancelled booking with one unparsed charge Credit and one valid charge is not committed", async () => {
+    const env = devEnv(PANAMERICA);
+    const db = requireDb(env);
+    await db
+      .prepare(
+        `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+         VALUES (11, 1, 2015, 'Kia', 'Optima', 'Blue', 'TEST011', '1TSTCAR0000000011')`
+      )
+      .bind()
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents, pending_payout_cents, has_pending)
+         VALUES (11, 'wheelbase', '17572382', '2026-12-20', '2026-12-21', 'Owner Cancelled', 1, 5000, 0, 4800, 0, 0, 0)`
+      )
+      .bind()
+      .run();
+    const reservations = [
+      "Booking ID,Status,Rental ID,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "17572382,Owner Cancelled,586460,,2026-12-20,2026-12-21,36000,36000,20.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-12-20,2026-12-21,#17572382 - Test Guest,Full Reservation Charge,$10.00,$0.00,$0.00,abc,$0.00",
+      "2026-12-20,2026-12-21,#17572382 - Test Guest,Remainder Charge,$10.00,$0.00,$0.00,$10.00,$0.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "r.csv", text: reservations, bytes: reservations.length },
+      transactions: { filename: "t.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    assert.equal(parsed.value.trips[0].countsAsIncome, false);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "unparsed_charge"), true);
+
+    const form = new FormData();
+    form.set("reservations", csvFile("booking-export.csv", reservations));
+    form.set("transactions", csvFile("transactions-export.csv", transactions));
+    const uploaded = await uploadImport(env, form);
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const importId = (uploaded.data as { import: { id: number } }).import.id;
+    const committed = await call(env, "POST", `/api/portal/admin/imports/${importId}/commit`);
+    assert.equal(committed.status, 200, committed.text);
+    const trip = await db
+      .prepare(`SELECT payout_cents, counts_as_income FROM trips WHERE external_trip_id = '17572382'`)
+      .bind()
+      .first<{ payout_cents: number; counts_as_income: number }>();
+    assert.equal(Number(trip?.payout_cents), 4800);
+    assert.equal(Number(trip?.counts_as_income), 1);
+  });
+
+  test("a cancelled net-zero booking with no matching clawback keeps pending income and is reviewed", () => {
+    const bookings = [
+      "Booking ID,Status,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "91000020,Owner Cancelled,TEST001,2026-12-20,2026-12-21,36000,36000,100.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-12-20,0001-01-01,#91000020 - Test Guest,Full Reservation Charge,$100.00,$10.00,$0.00,$90.00,$0.00",
+      "2026-12-20,0001-01-01,#91000020 - Test Guest,Refund,($100.00),$0.00,$0.00,$0.00,$0.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "r.csv", text: bookings, bytes: bookings.length },
+      transactions: { filename: "t.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const trip = parsed.value.trips[0];
+    assert.equal(trip.payoutCents, 9000);
+    assert.equal(trip.countsAsIncome, true);
+    assert.equal(trip.hasPending, true);
+    assert.equal(trip.pendingPayoutCents, 9000);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "cancelled_clawback_mismatch"), true);
+  });
+
+  test("booking 17284424 raises a review item when the clawback does not equal the credited payout", () => {
+    const bookings = readFileSync(
+      new URL("./fixtures/wheelbase_owner_refund_bookings_20261220.csv", import.meta.url),
+      "utf8"
+    );
+    const transactions = readFileSync(
+      new URL("./fixtures/wheelbase_owner_refund_transactions_20261220.csv", import.meta.url),
+      "utf8"
+    );
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "booking-export.csv", text: bookings, bytes: bookings.length },
+      transactions: { filename: "transactions-export.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const trip = parsed.value.trips.find((item) => item.externalTripId === "17284424");
+    assert.equal(trip?.payoutCents, -72);
+    assert.equal(
+      parsed.value.reviewItems.some(
+        (item) => item.externalTripId === "17284424" && item.detail.reason === "cancelled_clawback_mismatch"
+      ),
+      true
+    );
+  });
+
+  test("an Owner Refund payout on booking 17572377 is not a full reversal", () => {
+    const bookings = fixture("wheelbase_cancelled_full_refund_bookings.csv");
+    const transactions = [
+      fixture("wheelbase_cancelled_full_refund_transactions.csv").trimEnd(),
+      "2026-12-21,0001-01-01,#17572377 - Test Guest,Owner Refund,$14.95,$0.00,$0.00,$0.00,$0.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "booking-export.csv", text: bookings, bytes: bookings.length },
+      transactions: { filename: "transactions-export.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const trip = parsed.value.trips[0];
+    assert.equal(trip.payoutCents, 1495);
+    assert.equal(trip.hasPending, true);
+    assert.equal(trip.pendingPayoutCents, 1495);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "cancelled_clawback_mismatch"), true);
+  });
+
+  test("a full-reversal candidate stays unmatched when a Refund row moves money", () => {
+    const bookings = fixture("wheelbase_cancelled_full_refund_bookings.csv");
+    const transactions = fixture("wheelbase_cancelled_full_refund_transactions.csv").replace(
+      "Refund,($87.64),$0.00,$0.00,$0.00,$0.00",
+      "Refund,($87.64),$0.00,$0.00,$1.00,$0.00"
+    );
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "booking-export.csv", text: bookings, bytes: bookings.length },
+      transactions: { filename: "transactions-export.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "cancelled_clawback_mismatch"), true);
+    assert.equal(parsed.value.trips[0].hasPending, true);
+  });
+
+  test("a clawback on a cancelled booking with a $0 charge and no refund is reviewed", () => {
+    const bookings = [
+      "Booking ID,Status,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "91000021,Owner Cancelled,TEST001,2026-12-20,2026-12-21,36000,36000,0.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-12-20,2026-12-21,#91000021 - Test Guest,Full Reservation Charge,$0.00,$0.00,$0.00,$0.00,$0.00",
+      "2026-12-20,2026-12-21,#91000021 - Test Guest,Reversal,($10.00),$0.00,$0.00,$0.00,$10.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "r.csv", text: bookings, bytes: bookings.length },
+      transactions: { filename: "t.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    assert.equal(parsed.value.trips[0].payoutCents, 0);
+    assert.equal(
+      parsed.value.reviewItems.some(
+        (item) => item.detail.reason === "cancelled_clawback_mismatch" || item.detail.reason === "reversal_without_refund"
+      ),
+      true
+    );
+    assert.notEqual(parsed.value.reviewItems.length, 0);
+  });
+
+  test("a cancelled pair is reviewed when the clawback equals the net refund but the fees differ", () => {
+    const bookings = [
+      "Booking ID,Status,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "91000022,Owner Cancelled,TEST001,2026-12-20,2026-12-21,36000,36000,120.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-12-20,2026-12-21,#91000022 - Test Guest,Full Reservation Charge,$120.00,$3.00,$0.00,$117.00,$0.00",
+      "2026-12-20,2026-12-21,#91000022 - Test Guest,Refund,($100.00),($3.00),$0.00,$0.00,$0.00",
+      "2026-12-20,2026-12-21,#91000022 - Test Guest,Reversal,($100.00),($1.00),$0.00,$0.00,$99.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "r.csv", text: bookings, bytes: bookings.length },
+      transactions: { filename: "t.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    assert.equal(parsed.value.trips[0].payoutCents, 11700);
+    assert.deepEqual(
+      parsed.value.reviewItems.filter((item) => item.detail.reason === "refund_reversal_mismatch").map((item) => item.typeRaw),
+      ["Refund", "Reversal"]
+    );
   });
 });

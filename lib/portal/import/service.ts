@@ -47,6 +47,19 @@ export async function createImportPreview(
   let paymentsTable = true;
   for (const trip of parsed.value.trips) {
     const hit = await matchMappedTrip(db, selected.mapper.platform, trip);
+    if (hit.error === "rental_id_mapping_conflict") {
+      await insertReviewItem(db, importId, {
+        rowNumber: trip.rowNumber,
+        kind: "unmatched_booking",
+        externalTripId: trip.externalTripId,
+        typeRaw: null,
+        detail: {
+          bookingId: trip.externalTripId ?? "",
+          rentalId: trip.externalVehicleId ?? "",
+          reason: "rental_id_mapping_conflict",
+        },
+      });
+    }
     await insertTripImportRow(db, importId, {
       rowNumber: trip.rowNumber,
       externalTripId: trip.externalTripId,
