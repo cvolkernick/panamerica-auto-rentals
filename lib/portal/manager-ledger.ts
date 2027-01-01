@@ -223,12 +223,12 @@ function monthOf(date: string): string {
   return date.slice(0, 7);
 }
 
-function reimbursementCounts(row: CountedReimbursement): boolean {
+export function reimbursementCounts(row: CountedReimbursement): boolean {
   if (row.status !== "approved") return false;
   return row.date >= (row.countFrom ?? DEFAULT_LEDGER_START_DATE);
 }
 
-function payoutCounts(row: CountedPayout): boolean {
+export function payoutCounts(row: CountedPayout): boolean {
   return row.date >= (row.countFrom ?? DEFAULT_LEDGER_START_DATE);
 }
 
