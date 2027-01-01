@@ -704,4 +704,123 @@ describe("wheelbase cancelled refunds", () => {
       ["Refund", "Reversal"]
     );
   });
+
+  for (const scenario of [
+    {
+      name: "a cancelled booking with a $90 credit and two $90 clawbacks is parked and commit writes nothing",
+      id: "91000023",
+      storedPayout: 9000,
+      storedIncome: 1,
+      lines: [
+        "2026-12-20,0001-01-01,#91000023 - Test Guest,Full Reservation Charge,$100.00,$0.00,$0.00,$90.00,$0.00",
+        "2026-12-20,0001-01-01,#91000023 - Test Guest,Refund,($100.00),$0.00,$0.00,$0.00,$0.00",
+        "2026-12-20,0001-01-01,#91000023 - Test Guest,Reversal,($100.00),$0.00,$0.00,$0.00,$90.00",
+        "2026-12-20,0001-01-01,#91000023 - Test Guest,Withdrawal,($100.00),$0.00,$0.00,$0.00,$90.00",
+      ],
+    },
+    {
+      name: "booking 17284424 with a clawback mismatch is parked and keeps its stored -$0.72",
+      id: "17284424",
+      storedPayout: -72,
+      storedIncome: 0,
+      lines: [
+        "2026-12-04,2026-12-07,#17284424 - Test Guest,Full Reservation Charge,$81.25,$2.40,$0.00,$54.47,$0.00",
+        "2026-12-04,2026-12-04,#17284424 - Test Guest,Refund,($56.87),($1.68),$0.00,$0.00,$0.00",
+        "2026-12-04,2026-12-07,#17284424 - Test Guest,Withdrawal,($56.87),($1.68),$0.00,$0.00,$55.19",
+        "2026-12-04,0001-01-01,#17284424 - Test Guest,Refund,($24.38),$0.00,$0.00,$0.00,$0.00",
+      ],
+    },
+  ]) {
+    for (const existing of [true, false]) {
+      test(existing ? scenario.name : scenario.name + " (no stored trip)", async () => {
+        const env = devEnv(PANAMERICA);
+        const db = requireDb(env);
+        await db
+          .prepare(
+            `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+             VALUES (11, 1, 2015, 'Kia', 'Optima', 'Blue', 'TEST011', '1TSTCAR0000000011')`
+          )
+          .bind()
+          .run();
+        await db.prepare(`UPDATE cars SET ledger_start_date = '2000-01-01' WHERE id = 11`).bind().run();
+        if (existing) {
+          await db
+            .prepare(
+              `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents, pending_payout_cents, has_pending)
+               VALUES (11, 'wheelbase', ?, '2026-12-03', '2026-12-04', 'Owner Cancelled', ?, 10000, 0, ?, 0, 0, 0)`
+            )
+            .bind(scenario.id, scenario.storedIncome, scenario.storedPayout)
+            .run();
+          await db
+            .prepare(
+              `INSERT INTO wheelbase_payments (platform, booking_id, fingerprint, type_raw, txn_date, deposit_date, payout_cents)
+               VALUES ('wheelbase', ?, ?, 'Full Reservation Charge', '2026-12-04', '2026-12-07', ?)`
+            )
+            .bind(scenario.id, "stored-" + scenario.id, scenario.storedPayout)
+            .run();
+        }
+        const snapshot = async () => ({
+          trips: (
+            await db
+              .prepare(`SELECT * FROM trips WHERE platform = 'wheelbase' AND external_trip_id = ?`)
+              .bind(scenario.id)
+              .all<Record<string, unknown>>()
+          ).results.map((row) => ({ ...row })),
+          payments: (
+            await db
+              .prepare(`SELECT * FROM wheelbase_payments WHERE booking_id = ? ORDER BY id`)
+              .bind(scenario.id)
+              .all<Record<string, unknown>>()
+          ).results.map((row) => ({ ...row })),
+        });
+        const before = await snapshot();
+        if (existing) {
+          assert.equal(before.trips.length, 1);
+          assert.equal(Number(before.trips[0].payout_cents), scenario.storedPayout);
+          assert.equal(before.payments.length, 1);
+        }
+
+        const reservations = [
+          "Booking ID,Status,Rental ID,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+          scenario.id + ",Owner Cancelled,586460,,2026-12-03,2026-12-04,36000,36000,90.00",
+          "91000024,Returned,586460,,2026-12-05,2026-12-06,36000,36000,50.00",
+        ].join("\n");
+        const transactions = [
+          "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+          ...scenario.lines,
+          "2026-12-05,2026-12-06,#91000024 - Test Guest,Full Reservation Charge,$50.00,$0.00,$0.00,$50.00,$0.00",
+        ].join("\n");
+        const form = new FormData();
+        form.set("reservations", csvFile("booking-export.csv", reservations));
+        form.set("transactions", csvFile("transactions-export.csv", transactions));
+        const uploaded = await uploadImport(env, form);
+        assert.equal(uploaded.status, 201, uploaded.text);
+        const data = uploaded.data as {
+          import: { id: number };
+          reviewItems: { externalTripId: string | null; detail: Record<string, string> }[];
+        };
+        const mismatch = (items: typeof data.reviewItems) =>
+          items.some((item) => item.externalTripId === scenario.id && item.detail.reason === "cancelled_clawback_mismatch");
+        assert.equal(mismatch(data.reviewItems), true);
+
+        const committed = await call(env, "POST", `/api/portal/admin/imports/${data.import.id}/commit`);
+        assert.equal(committed.status, 200, committed.text);
+        assert.deepEqual(await snapshot(), before);
+
+        const review = await db
+          .prepare(`SELECT detail FROM import_review_items WHERE import_id = ? AND external_trip_id = ?`)
+          .bind(data.import.id, scenario.id)
+          .all<{ detail: string }>();
+        assert.equal(
+          review.results.some((item) => (JSON.parse(item.detail) as { reason?: string }).reason === "cancelled_clawback_mismatch"),
+          true
+        );
+        const other = await db
+          .prepare(`SELECT payout_cents FROM trips WHERE platform = 'wheelbase' AND external_trip_id = '91000024'`)
+          .bind()
+          .first<{ payout_cents: number }>();
+        assert.equal(Number(other?.payout_cents), 5000);
+      });
+    }
+  }
 });

@@ -558,6 +558,7 @@ export async function commitTripImport(
       reasons?.has("unparsed_charge_amount") ||
       reasons?.has("unparsed_charge") ||
       reasons?.has("cancelled_unparsed_charge") ||
+      reasons?.has("cancelled_clawback_mismatch") ||
       (cancelled && reasons?.has("cancelled_without_charges"))
     ) {
       continue;
