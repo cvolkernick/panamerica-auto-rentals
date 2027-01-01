@@ -57,6 +57,8 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/managers/:id/ledger` | read-only; full or read token; `?from=&to=&limit=` entries with running balance owed and `truncated` |
 | GET | `/managers/:id/payout-due` | read-only; full or read token; amount due, partials paid, last payout; same calc as the portal |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
+| GET | `/managers/:id/splits` | read-only; full or read token; dated split history (`rate` basis points, `effectiveDate`, `createdAt`, `actor`, `note`). Expense token: `403 manager_money_scope`. |
+| POST | `/managers/:id/splits` | full token only: `{ rateBps, effectiveDate, note }`. Appends a later rate. Never rewrites an earlier period. Writes `team_write_log`. |
 | GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
 | POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |
 | GET | `/business-expenses/:id` | full or read token: one business expense, same shape as create (`{ entry }`, including `receipt`). 404 if the id is unknown. |

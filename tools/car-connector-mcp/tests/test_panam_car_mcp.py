@@ -1622,3 +1622,17 @@ def test_manager_ledger_paths():
     assert seen[1].url.params["limit"] == "20"
     pm.get_manager_amount_due(1, transport=_transport(body={"owedCents": 0}, seen=seen))
     assert seen[2].url.path == "/api/portal/team/managers/1/payout-due"
+
+
+def test_manager_split_tools_call_the_team_routes():
+    seen = []
+    pm.list_manager_splits(1, transport=_transport(body={"splits": []}, seen=seen))
+    pm.add_manager_split(1, 7500, "2027-01-01", "Raise to 75%", transport=_transport(201, {"split": {}}, seen=seen))
+    assert seen[0].method == "GET" and seen[0].url.path == "/api/portal/team/managers/1/splits"
+    assert seen[1].method == "POST" and seen[1].url.path == "/api/portal/team/managers/1/splits"
+    assert json.loads(seen[1].content) == {"rateBps": 7500, "effectiveDate": "2027-01-01", "note": "Raise to 75%"}
+    with pytest.raises(pm.CarConnectorError):
+        pm.add_manager_split(1, 10001, "2027-01-01", "bad", transport=_transport(seen=seen))
+    with pytest.raises(pm.CarConnectorError):
+        pm.add_manager_split(1, 7500, "2027-01-01", "  ", transport=_transport(seen=seen))
+    assert {"panam_list_manager_splits", "panam_add_manager_split"} <= set(pm.TOOL_NAMES)

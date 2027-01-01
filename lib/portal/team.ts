@@ -50,6 +50,8 @@
  *   GET /managers lists managers and open assignments (no balances). GET /managers/:id,
  *   GET /managers/:id/ledger and GET /managers/:id/payout-due are read-only manager money
  *   routes for the full and read tokens only. No bank or account numbers.
+ *   GET /managers/:id/splits is the dated share history (full or read token). POST adds a
+ *   later effective-dated rate (full token only). Expense tokens 403 manager_money_scope.
  * The management fee, carry-forward, and payout-due figures are computed by the
  * statement code from these rows; nothing here sets them.
  *
@@ -93,6 +95,7 @@ import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
 import { routeTeamManagerAssignments } from "./team-manager-assignments";
 import { routeTeamManagerLedger } from "./team-manager-ledger";
+import { isTeamManagerSplitPath, routeTeamManagerSplits } from "./team-manager-splits";
 import { handleTeamOwnerProfiles, isOwnerProfilePath } from "./team-owner-profiles";
 import { createTeamCar } from "./team-create";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
@@ -430,6 +433,16 @@ async function authorize(
   }
   // Business financials: full and read tokens only. The expense token may GET everything else, but not this.
   // (The payout and ops payout tokens are already refused above: payout_token_scope.)
+  if (scope === "expense" && isTeamManagerSplitPath(rest)) {
+    return json(
+      {
+        error: "forbidden",
+        reason: "manager_money_scope",
+        detail: "Manager split history needs the full or read team token. Nothing was read or saved.",
+      },
+      403
+    );
+  }
   if (scope === "expense" && (rest === BUSINESS_FINANCIALS_REST || isTeamBusinessExpensePath(rest))) {
     return json(
       {
@@ -733,6 +746,10 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   // GET /managers/:id is not a 404, while /managers/:id/assignments stays on the assignment routes.
   const managerLedger = await routeTeamManagerLedger(request, db, rest, method, auth.scope);
   if (managerLedger) return managerLedger;
+
+  // Dated manager splits. Must run before assignment routing so /managers/:id/splits is not a 404.
+  const managerSplits = await routeTeamManagerSplits(request, db, rest, method, auth.scope, agent);
+  if (managerSplits) return managerSplits;
 
   // Car-manager assignment (FE-189): GET /managers, GET /managers/:id/assignments, GET /cars/:id/managers,
   // POST and DELETE /cars/:id/manager. Writes need the full token (checked inside).

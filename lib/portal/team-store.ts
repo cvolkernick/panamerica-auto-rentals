@@ -31,7 +31,8 @@ export type TeamAction =
   | "trip_import.row_discard"
   | "trip_import.commit"
   | "trip_import.discard"
-  | "business_expense.update";
+  | "business_expense.update"
+  | "manager_split.create";
 
 export type WriteLogRow = {
   id: number;
@@ -96,7 +97,7 @@ export const MAX_ENTRY_CENTS = 5_000_000;
 type LogEntry = {
   agentName: string;
   action: TeamAction;
-  /** null for trip_import.* (0032) and business_expense.update (0053). */
+  /** null for trip_import.* (0032), business_expense.update (0053), and manager_split.create (0054). */
   carId: number | null;
   /** "last_insert" binds to the row the previous statement in the same batch inserted. */
   entityId: number | "last_insert";
