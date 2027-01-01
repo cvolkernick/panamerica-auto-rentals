@@ -50,8 +50,8 @@
  *   GET /managers lists managers and open assignments (no balances). GET /managers/:id,
  *   GET /managers/:id/ledger and GET /managers/:id/payout-due are read-only manager money
  *   routes for the full and read tokens only. No bank or account numbers.
- *   GET /managers/:id/splits is the dated share history (full or read token). POST adds a
- *   later effective-dated rate (full token only). Expense tokens 403 manager_money_scope.
+ *   GET /managers/:id/splits is the dated share history (full or read token). Expense tokens
+ *   403 manager_money_scope. This route does not write.
  * The management fee, carry-forward, and payout-due figures are computed by the
  * statement code from these rows; nothing here sets them.
  *
@@ -728,9 +728,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     const limitRaw = Number(params.get("limit") ?? "50");
     const limit = Number.isSafeInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, MAX_LOG_LIMIT) : 50;
     const rows = await listWriteLog(db, { carId, limit });
-    // manager_split.create holds rate history. The expense token cannot read manager money.
-    const visible = auth.scope === "expense" ? rows.filter((row) => row.action !== "manager_split.create") : rows;
-    return json({ entries: visible.map(writeLogJson) });
+    return json({ entries: rows.map(writeLogJson) });
   }
 
   if (rest === "/cars") {
@@ -750,7 +748,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   if (managerLedger) return managerLedger;
 
   // Dated manager splits. Must run before assignment routing so /managers/:id/splits is not a 404.
-  const managerSplits = await routeTeamManagerSplits(request, db, rest, method, auth.scope, agent);
+  const managerSplits = await routeTeamManagerSplits(request, db, rest, method, auth.scope);
   if (managerSplits) return managerSplits;
 
   // Car-manager assignment (FE-189): GET /managers, GET /managers/:id/assignments, GET /cars/:id/managers,

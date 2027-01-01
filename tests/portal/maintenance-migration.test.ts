@@ -21,8 +21,7 @@ const MIGRATION = "0036_maintenance.sql";
  * Listed here, not in the inventory line below, so parallel PRs that each add one migration do not edit the same line.
  */
 const PINNED_ELSEWHERE = new Set(["0040_expense_receipts.sql", "0041_trip_extra_mileage.sql", "0042_owner_maintenance_approval.sql", "0043_car_photos.sql", "0044_car_blocks.sql", "0045_owner_promo_first_month.sql", "0046_owner_promo_start_date.sql", "0047_car_insurance_status.sql", "0048_maintenance_item_files.sql", "0049_owner_level_payouts.sql", "0050_car_maintenance_schedule.sql",
-  "0051_car_integrations.sql", "0052_maintenance_approval_chain.sql", "0053_business_expense_write_log.sql",
-  "0054_manager_split_history.sql"]);
+  "0051_car_integrations.sql", "0052_maintenance_approval_chain.sql", "0053_business_expense_write_log.sql"]);
 
 /** sha256 of every migration that already existed when 0036 was added. 0020 and 0024 stay unused. */
 const PRIOR_MIGRATION_SHA256: Record<string, string> = {

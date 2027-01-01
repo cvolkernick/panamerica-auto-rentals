@@ -989,7 +989,6 @@ export function ManagersAdmin() {
                   <Input
                     id="rate-effective"
                     type="date"
-                    min={`${todayEastern().slice(0, 7)}-01`}
                     className={portalInputClass}
                     value={rateForm.effectiveFrom}
                     onChange={(e) => setRateForm({ ...rateForm, effectiveFrom: e.target.value })}
@@ -1001,8 +1000,7 @@ export function ManagersAdmin() {
               </form>
               <p className="mt-3 text-xs leading-relaxed text-white/55">
                 Applies from its start date forward. Trips that started earlier keep the rate they
-                earned. The date must be after the latest rate, and on or after the first day of
-                the current month, so a past month is never re-rated.
+                earned. The date must be after the latest rate.
               </p>
               {detail.manager.rates.length > 0 ? (
                 <form

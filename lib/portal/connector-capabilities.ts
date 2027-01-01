@@ -18,7 +18,7 @@ export type ConnectorTool = {
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
   updated: "2027-01-01",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split history",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -182,11 +182,6 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     name: "panam_list_manager_splits",
     access: "read",
     summary: "Full or read token: one manager's dated split history (rate in basis points, effective date, created at, actor, note).",
-  },
-  {
-    name: "panam_add_manager_split",
-    access: "write",
-    summary: "Full token: add a later effective-dated manager split. Past periods keep their rate. Note is required.",
   },
   {
     name: "panam_get_business_financials",

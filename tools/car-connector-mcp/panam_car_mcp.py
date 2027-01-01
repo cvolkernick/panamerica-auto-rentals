@@ -1090,21 +1090,6 @@ def list_manager_splits(manager_id: int, transport=None):
     return request("GET", f"/managers/{_id('manager_id', manager_id)}/splits", transport=transport)
 
 
-def add_manager_split(manager_id: int, rate_bps: int, effective_date: str, note: str, transport=None):
-    """Full token: append a later effective-dated split. Past periods keep their rate."""
-    if not isinstance(rate_bps, int) or isinstance(rate_bps, bool) or rate_bps < 0 or rate_bps > 10000:
-        raise CarConnectorError("rate_bps must be a whole number from 0 to 10000")
-    _check_date("effective_date", effective_date)
-    if not isinstance(note, str) or not " ".join(note.split()):
-        raise CarConnectorError("note is required")
-    return request(
-        "POST",
-        f"/managers/{_id('manager_id', manager_id)}/splits",
-        body={"rateBps": rate_bps, "effectiveDate": effective_date, "note": " ".join(note.split())},
-        transport=transport,
-    )
-
-
 def list_car_manager_history(car_id: int, transport=None):
     """One car's manager history, newest first, plus the open assignment (full, read or expense token)."""
     return request("GET", f"/cars/{_id('car_id', car_id)}/managers", transport=transport)
@@ -1589,7 +1574,7 @@ TOOL_NAMES = (
     "panam_list_managers", "panam_get_manager", "panam_get_manager_ledger", "panam_get_manager_amount_due",
     "panam_list_manager_assignments", "panam_list_car_manager_history",
     "panam_assign_car_manager", "panam_unassign_car_manager",
-    "panam_list_manager_splits", "panam_add_manager_split",
+    "panam_list_manager_splits",
     "panam_get_business_financials",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
     "panam_get_owner_balance", "panam_record_owner_payout",
@@ -1919,15 +1904,6 @@ def build_server():
         rate is basis points (5000 = 50%). effectiveDate is YYYY-MM-DD in America/New_York.
         404 manager_not_found. Expense and payout tokens are refused."""
         return list_manager_splits(manager_id)
-
-    @mcp.tool()
-    def panam_add_manager_split(manager_id: int, rate_bps: int, effective_date: str, note: str) -> dict:
-        """Full team token only: add a later manager split. rate_bps is 0-10000.
-        effective_date (YYYY-MM-DD, America/New_York) must be on or after the first day of the
-        current open period and after the latest existing split. Closed periods are refused.
-        Earlier periods keep their old rate. note is required. Repeating the same manager, rate
-        and date returns the existing split. Logged in the write log."""
-        return add_manager_split(manager_id, rate_bps, effective_date, note)
 
     @mcp.tool()
     def panam_assign_car_manager(car_id: int, manager_id: int, start_date: str | None = None) -> dict:
