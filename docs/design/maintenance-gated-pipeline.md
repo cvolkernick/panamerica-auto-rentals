@@ -1,8 +1,8 @@
 # Design: gated maintenance pipeline (estimate → work → actual → ledger)
 
-Status: design only. No feature code in this change.  
+Status: Final — approved by Chris 2027-01-01  
 Date: 2027-01-01  
-Audience: implementation PRs sliced in section 15. Chris’s decisions from 2027-01-01 are written in; they are not open questions.
+Audience: implementation PRs sliced in section 15. No feature code in this change. Implementation starts only after the admin override PR ships.
 
 This document replaces the two parallel tracks that exist today:
 
@@ -16,7 +16,7 @@ Target: **one gated pipeline per maintenance item**. Each stage unlocks the next
 Estimate-stage rules (Chris, 2027-01-01):
 
 - Threshold is **per item**. No monthly aggregation. **Exactly $300.00** is under threshold.
-- Estimate **≤ $300.00**: required, then auto-approved by policy. Manager may start work immediately. Admin gets an FYI notice, not a gate.
+- Estimate **≤ $300.00**: required, then auto-approved by policy. Manager may start work immediately. Admin gets an FYI notice, not a gate. Chris confirmed this at 6:22 PM ET on 2027-01-01.
 - Estimate **> $300.00**: owner must approve before work. No exceptions except the existing admin override (PR 0). Owner approval is final for the estimate. Admin does not countersign the estimate. Admin’s gate is the **actual**.
 - **Any change to the estimate amount**, up or down, restarts approval for the new number. Non-amount edits (notes, attachments) do not. The manager UI warns that the amount edit will restart approval.
 - Every repair needs an estimate. No emergency / no-estimate path. No admin direct-actual path.
