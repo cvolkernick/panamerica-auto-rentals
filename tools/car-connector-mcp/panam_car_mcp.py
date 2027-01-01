@@ -1048,18 +1048,18 @@ def list_car_managers(transport=None):
 # ---- Car-manager assignment (FE-189) ---------------------------------------------------------------
 
 def list_managers(transport=None):
-    """List managers with id, name, active flag, balance owed, and their open car assignments (full, read or expense token)."""
+    """List managers with id, name, active flag, and their open car assignments (full, read or expense token)."""
     return request("GET", "/managers", transport=transport)
 
 
 def get_manager(manager_id: int, transport=None):
-    """One manager: id, name, active, balance owed (full, read or expense token)."""
+    """One manager: id, name, active, balance owed (full or read token)."""
     return request("GET", f"/managers/{_id('manager_id', manager_id)}", transport=transport)
 
 
 def get_manager_ledger(manager_id: int, from_date: str | None = None, to_date: str | None = None,
                        limit: int | None = None, transport=None):
-    """Read-only manager ledger entries with running balance owed. Optional from/to dates and limit."""
+    """Read-only manager ledger entries with running balance owed. Optional from/to dates and limit. Full or read token."""
     params: dict[str, str] = {}
     if from_date not in (None, ""):
         _check_date("from_date", from_date)
@@ -1076,7 +1076,7 @@ def get_manager_ledger(manager_id: int, from_date: str | None = None, to_date: s
 
 
 def get_manager_amount_due(manager_id: int, transport=None):
-    """Read-only amount due for one manager: amount due, partials paid, last payout. Same figures as the portal."""
+    """Read-only amount due for one manager: amount due, partials paid, last payout. Same figures as the portal. Full or read token."""
     return request("GET", f"/managers/{_id('manager_id', manager_id)}/payout-due", transport=transport)
 
 
@@ -1855,7 +1855,7 @@ def build_server():
 
     @mcp.tool()
     def panam_get_manager(manager_id: int) -> dict:
-        """One manager by id: id, name, active, balanceOwedCents. Full, read or expense token. Read-only."""
+        """One manager by id: id, name, active, balanceOwedCents. Full or read token. Read-only."""
         return get_manager(manager_id)
 
     @mcp.tool()
@@ -1863,13 +1863,13 @@ def build_server():
                                  limit: int | None = None) -> dict:
         """Read-only manager ledger: date, description, amountCents, owed/paid status, linked maintenance
         item or expense id, and runningBalanceOwedCents. Optional from_date, to_date (YYYY-MM-DD) and limit.
-        Full, read or expense token."""
+        Full or read token."""
         return get_manager_ledger(manager_id, from_date, to_date, limit)
 
     @mcp.tool()
     def panam_get_manager_amount_due(manager_id: int) -> dict:
         """Read-only amount due for one manager: amount due, partials paid this month, last payout.
-        Figures match the admin and manager portal. Full, read or expense token."""
+        Figures match the admin and manager portal. Full or read token."""
         return get_manager_amount_due(manager_id)
 
     @mcp.tool()

@@ -6,6 +6,7 @@ import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
 import { currentMonthEastern, todayEastern } from "../../lib/portal/ledger";
 import { resetTeamRateLimit } from "../../lib/portal/team";
+import { redactTeamText } from "../../lib/portal/team-guard";
 import { call } from "./support";
 import { createMemoryD1 } from "./memory-d1";
 import { adminEnv, assignManager, portalEnv, seedCar, seedManager, seedOwner } from "./maintenance-fixture";
@@ -13,6 +14,8 @@ import { adminEnv, assignManager, portalEnv, seedCar, seedManager, seedOwner } f
 const FULL = "f".repeat(24) + "-team-ledger-full-0123456789";
 const READ = "r".repeat(24) + "-team-ledger-read-0123456789";
 const EXPENSE = "e".repeat(24) + "-team-ledger-expense-01234567";
+const PAYOUT = "p".repeat(24) + "-team-ledger-payout-012345678";
+const OPS = "o".repeat(24) + "-team-ledger-ops-payout-012345";
 const AGENT = "Helm test";
 
 async function team(env: PortalEnv, token: string | null, method: string, path: string) {
@@ -26,6 +29,12 @@ async function team(env: PortalEnv, token: string | null, method: string, path: 
   return { status: response.status, data: text ? (JSON.parse(text) as Record<string, any>) : null, text };
 }
 
+function addDays(day: string, days: number): string {
+  const date = new Date(`${day}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 async function seedWorld() {
   const db = createMemoryD1();
   const admin = {
@@ -33,6 +42,8 @@ async function seedWorld() {
     PORTAL_TEAM_TOKEN: FULL,
     PORTAL_TEAM_READ_TOKEN: READ,
     PORTAL_TEAM_EXPENSE_TOKEN: EXPENSE,
+    PORTAL_TEAM_PAYOUT_TOKEN: PAYOUT,
+    PORTAL_TEAM_OPS_PAYOUT_TOKEN: OPS,
   };
   const ownerId = await seedOwner(db, "Ledger Owner", "ledger.owner@example.com");
   const carId = await seedCar(db, "LED1", "5YJ3E1EA7MF000921", ownerId);
@@ -74,7 +85,7 @@ async function seedWorld() {
 describe("team manager ledger reads", () => {
   beforeEach(() => resetTeamRateLimit());
 
-  test("team tokens can list managers with balance owed; owner, other manager, and anon are rejected", async () => {
+  test("full and read tokens can list managers and read money; owner, other manager, and anon are rejected", async () => {
     const w = await seedWorld();
     for (const token of [FULL, READ, EXPENSE]) {
       const list = await team(w.admin, token, "GET", "/managers");
@@ -82,14 +93,17 @@ describe("team manager ledger reads", () => {
       const row = (list.data!.managers as any[]).find((m) => m.id === w.managerId);
       assert.equal(row.name, "Ledger Manager");
       assert.equal(row.active, true);
-      assert.equal(typeof row.balanceOwedCents, "number");
+      assert.equal("balanceOwedCents" in row, false);
+      assert.equal("endingOwedCents" in row, false);
       assert.equal(JSON.stringify(list.data).includes("ledger.manager@example.com"), false);
       assert.equal(JSON.stringify(list.data).includes("accountEmail"), false);
+    }
 
+    for (const token of [FULL, READ]) {
       const one = await team(w.admin, token, "GET", `/managers/${w.managerId}`);
       assert.equal(one.status, 200, one.text);
       assert.equal(one.data!.manager.id, w.managerId);
-      assert.equal(one.data!.manager.balanceOwedCents, row.balanceOwedCents);
+      assert.equal(typeof one.data!.manager.balanceOwedCents, "number");
     }
 
     const owner = await handlePortal(
@@ -110,24 +124,44 @@ describe("team manager ledger reads", () => {
     assert.equal(anon.status, 401);
   });
 
+  test("expense token gets 403 on manager money routes; payout tokens stay blocked", async () => {
+    const w = await seedWorld();
+    for (const path of [`/managers/${w.managerId}`, `/managers/${w.managerId}/ledger`, `/managers/${w.managerId}/payout-due`]) {
+      const expense = await team(w.admin, EXPENSE, "GET", path);
+      assert.equal(expense.status, 403, expense.text);
+      assert.equal(expense.data!.reason, "manager_money_scope");
+      for (const token of [PAYOUT, OPS]) {
+        const blocked = await team(w.admin, token, "GET", path);
+        assert.equal(blocked.status, 403, blocked.text);
+        assert.equal(blocked.data!.reason, "payout_token_scope");
+      }
+    }
+    const list = await team(w.admin, EXPENSE, "GET", "/managers");
+    assert.equal(list.status, 200, list.text);
+    const row = (list.data!.managers as any[]).find((m) => m.id === w.managerId);
+    assert.equal("balanceOwedCents" in row, false);
+    assert.equal("endingOwedCents" in row, false);
+  });
+
   test("ledger running balance matches share plus reimbursements minus payouts", async () => {
     const w = await seedWorld();
     const ledger = await team(w.admin, FULL, "GET", `/managers/${w.managerId}/ledger`);
     assert.equal(ledger.status, 200, ledger.text);
+    assert.equal(ledger.data!.truncated, false);
     const entries = ledger.data!.entries as any[];
     assert.ok(entries.length >= 3, ledger.text);
     for (const entry of entries) {
       assert.equal(typeof entry.date, "string");
       assert.equal(typeof entry.description, "string");
       assert.equal(typeof entry.amountCents, "number");
-      assert.ok(["owed", "paid", "pending"].includes(entry.status));
+      assert.ok(["owed", "paid", "pending", "declined", "excluded"].includes(entry.status));
       assert.equal(typeof entry.runningBalanceOwedCents, "number");
       assert.ok("maintenanceItemId" in entry);
       assert.ok("expenseId" in entry);
     }
     let running = 0;
     for (const entry of entries) {
-      if (entry.status === "pending") {
+      if (entry.status !== "owed" && entry.status !== "paid") {
         assert.equal(entry.runningBalanceOwedCents, running);
         continue;
       }
@@ -146,6 +180,7 @@ describe("team manager ledger reads", () => {
     const limited = await team(w.admin, READ, "GET", `/managers/${w.managerId}/ledger?from=${w.today}&to=${w.today}&limit=1`);
     assert.equal(limited.status, 200, limited.text);
     assert.equal((limited.data!.entries as any[]).length, 1);
+    assert.equal(limited.data!.truncated, true);
   });
 
   test("payout-due matches the manager UI and admin ledger, and writes are refused", async () => {
@@ -177,5 +212,91 @@ describe("team manager ledger reads", () => {
       assert.equal((await team(w.admin, FULL, method, `/managers/${w.managerId}/payout-due`)).status, 405);
     }
     assert.equal((await team(w.admin, FULL, "GET", "/managers/99999/ledger")).status, 404);
+  });
+
+  test("ledger loads more than 100 reimbursements without binding one param per row", async () => {
+    const w = await seedWorld();
+    for (let i = 0; i < 101; i += 1) {
+      await w.db
+        .prepare(
+          `INSERT INTO manager_reimbursements (manager_id, date, amount_cents, description, status, created_by)
+           VALUES (?, ?, 100, ?, 'approved', 1)`
+        )
+        .bind(w.managerId, w.today, `Bulk ${i}`)
+        .run();
+    }
+    const ledger = await team(w.admin, FULL, "GET", `/managers/${w.managerId}/ledger?limit=500`);
+    assert.equal(ledger.status, 200, ledger.text);
+    const reimbursements = (ledger.data!.entries as any[]).filter((row) => row.kind === "reimbursement");
+    assert.ok(reimbursements.length >= 102, ledger.text);
+  });
+
+  test("ledger redacts emails, phones, and account-like digit runs", async () => {
+    const w = await seedWorld();
+    await w.db
+      .prepare(
+        `INSERT INTO manager_reimbursements (manager_id, date, amount_cents, description, status, created_by)
+         VALUES (?, ?, 200, ?, 'approved', 1)`
+      )
+      .bind(w.managerId, w.today, "Call 305-555-0199 or pay 123456789012 to ledger.manager@example.com")
+      .run();
+    await w.db
+      .prepare(`INSERT INTO manager_payouts (manager_id, date, amount_cents, note, created_by) VALUES (?, ?, 50, ?, 1)`)
+      .bind(w.managerId, w.today, "Wire 9988776655")
+      .run();
+    const ledger = await team(w.admin, FULL, "GET", `/managers/${w.managerId}/ledger`);
+    assert.equal(ledger.status, 200, ledger.text);
+    const text = JSON.stringify(ledger.data);
+    assert.equal(text.includes("ledger.manager@example.com"), false);
+    assert.equal(text.includes("305-555-0199"), false);
+    assert.equal(text.includes("123456789012"), false);
+    assert.equal(text.includes("9988776655"), false);
+    assert.equal(redactTeamText("ok"), "ok");
+  });
+
+  test("declined, pending, pre-start, and future-dated rows stay off the running balance", async () => {
+    const w = await seedWorld();
+    const before = await team(w.admin, FULL, "GET", `/managers/${w.managerId}/ledger`);
+    const owed = before.data!.endingOwedCents as number;
+    await w.db
+      .prepare(
+        `INSERT INTO manager_reimbursements (manager_id, date, amount_cents, description, status, created_by)
+         VALUES (?, ?, 700, 'Waiting', 'pending', 1)`
+      )
+      .bind(w.managerId, w.today)
+      .run();
+    await w.db
+      .prepare(
+        `INSERT INTO manager_reimbursements (manager_id, date, amount_cents, description, status, created_by)
+         VALUES (?, ?, 800, 'No', 'declined', 1)`
+      )
+      .bind(w.managerId, w.today)
+      .run();
+    await w.db
+      .prepare(
+        `INSERT INTO manager_reimbursements (manager_id, plate, date, amount_cents, description, status, created_by)
+         VALUES (?, 'LED1', '2026-10-15', 900, 'Before start', 'approved', 1)`
+      )
+      .bind(w.managerId)
+      .run();
+    const future = addDays(w.today, 3);
+    await w.db
+      .prepare(
+        `INSERT INTO manager_reimbursements (manager_id, date, amount_cents, description, status, created_by)
+         VALUES (?, ?, 1100, 'Later', 'approved', 1)`
+      )
+      .bind(w.managerId, future)
+      .run();
+    const ledger = await team(w.admin, FULL, "GET", `/managers/${w.managerId}/ledger?limit=500`);
+    assert.equal(ledger.status, 200, ledger.text);
+    const entries = ledger.data!.entries as any[];
+    assert.equal(entries.find((row) => row.description === "Waiting")?.status, "pending");
+    assert.equal(entries.find((row) => row.description === "No")?.status, "declined");
+    assert.equal(entries.find((row) => row.description === "Before start")?.status, "excluded");
+    assert.equal(entries.find((row) => row.description === "Later")?.status, "excluded");
+    const lastCounted = [...entries].reverse().find((row) => row.date <= w.today);
+    assert.equal(lastCounted.runningBalanceOwedCents, owed);
+    const later = entries.find((row) => row.description === "Later");
+    assert.equal(later.runningBalanceOwedCents, lastCounted.runningBalanceOwedCents);
   });
 });

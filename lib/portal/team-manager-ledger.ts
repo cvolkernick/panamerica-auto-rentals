@@ -5,8 +5,9 @@
  *   GET /api/portal/team/managers/:id/ledger?from&to&limit
  *   GET /api/portal/team/managers/:id/payout-due
  *
- * Balances come from the same managerAccrual / buildManagerBalances / managerPayoutDue
- * path the admin and manager UIs use. No writes, no emails, no bank or account numbers.
+ * Full and read team tokens only, same as business financials. Balances come from
+ * the same managerAccrual / buildManagerBalances / managerPayoutDue path the admin
+ * and manager UIs use. No writes, no emails, no bank or account numbers.
  */
 import type { PortalD1 } from "./d1";
 import { json, validationError } from "./http";
@@ -25,14 +26,14 @@ import {
 import {
   getManager,
   isRealDate,
-  listAllAssignments,
-  listAllRates,
   listAssignmentsForManager,
-  listManagers,
   listRates,
   managerAccrual,
   type ManagerRow,
 } from "./managers";
+import { redactTeamText } from "./team-guard";
+
+type TeamMoneyScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 const MANAGER_ONE = /^\/managers\/([1-9]\d*)$/;
 const MANAGER_LEDGER = /^\/managers\/([1-9]\d*)\/ledger$/;
@@ -40,11 +41,13 @@ const MANAGER_PAYOUT_DUE = /^\/managers\/([1-9]\d*)\/payout-due$/;
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 500;
 
+export type TeamManagerLedgerStatus = "owed" | "paid" | "pending" | "declined" | "excluded";
+
 export type TeamManagerLedgerEntry = {
   date: string;
   description: string;
   amountCents: number;
-  status: "owed" | "paid" | "pending";
+  status: TeamManagerLedgerStatus;
   kind: "share" | "reimbursement" | "payout";
   maintenanceItemId: number | null;
   expenseId: number | null;
@@ -57,44 +60,27 @@ function methodNotAllowed(allow: string): Response {
   return json({ error: "method_not_allowed" }, 405, { allow });
 }
 
+function managerMoneyForbidden(): Response {
+  return json(
+    {
+      error: "forbidden",
+      reason: "manager_money_scope",
+      detail: "Manager balances, ledger, and amount due need the full or read team token. Nothing was read.",
+    },
+    403
+  );
+}
+
+function canReadManagerMoney(scope: TeamMoneyScope): boolean {
+  return scope === "full" || scope === "read";
+}
+
 function lastDayOfMonth(month: string, today: string): string {
   const endExclusive = monthBounds(month).end;
   const end = new Date(`${endExclusive}T12:00:00Z`);
   end.setUTCDate(end.getUTCDate() - 1);
   const last = end.toISOString().slice(0, 10);
   return month === today.slice(0, 7) && today < last ? today : last;
-}
-
-async function moneyForManagers(db: PortalD1) {
-  const month = currentMonthEastern();
-  const [managers, assignments, allRates, floors, tables] = await Promise.all([
-    listManagers(db),
-    listAllAssignments(db),
-    listAllRates(db),
-    listCarFloors(db),
-    loadLedgerRows(db, null),
-  ]);
-  const byId = new Map<number, { balanceOwedCents: number; endingOwedCents: number }>();
-  for (const manager of managers) {
-    const id = Number(manager.id);
-    const mine = assignments.filter((row) => Number(row.manager_id) === id);
-    const rates = allRates.filter((row) => Number(row.manager_id) === id);
-    const accrual = await managerAccrual(db, rates, mine, id);
-    const money = listMoneyForManager({
-      shareByMonth: accrual.months,
-      reimbursements: tables.reimbursements.filter((row) => Number(row.manager_id) === id),
-      payouts: tables.payouts.filter((row) => Number(row.manager_id) === id),
-      floors,
-      month,
-      currentMonth: month,
-    });
-    byId.set(id, { balanceOwedCents: money.balanceOwedCents, endingOwedCents: money.endingOwedCents });
-  }
-  return byId;
-}
-
-export async function teamManagerBalances(db: PortalD1) {
-  return moneyForManagers(db);
 }
 
 async function moneyForOne(db: PortalD1, manager: ManagerRow) {
@@ -120,21 +106,19 @@ async function moneyForOne(db: PortalD1, manager: ManagerRow) {
 
 async function requestLinks(
   db: PortalD1,
-  reimbursementIds: number[]
+  managerId: number
 ): Promise<Map<number, { expenseId: number | null; maintenanceItemId: number | null }>> {
   const out = new Map<number, { expenseId: number | null; maintenanceItemId: number | null }>();
-  if (reimbursementIds.length === 0) return out;
   try {
-    const placeholders = reimbursementIds.map(() => "?").join(", ");
     const rows = (
       await db
         .prepare(
           `SELECT r.id AS reimbursement_id, e.expense_id, e.maintenance_item_id
              FROM manager_reimbursements r
              LEFT JOIN expense_request_entries e ON e.request_id = r.request_id
-            WHERE r.id IN (${placeholders})`
+            WHERE r.manager_id = ?`
         )
-        .bind(...reimbursementIds)
+        .bind(managerId)
         .all<{ reimbursement_id: number; expense_id: number | null; maintenance_item_id: number | null }>()
     ).results;
     for (const row of rows) {
@@ -164,28 +148,38 @@ function parseLimit(raw: string | null): { ok: true; value: number } | { ok: fal
   return { ok: true, value: Math.min(n, MAX_LIMIT) };
 }
 
+function reimbursementStatus(
+  status: string,
+  counted: boolean,
+  date: string,
+  today: string
+): TeamManagerLedgerStatus {
+  if (status === "declined") return "declined";
+  if (status !== "approved") return "pending";
+  if (!counted || date > today) return "excluded";
+  return "owed";
+}
+
 async function ledgerEntries(
   db: PortalD1,
   manager: ManagerRow,
   from: string | null,
   to: string | null,
   limit: number
-): Promise<{ entries: TeamManagerLedgerEntry[]; endingOwedCents: number; owedCents: number }> {
+): Promise<{ entries: TeamManagerLedgerEntry[]; endingOwedCents: number; owedCents: number; truncated: boolean }> {
   const loaded = await moneyForOne(db, manager);
   const today = todayEastern();
   const currentMonth = currentMonthEastern();
-  const links = await requestLinks(
-    db,
-    loaded.tables.reimbursements.map((row) => Number(row.id))
-  );
+  const links = await requestLinks(db, Number(manager.id));
 
   type Raw = Omit<TeamManagerLedgerEntry, "runningBalanceOwedCents"> & { counts: boolean; sort: string };
   const raw: Raw[] = [];
 
   for (const monthRow of loaded.accrual.months) {
     if (monthRow.month > currentMonth || monthRow.shareCents === 0) continue;
+    const date = lastDayOfMonth(monthRow.month, today);
     raw.push({
-      date: lastDayOfMonth(monthRow.month, today),
+      date,
       description: `Share for ${monthRow.month}`,
       amountCents: monthRow.shareCents,
       status: "owed",
@@ -194,20 +188,20 @@ async function ledgerEntries(
       expenseId: null,
       reimbursementId: null,
       payoutId: null,
-      counts: true,
+      counts: date <= today,
       sort: `1-${monthRow.month}`,
     });
   }
 
   for (const row of loaded.tables.reimbursements) {
     const counted = reimbursementToCounted(row, loaded.floors);
-    const counts = reimbursementCounts(counted);
+    const counts = reimbursementCounts(counted) && row.date <= today;
     const link = links.get(Number(row.id));
     raw.push({
       date: row.date,
-      description: row.description,
+      description: redactTeamText(row.description),
       amountCents: Number(row.amount_cents),
-      status: counts ? "owed" : "pending",
+      status: reimbursementStatus(row.status, reimbursementCounts(counted), row.date, today),
       kind: "reimbursement",
       maintenanceItemId: link?.maintenanceItemId ?? null,
       expenseId: link?.expenseId ?? null,
@@ -219,10 +213,10 @@ async function ledgerEntries(
   }
 
   for (const row of loaded.tables.payouts) {
-    const counts = payoutCounts(payoutToCounted(row));
+    const counts = payoutCounts(payoutToCounted(row)) && row.date <= today;
     raw.push({
       date: row.date,
-      description: row.note?.trim() ? row.note : "Payout",
+      description: redactTeamText(row.note?.trim() ? row.note : "Payout"),
       amountCents: Number(row.amount_cents),
       status: "paid",
       kind: "payout",
@@ -259,11 +253,13 @@ async function ledgerEntries(
   }
 
   const filtered = all.filter((row) => (from === null || row.date >= from) && (to === null || row.date <= to));
-  const entries = filtered.length > limit ? filtered.slice(filtered.length - limit) : filtered;
+  const truncated = filtered.length > limit;
+  const entries = truncated ? filtered.slice(filtered.length - limit) : filtered;
   return {
     entries,
     endingOwedCents: loaded.money.endingOwedCents,
     owedCents: loaded.money.balanceOwedCents,
+    truncated,
   };
 }
 
@@ -284,13 +280,15 @@ export async function routeTeamManagerLedger(
   request: Request,
   db: PortalD1,
   rest: string,
-  method: string
+  method: string,
+  scope: TeamMoneyScope
 ): Promise<Response | null> {
   const one = MANAGER_ONE.exec(rest);
   const ledger = MANAGER_LEDGER.exec(rest);
   const due = MANAGER_PAYOUT_DUE.exec(rest);
   if (!one && !ledger && !due) return null;
   if (method !== "GET" && method !== "HEAD") return methodNotAllowed("GET");
+  if (!canReadManagerMoney(scope)) return managerMoneyForbidden();
 
   const id = Number((one ?? ledger ?? due)![1]);
   const manager = await getManager(db, id);
@@ -353,6 +351,7 @@ export async function routeTeamManagerLedger(
     from: from.value,
     to: to.value,
     limit: limit.value,
+    truncated: built.truncated,
     owedCents: built.owedCents,
     endingOwedCents: built.endingOwedCents,
     entries: built.entries,

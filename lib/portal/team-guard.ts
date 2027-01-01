@@ -7,11 +7,19 @@ import type { ExpenseWrite, FieldErrors } from "./validate";
 
 const EMAIL_LIKE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
 const PHONE_LIKE = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/;
+const EMAIL_GLOBAL = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const PHONE_GLOBAL = /(?:\+?1[\s.-]?)?\(?\d{3}\)?[\s.-]\d{3}[\s.-]\d{4}\b/g;
+const ACCOUNT_DIGITS = /\d{8,}/g;
 
 /** Notes are for receipts and vendors. Refuse anything that looks like a person's email or phone. */
 export function noteLooksLikePii(note: string | null | undefined): boolean {
   if (!note) return false;
   return EMAIL_LIKE.test(note) || PHONE_LIKE.test(note);
+}
+
+/** Mask emails, phone numbers, and account-like digit runs in team-visible free text. */
+export function redactTeamText(text: string): string {
+  return text.replace(EMAIL_GLOBAL, "[redacted]").replace(PHONE_GLOBAL, "[redacted]").replace(ACCOUNT_DIGITS, "[redacted]");
 }
 
 export function expenseGuard(value: Partial<ExpenseWrite>): FieldErrors | null {

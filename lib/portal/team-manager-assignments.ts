@@ -37,7 +37,6 @@ import {
 } from "./managers";
 import { getCarById } from "./db";
 import { teamActorId, writeLogStatement } from "./team-store";
-import { teamManagerBalances } from "./team-manager-ledger";
 
 const MANAGERS_REST = "/managers";
 const MANAGER_ASSIGNMENTS_REST = /^\/managers\/([1-9]\d*)\/assignments$/;
@@ -86,17 +85,12 @@ function teamAssignmentJson(row: AssignmentRow) {
 
 async function listTeamManagers(db: PortalD1): Promise<Response> {
   const today = todayEastern();
-  const [managers, assignments, balances] = await Promise.all([
-    listManagers(db),
-    listAllAssignments(db),
-    teamManagerBalances(db),
-  ]);
+  const [managers, assignments] = await Promise.all([listManagers(db), listAllAssignments(db)]);
   return json({
     as_of: today,
     managers: managers.map((m) => {
       const id = Number(m.id);
       const mine = assignments.filter((row) => Number(row.manager_id) === id);
-      const money = balances.get(id);
       return {
         id,
         name: m.name,
@@ -104,8 +98,6 @@ async function listTeamManagers(db: PortalD1): Promise<Response> {
         active: true,
         has_portal_account: m.account_id !== null && m.account_id !== undefined,
         contact_ref: `manager:${id}`,
-        balanceOwedCents: money?.balanceOwedCents ?? 0,
-        endingOwedCents: money?.endingOwedCents ?? 0,
         assignedCars: mine.filter((row) => row.end_date === null).map(teamAssignmentJson),
       };
     }),

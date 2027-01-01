@@ -47,9 +47,9 @@
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
- *   GET /managers also returns each manager's current balance owed, from the same
- *   listMoneyForManager math as the admin list. GET /managers/:id, GET /managers/:id/ledger
- *   and GET /managers/:id/payout-due are read-only. No bank or account numbers.
+ *   GET /managers lists managers and open assignments (no balances). GET /managers/:id,
+ *   GET /managers/:id/ledger and GET /managers/:id/payout-due are read-only manager money
+ *   routes for the full and read tokens only. No bank or account numbers.
  * The management fee, carry-forward, and payout-due figures are computed by the
  * statement code from these rows; nothing here sets them.
  *
@@ -731,7 +731,7 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
 
   // Read-only manager ledger (team-manager-ledger.ts). Must run before assignment routing so
   // GET /managers/:id is not a 404, while /managers/:id/assignments stays on the assignment routes.
-  const managerLedger = await routeTeamManagerLedger(request, db, rest, method);
+  const managerLedger = await routeTeamManagerLedger(request, db, rest, method, auth.scope);
   if (managerLedger) return managerLedger;
 
   // Car-manager assignment (FE-189): GET /managers, GET /managers/:id/assignments, GET /cars/:id/managers,

@@ -153,7 +153,7 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_list_managers",
     access: "read",
-    summary: "List managers: id, name, active, balance owed, contact reference, and their open car assignments.",
+    summary: "List managers: id, name, active, contact reference, and their open car assignments. No balances.",
   },
   {
     name: "panam_list_manager_assignments",
@@ -165,9 +165,9 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
     access: "read",
     summary: "Read one car's manager history and its open assignment.",
   },
-  { name: "panam_get_manager", access: "read", summary: "Read one manager: id, name, active, and current balance owed. Full, read or expense token." },
-  { name: "panam_get_manager_ledger", access: "read", summary: "Read a manager's ledger entries with running balance owed. Optional from, to, and limit. Full, read or expense token." },
-  { name: "panam_get_manager_amount_due", access: "read", summary: "Read a manager's current amount due, partials paid, and last payout. Same figures as the portal. Full, read or expense token." },
+  { name: "panam_get_manager", access: "read", summary: "Read one manager: id, name, active, and current balance owed. Full or read token only." },
+  { name: "panam_get_manager_ledger", access: "read", summary: "Read a manager's ledger entries with running balance owed. Optional from, to, and limit. Full or read token only." },
+  { name: "panam_get_manager_amount_due", access: "read", summary: "Read a manager's current amount due, partials paid, and last payout. Same figures as the portal. Full or read token only." },
   {
     name: "panam_assign_car_manager",
     access: "write",
