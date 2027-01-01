@@ -18,7 +18,8 @@ import {
   sumPlatformLines,
 } from "./payment-month-money";
 import type { ExpenseCategory } from "./expenses";
-import { plateFallbackText } from "./import/wheelbase";
+import { portalCarIdForWheelbaseRentalId } from "./import/match";
+import { isOwnerOrRenterCancelled, plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
 import { payoutsCarIdIsNullable } from "./owner-payouts";
@@ -487,7 +488,13 @@ export async function commitTripImport(
   if (!header) return "missing";
   if (header.status !== "preview") return "closed";
   const lines = await listImportLines(db, importId);
-  if (lines.some((line) => line.match_status === "unmatched" || line.match_status === "ambiguous")) {
+  if (
+    lines.some(
+      (line) =>
+        (line.match_status === "unmatched" || line.match_status === "ambiguous") &&
+        line.error !== "rental_id_mapping_conflict"
+    )
+  ) {
     return "unresolved";
   }
   const ready = lines.filter((line) => line.match_status === "matched");
@@ -505,7 +512,59 @@ export async function commitTripImport(
   // Car history (A2): leave out lines that would hit a closed window or a retired car, before any write.
   const skippedClosedPeriod = await closedPeriodLines(db, header.platform, ready);
   const skippedIds = new Set(skippedClosedPeriod.map((line) => line.lineId));
-  const written = ready.filter((row) => !skippedIds.has(Number(row.id)));
+  const reviewRows = await listReviewItems(db, importId);
+  const reviewReasons = new Map<string, Set<string>>();
+  for (const item of reviewRows) {
+    if (!item.external_trip_id) continue;
+    let reason = "";
+    try {
+      reason = String((JSON.parse(item.detail) as { reason?: string }).reason ?? "");
+    } catch {
+      reason = "";
+    }
+    const set = reviewReasons.get(item.external_trip_id) ?? new Set<string>();
+    if (reason) set.add(reason);
+    reviewReasons.set(item.external_trip_id, set);
+  }
+  const written: ImportLineRow[] = [];
+  for (const line of ready) {
+    const reasons = line.external_trip_id ? reviewReasons.get(line.external_trip_id) : undefined;
+    const cancelled = isOwnerOrRenterCancelled(line.status_raw ?? "");
+    let mappingConflict = line.error === "rental_id_mapping_conflict";
+    if (header.platform === "wheelbase" && !line.plate && line.external_vehicle_id) {
+      const existing = await db
+        .prepare(`SELECT car_id FROM car_platform_ids WHERE platform = ? AND external_vehicle_id = ?`)
+        .bind(header.platform, line.external_vehicle_id)
+        .first<{ car_id: number }>();
+      const fleetCarId = portalCarIdForWheelbaseRentalId(line.external_vehicle_id);
+      if (existing && line.car_id !== null && Number(existing.car_id) !== line.car_id) mappingConflict = true;
+      if (existing && fleetCarId !== null && Number(existing.car_id) !== fleetCarId) mappingConflict = true;
+    }
+    if (mappingConflict) {
+      await insertReviewItem(db, importId, {
+        rowNumber: line.row_number,
+        kind: "unmatched_booking",
+        externalTripId: line.external_trip_id,
+        typeRaw: null,
+        detail: {
+          bookingId: line.external_trip_id ?? "",
+          rentalId: line.external_vehicle_id ?? "",
+          reason: "rental_id_mapping_conflict",
+        },
+      });
+      continue;
+    }
+    if (
+      reasons?.has("unparsed_charge_amount") ||
+      reasons?.has("unparsed_charge") ||
+      reasons?.has("cancelled_unparsed_charge") ||
+      reasons?.has("cancelled_clawback_mismatch") ||
+      (cancelled && reasons?.has("cancelled_without_charges"))
+    ) {
+      continue;
+    }
+    if (!skippedIds.has(Number(line.id))) written.push(line);
+  }
   // Counts only: which written lines update a trip already stored (same platform + external id). The upsert
   // below is what makes a re-import idempotent; this read does not change what is written.
   const storedIds = await storedTripIds(
@@ -585,7 +644,7 @@ export async function commitTripImport(
         .bind(Math.max(0, line.extra_mileage_cents), header.platform, line.external_trip_id)
         .run();
     }
-    if (line.external_vehicle_id && line.car_id !== null) {
+    if (line.external_vehicle_id && line.car_id !== null && header.platform !== "wheelbase") {
       await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
     }
   }

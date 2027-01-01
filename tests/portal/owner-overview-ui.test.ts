@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { describe, test } from "node:test";
+import { after, before, describe, test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -18,6 +18,10 @@ import { axisLabel, chartGeometry, niceStep } from "../../lib/portal/owner-overv
 import { formatMonthLabel, todayEastern } from "../../lib/portal/ledger";
 import { call } from "./support";
 import { addExpense, as, OWNER_A, OWNER_C, seed, SENTINELS } from "./owner-analytics-fixture";
+import { freezeClock, unfreezeClock } from "./freeze-clock";
+
+before(() => freezeClock());
+after(() => unfreezeClock());
 
 /** Every key path in a JSON value; array items collapse to []. */
 function keyPaths(value: unknown, prefix = ""): string[] {

@@ -1,0 +1,4 @@
+Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit
+2026-12-23,2026-12-24,#17572378 - Test Guest,Full Reservation Charge,$120.00,$3.54,$0.00,$116.46,$0.00
+2026-12-23,2026-12-24,#17572378 - Test Guest,Refund,($40.00),($1.18),$0.00,$0.00,$0.00
+2026-12-23,2026-12-24,#17572378 - Test Guest,Reversal,($40.00),($1.18),$0.00,$0.00,$38.82
