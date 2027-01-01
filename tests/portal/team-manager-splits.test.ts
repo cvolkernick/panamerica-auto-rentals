@@ -8,7 +8,7 @@ import { resetTeamRateLimit } from "../../lib/portal/team";
 import { splitJson } from "../../lib/portal/team-manager-splits";
 import { call, requireDb } from "./support";
 import { createMemoryD1 } from "./memory-d1";
-import { freezeClock } from "./freeze-clock";
+import { freezeClock } from "./manager-splits-freeze-clock";
 
 const FULL = "f".repeat(24) + "-team-split-full-0123456789";
 const READ = "r".repeat(24) + "-team-split-read-0123456789";
