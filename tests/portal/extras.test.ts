@@ -227,6 +227,19 @@ describe("wheelbase Addon Amount and the double-deduction guard", () => {
     assert.equal(wheelbaseRetainedExtrasCents({ addonCents: null, tollFuelChargesCents: 0, payoutCents: 1000, taxCents: 0 }), null);
   });
 
+  test("partly paid booking whose payout does not cover subtotal minus addon retains 0; fully paid keeps extras", () => {
+    // Booking 17348337: addon $265.00, payout $187.58, tax $59.81, subtotal $731.95. payout <= 731.95 - 265.00.
+    assert.equal(
+      wheelbaseRetainedExtrasCents({ addonCents: 26500, tollFuelChargesCents: 0, payoutCents: 18758, taxCents: 5981, grossCents: 73195 }),
+      0
+    );
+    // Fully paid: payout covers the subtotal, so the collected addon stays retained.
+    assert.equal(
+      wheelbaseRetainedExtrasCents({ addonCents: 2000, tollFuelChargesCents: 0, payoutCents: 32000, taxCents: 2000, grossCents: 30000 }),
+      2000
+    );
+  });
+
   test("tollFuelChargesCents sums pre-tax toll and fuel charges of the booking, any status; other types and bookings do not count", async () => {
     const { env, carId } = await setup();
     const db = requireDb(env);

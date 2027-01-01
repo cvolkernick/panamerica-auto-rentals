@@ -60,7 +60,7 @@ import {
 import { todayEastern } from "./ledger";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
 import { listAllAssignments, listAllRates, listManagers, managerAccrual } from "./managers";
-import { extrasColumnsReady, reimbursementColumnReady, tripMoneyColumns } from "./reimbursements";
+import { extrasColumnsReady, extrasOf, reimbursementColumnReady, tripMoneyColumns } from "./reimbursements";
 import { fleetManagementFeesByMonth } from "./statement-store";
 import { paymentInputsForTrips } from "./wheelbase-payments";
 
@@ -449,15 +449,22 @@ export async function fleetRetainedExtrasByMonth(db: PortalD1, currentMonth: str
   const rows = (
     await db
       .prepare(
-        "SELECT substr(COALESCE(end_date, start_date), 1, 7) AS month, COALESCE(SUM(extras_cents), 0) AS cents FROM trips " +
-          "WHERE counts_as_income = 1 AND extras_cents > 0 AND COALESCE(end_date, start_date) >= ? GROUP BY month ORDER BY month"
+        "SELECT platform, payout_cents, tax_cents, extras_cents, gross_cents, substr(COALESCE(end_date, start_date), 1, 7) AS month FROM trips " +
+          "WHERE counts_as_income = 1 AND extras_cents > 0 AND COALESCE(end_date, start_date) >= ? ORDER BY month"
       )
       .bind(BUSINESS_ROLLUP_START)
-      .all<{ month: string; cents: number }>()
+      .all<{ platform: string; payout_cents: number; tax_cents: number | null; extras_cents: number; gross_cents: number | null; month: string }>()
   ).results;
-  return rows
-    .filter((row) => row.month <= currentMonth && Number(row.cents) > 0)
-    .map((row) => ({ month: row.month, extrasCents: Number(row.cents) }));
+  const byMonth = new Map<string, number>();
+  for (const row of rows) {
+    if (row.month > currentMonth) continue;
+    const extras = extrasOf(row);
+    if (extras <= 0) continue;
+    byMonth.set(row.month, (byMonth.get(row.month) ?? 0) + extras);
+  }
+  return [...byMonth.entries()]
+    .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+    .map(([month, extrasCents]) => ({ month, extrasCents }));
 }
 
 /**

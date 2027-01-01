@@ -12,6 +12,7 @@ import type { PortalD1 } from "./d1";
 import { formatUsdFromCents } from "./ledger";
 import { WHEELBASE_PAYMENT_CUTOVER } from "./payout-statements";
 import { listPaymentsForBookings, isMissingPaymentsTable } from "./wheelbase-payments";
+import { wheelbasePartlyPaid, wheelbaseRenterDueCents } from "./reimbursements";
 
 /** Days after a trip ends before a short balance is flagged (Chris, 2026-12-09). */
 export const SHORT_BALANCE_FLAG_DAYS = 7;
@@ -27,13 +28,24 @@ function daysBetween(from: string, to: string): number {
 }
 
 export function reconcileTrip(
-  input: { endDate: string | null; tripPayoutCents: number; depositedCents: number; pendingCount: number },
+  input: {
+    endDate: string | null;
+    tripPayoutCents: number;
+    depositedCents: number;
+    pendingCount: number;
+    /** Wheelbase payout is below the booking subtotal: the renter still owes money. */
+    partlyPaid?: boolean;
+    /** Renter balance still due, when known. Missing on a partly paid booking still counts as short. */
+    renterDueCents?: number;
+  },
   today: string
 ): Reconcile {
   const ended = input.endDate !== null && input.endDate <= today;
-  const short = input.tripPayoutCents - input.depositedCents;
-  if (short < 0) {
-    return { status: "flagged", reason: "Deposits are " + formatUsdFromCents(-short) + " more than the trip total." };
+  const depositShort = input.tripPayoutCents - input.depositedCents;
+  const renterDue = input.partlyPaid ? Math.max(0, input.renterDueCents ?? 0) : 0;
+  const short = depositShort > 0 ? depositShort : renterDue > 0 ? renterDue : input.partlyPaid ? 1 : depositShort;
+  if (depositShort < 0) {
+    return { status: "flagged", reason: "Deposits are " + formatUsdFromCents(-depositShort) + " more than the trip total." };
   }
   if (!ended) {
     return { status: "open", reason: short > 0 ? formatUsdFromCents(short) + " still to come." : "Trip has not ended." };
@@ -84,17 +96,17 @@ export async function wheelbaseReconciliation(db: PortalD1, today: string): Prom
     throw error;
   }
   const payments = await listPaymentsForBookings(db, bookingIds);
-  const trips = new Map<string, { id: number; car_id: number; license_plate: string | null; start_date: string; end_date: string | null; status: string; payout_cents: number }>();
+  const trips = new Map<string, { id: number; car_id: number; license_plate: string | null; start_date: string; end_date: string | null; status: string; payout_cents: number; gross_cents: number | null; tax_cents: number | null }>();
   for (let i = 0; i < bookingIds.length; i += 80) {
     const part = bookingIds.slice(i, i + 80);
     const result = await db
       .prepare(
-        `SELECT t.id, t.car_id, c.license_plate, t.external_trip_id, t.start_date, t.end_date, t.status, t.payout_cents
+        `SELECT t.id, t.car_id, c.license_plate, t.external_trip_id, t.start_date, t.end_date, t.status, t.payout_cents, t.gross_cents, t.tax_cents
            FROM trips t LEFT JOIN cars c ON c.id = t.car_id
           WHERE t.platform = 'wheelbase' AND t.external_trip_id IN (@@MARKS@@)`.replace("@@MARKS@@", part.map(() => "?").join(", "))
       )
       .bind(...part)
-      .all<{ id: number; car_id: number; license_plate: string | null; external_trip_id: string; start_date: string; end_date: string | null; status: string; payout_cents: number }>();
+      .all<{ id: number; car_id: number; license_plate: string | null; external_trip_id: string; start_date: string; end_date: string | null; status: string; payout_cents: number; gross_cents: number | null; tax_cents: number | null }>();
     for (const row of result.results) trips.set(row.external_trip_id, row);
   }
   const rows: ReconciliationRow[] = [];
@@ -114,6 +126,15 @@ export async function wheelbaseReconciliation(db: PortalD1, today: string): Prom
     }
     if ((trip.end_date ?? trip.start_date) < WHEELBASE_PAYMENT_CUTOVER) continue;
     const payout = Number(trip.payout_cents);
+    const money = {
+      platform: "wheelbase",
+      payout_cents: payout,
+      tax_cents: trip.tax_cents,
+      gross_cents: trip.gross_cents,
+    };
+    const partlyPaid = wheelbasePartlyPaid(money);
+    const renterDueCents = wheelbaseRenterDueCents(money);
+    const depositShort = Math.max(0, payout - deposited);
     rows.push({
       bookingId,
       tripId: Number(trip.id),
@@ -125,9 +146,16 @@ export async function wheelbaseReconciliation(db: PortalD1, today: string): Prom
       tripPayoutCents: payout,
       depositedCents: deposited,
       pendingCents: pending,
-      stillToComeCents: Math.max(0, payout - deposited),
+      stillToComeCents: Math.max(depositShort, renterDueCents),
       paymentCount: list.length,
-      reconcile: reconcileTrip({ endDate: trip.end_date, tripPayoutCents: payout, depositedCents: deposited, pendingCount: pendingRows.length }, today),
+      reconcile: reconcileTrip({
+        endDate: trip.end_date,
+        tripPayoutCents: payout,
+        depositedCents: deposited,
+        pendingCount: pendingRows.length,
+        partlyPaid,
+        renterDueCents,
+      }, today),
     });
   }
   rows.sort((a, b) =>

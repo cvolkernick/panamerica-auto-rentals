@@ -257,6 +257,10 @@ export type StatementTripInput = {
   pendingPayoutCents: number | null;
   /** payout - incomeCents (tax, delivery, reimbursements). Used to split tax across Wheelbase payments. Missing = 0. */
   passThroughCents?: number;
+  /** Wheelbase payout is below the booking subtotal: the renter still owes part of the booking. */
+  partlyPaid?: boolean;
+  /** Stored stand-in for the renter balance due when Amount Paid / Due are not on the trip row. */
+  renterDueCents?: number;
   /** FE-76: the date this line counts on. Missing = end date (or start date). */
   statementDate?: string;
   /** FE-76: the fee already figured for this line (per payment, plus any true-up). Can be negative. */

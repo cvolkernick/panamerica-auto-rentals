@@ -16,7 +16,7 @@
  */
 import { withCarInsurance, withOneCarInsurance } from "./car-insurance";
 import { withCarPhotos } from "./car-photos";
-import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
+import { extraMileageOf, extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement, wheelbasePartlyPaid, wheelbaseRenterDueCents } from "./reimbursements";
 import { archiveResponse, listCarSnapshots, parseArchiveFormat, snapshotVerified } from "./car-archive";
 import type { PortalD1 } from "./d1";
 import { forbidden, json, validationError } from "./http";
@@ -200,6 +200,7 @@ type TripRow = {
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
   extra_mileage_cents?: number | null;
+  gross_cents?: number | null;
 };
 
 type ExpenseRow = {
@@ -238,7 +239,7 @@ async function statementJson(
     db
       .prepare(
         selectReimbursement(
-          `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents, reimbursement_cents
+          `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income, payout_cents, tax_cents, delivery_cents, reimbursement_cents, gross_cents
            FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND start_date < ?
            ORDER BY COALESCE(end_date, start_date), id`,
           ready
@@ -261,8 +262,7 @@ async function statementJson(
     .filter((row) => inWindows(windows, row.start_date))
     .map((row) => {
       const deliveryCents = row.delivery_cents === null || row.delivery_cents === undefined ? 0 : Number(row.delivery_cents);
-      const taxCents = row.tax_cents === null ? 0 : Number(row.tax_cents);
-      const reimbursementCents = Math.max(0, Number(row.reimbursement_cents ?? 0)) + Math.max(0, Number(row.extras_cents ?? 0));
+      const reimbursementCents = reimbursementOf(row) + extrasOf(row);
       return {
         id: Number(row.id),
         platform: row.platform,
@@ -271,13 +271,15 @@ async function statementJson(
         endDate: row.end_date,
         status: row.status,
         countsAsIncome: Number(row.counts_as_income) === 1,
-        incomeCents: Number(row.payout_cents) - taxCents - deliveryCents - reimbursementCents,
+        incomeCents: ownerIncomeOf(row),
         deliveryCents,
         reimbursementCents,
-        extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
+        extraMileageCents: extraMileageOf(row),
         hasPending: false,
         pendingPayoutCents: null,
-        passThroughCents: taxCents + deliveryCents + reimbursementCents,
+        passThroughCents: passThroughOf(row),
+        partlyPaid: wheelbasePartlyPaid(row),
+        renterDueCents: wheelbaseRenterDueCents(row),
       };
     });
   const lines = expandPaymentTrips(rawTrips, await paymentInputsForTrips(db, rawTrips), {

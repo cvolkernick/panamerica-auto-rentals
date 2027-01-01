@@ -358,7 +358,14 @@ function paymentLines(
   const reconcileForMonth = (month: string, paidThroughCents: number): Reconcile => {
     const asOf = month === latestMonth ? today : minString(today, lastDayOfMonth(month));
     return reconcileTrip(
-      { endDate: trip.endDate, tripPayoutCents: trip.incomeCents, depositedCents: paidThroughCents, pendingCount: pending.length },
+      {
+        endDate: trip.endDate,
+        tripPayoutCents: trip.incomeCents,
+        depositedCents: paidThroughCents,
+        pendingCount: pending.length,
+        partlyPaid: trip.partlyPaid === true,
+        renterDueCents: trip.partlyPaid === true ? Math.max(0, trip.renterDueCents ?? 0) : 0,
+      },
       asOf
     );
   };

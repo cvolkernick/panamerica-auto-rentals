@@ -22,9 +22,12 @@ import {
   extrasOf,
   ownerIncomeOf,
   passThroughOf,
+  passThroughTaxCents,
   reimbursementOf,
   selectReimbursement,
   tripMoneyColumns,
+  wheelbasePartlyPaid,
+  wheelbaseRenterDueCents,
   type TripMoneyColumns,
 } from "./reimbursements";
 import { tripStatementDate, type StatementTripInput } from "./statement";
@@ -118,6 +121,8 @@ function statementInput(row: MoneyTripRow): StatementTripInput {
     hasPending: Number(row.has_pending) === 1,
     pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
     passThroughCents: passThroughOf(row),
+    partlyPaid: wheelbasePartlyPaid(row),
+    renterDueCents: wheelbaseRenterDueCents(row),
   };
 }
 
@@ -143,7 +148,15 @@ function tripEndLine(row: MoneyTripRow): AttributedMoneyLine {
   const reimbursementCents = reimbursementOf(row) + extrasOf(row);
   const deliveryCents = Number(row.delivery_cents ?? 0);
   const payoutCents = Number(row.payout_cents);
-  const taxCents = row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents);
+  const taxCents =
+    row.tax_cents === null || row.tax_cents === undefined
+      ? null
+      : passThroughTaxCents({
+          payoutCents,
+          taxCents: Number(row.tax_cents),
+          grossCents: row.gross_cents,
+          platform: row.platform,
+        });
   return {
     row,
     statementDate: row.end_date ?? row.start_date,
@@ -154,7 +167,7 @@ function tripEndLine(row: MoneyTripRow): AttributedMoneyLine {
     deliveryCents,
     reimbursementCents,
     extraMileageCents: extraMileageOf(row),
-    incomeCents: payoutCents - (taxCents ?? 0) - deliveryCents - reimbursementCents,
+    incomeCents: ownerIncomeOf(row),
     grossCents: row.gross_cents === null || row.gross_cents === undefined ? null : Number(row.gross_cents),
     platformFeesCents:
       row.platform_fees_cents === null || row.platform_fees_cents === undefined ? null : Number(row.platform_fees_cents),
@@ -182,10 +195,16 @@ function paymentLinesForTrip(
   const storedTotal = amounts.reduce((sum, value) => sum + value, 0);
   const tripPayoutCents = cleaned.trip.incomeCents + (cleaned.trip.passThroughCents ?? 0);
   const taxBase = Math.max(tripPayoutCents, storedTotal);
+  const passThroughTax = passThroughTaxCents({
+    payoutCents: Number(row.payout_cents),
+    taxCents: row.tax_cents,
+    grossCents: row.gross_cents,
+    platform: row.platform,
+  });
   const taxShares =
     row.tax_cents === null || row.tax_cents === undefined
       ? ownerPayments.map(() => 0)
-      : componentShares(amounts, Number(row.tax_cents), taxBase, storedTotal);
+      : componentShares(amounts, passThroughTax, taxBase, storedTotal);
   const deliveryShares = componentShares(amounts, Number(row.delivery_cents ?? 0), taxBase, storedTotal);
   const extraShares = componentShares(amounts, extrasOf(row), taxBase, storedTotal);
   const tripReimbShares = componentShares(amounts, reimbursementOf(row), taxBase, storedTotal);
