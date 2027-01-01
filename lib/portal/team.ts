@@ -47,6 +47,9 @@
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
+ *   GET /managers also returns each manager's current balance owed, from the same
+ *   listMoneyForManager math as the admin list. GET /managers/:id, GET /managers/:id/ledger
+ *   and GET /managers/:id/payout-due are read-only. No bank or account numbers.
  * The management fee, carry-forward, and payout-due figures are computed by the
  * statement code from these rows; nothing here sets them.
  *
@@ -89,6 +92,7 @@ import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-
 import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
 import { routeTeamManagerAssignments } from "./team-manager-assignments";
+import { routeTeamManagerLedger } from "./team-manager-ledger";
 import { handleTeamOwnerProfiles, isOwnerProfilePath } from "./team-owner-profiles";
 import { createTeamCar } from "./team-create";
 import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expense-batches";
@@ -724,6 +728,11 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     const cars = await listAllCars(db);
     return json({ cars: await withCarInsurance(db, await withCarPhotos(db, cars.map(teamCarJson))) });
   }
+
+  // Read-only manager ledger (team-manager-ledger.ts). Must run before assignment routing so
+  // GET /managers/:id is not a 404, while /managers/:id/assignments stays on the assignment routes.
+  const managerLedger = await routeTeamManagerLedger(request, db, rest, method);
+  if (managerLedger) return managerLedger;
 
   // Car-manager assignment (FE-189): GET /managers, GET /managers/:id/assignments, GET /cars/:id/managers,
   // POST and DELETE /cars/:id/manager. Writes need the full token (checked inside).

@@ -52,6 +52,10 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | POST | `/expense-batches/:id/commit` | expense token only: writes only the lines an admin approved, once (refused while any line is undecided). Body `{summaryHash}` |
 | GET | `/write-log` | `?carId=&limit=` (max 200), newest first |
 | GET | `/cars/:id/manager` | read-only; today's manager (America/New_York) or `null`, plus `owner_type`; 404 for an unknown car |
+| GET | `/managers` | read-only; managers with id, name, active, balance owed, and open assigned cars |
+| GET | `/managers/:id` | read-only; one manager: id, name, active, balance owed |
+| GET | `/managers/:id/ledger` | read-only; `?from=&to=&limit=` entries with running balance owed |
+| GET | `/managers/:id/payout-due` | read-only; amount due, partials paid, last payout; same calc as the portal |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
 | GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
 | POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |

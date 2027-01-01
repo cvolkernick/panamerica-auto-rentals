@@ -49,7 +49,10 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_commit_expense_batch(batch_id, summary_hash)` | `POST /expense-batches/:id/commit` (expense token only; refused until an admin has decided every line in the portal; writes only the approved lines) | write |
 | `panam_get_car_manager(car_id)` | `GET /cars/:id/manager` | read |
 | `panam_list_car_managers()` | `GET /managers/assignments` | read |
-| `panam_list_managers()` | `GET /managers (managers with open assigned cars)` | read |
+| `panam_list_managers()` | `GET /managers (managers with open assigned cars and balance owed)` | read |
+| `panam_get_manager(manager_id)` | `GET /managers/:id` (id, name, active, balance owed) | read |
+| `panam_get_manager_ledger(manager_id, from_date?, to_date?, limit?)` | `GET /managers/:id/ledger?from&to&limit` | read |
+| `panam_get_manager_amount_due(manager_id)` | `GET /managers/:id/payout-due` | read |
 | `panam_list_manager_assignments(manager_id)` | `GET /managers/:id/assignments` | read |
 | `panam_list_car_manager_history(car_id)` | `GET /cars/:id/managers` | read |
 | `panam_assign_car_manager(car_id, manager_id, start_date?)` | `POST /cars/:id/manager (full token)` | write |
