@@ -248,20 +248,36 @@ export type RefundReviewReason =
   | "reversal_without_refund"
   | "refund_reversal_mismatch";
 
-function refundPairIsMatched(refund: RefundTxn, reversal: RefundTxn): boolean {
+function refundPairIsConsistent(refund: RefundTxn, reversal: RefundTxn): boolean {
+  if (refund.amountAbs <= 0) return false;
+  if (refund.credit !== 0 || refund.debit !== 0) return false;
+  if (Math.abs(refund.ccFee) !== Math.abs(reversal.ccFee)) return false;
+  if (Math.abs(refund.wheelbaseFee) !== Math.abs(reversal.wheelbaseFee)) return false;
+  const clawback = reversal.debit - reversal.credit;
+  return clawback === reversal.amountAbs - Math.abs(reversal.ccFee) - Math.abs(reversal.wheelbaseFee);
+}
+
+/** Cancelled bookings: same Amount, Refund moves no money, clawback is a debit equal to the refund or the refund net of fees. */
+function refundPairIsMatchedCancelled(refund: RefundTxn, reversal: RefundTxn): boolean {
   if (refund.amountAbs <= 0) return false;
   if (refund.amountAbs !== reversal.amountAbs) return false;
   if (refund.credit !== 0 || refund.debit !== 0) return false;
-  return true;
+  if (reversal.credit !== 0 || reversal.debit <= 0) return false;
+  const clawback = reversal.debit - reversal.credit;
+  const netOfFees = reversal.amountAbs - Math.abs(reversal.ccFee) - Math.abs(reversal.wheelbaseFee);
+  return clawback === refund.amountAbs || clawback === netOfFees;
 }
 
 /**
  * Pair Refund rows with Reversal rows of the same Amount, in file order.
- * A matched pair becomes one money movement taken from the Reversal: its
- * Credit/Debit feed payout, and its card and Wheelbase fees come off platform
- * fees. Unpaired rows, and a Refund that moves money, stay in review.
+ * Completed bookings keep the prior reconcile check. Owner/Renter Cancelled
+ * bookings accept a same-amount debit clawback equal to the refund or the
+ * refund net of platform fees. Unpaired rows stay in review.
  */
-export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
+export function pairWheelbaseRefunds(
+  rows: readonly RefundTxn[],
+  options: { cancelled?: boolean } = {}
+): {
   applied: Omit<KnownTxn, "bookingId">[];
   review: { row: RefundTxn; reason: RefundReviewReason }[];
   /** Rows consumed by each applied movement: the Reversal/Withdrawal that carried it and its Refund. */
@@ -284,7 +300,10 @@ export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
       continue;
     }
     used.add(reversal);
-    if (!refundPairIsMatched(refund, reversal)) {
+    const matched = options.cancelled
+      ? refundPairIsMatchedCancelled(refund, reversal)
+      : refundPairIsConsistent(refund, reversal);
+    if (!matched) {
       review.push({ row: refund, reason: "refund_reversal_mismatch" });
       review.push({ row: reversal, reason: "refund_reversal_mismatch" });
       continue;
@@ -409,7 +428,15 @@ function parseWheelbase(
   const refundsByBooking = new Map<string, RefundTxn[]>();
   const chargeCentsByBooking = new Map<string, number | null>();
   const refundCentsByBooking = new Map<string, number | null>();
+  const chargeLinesByBooking = new Map<string, number>();
+  const statusByBooking = new Map<string, string>();
   const paymentsByBooking = new Map<string, MappedPayment[]>();
+
+  reservations.table.rows.forEach((cells) => {
+    const record = rowRecord(reservations.table.headers, cells);
+    const bookingId = clip(record["Booking ID"] ?? "", 64);
+    if (bookingId) statusByBooking.set(bookingId, clip(record.Status ?? "", 80));
+  });
 
   const addSignedAmount = (map: Map<string, number | null>, bookingId: string, cents: number | null) => {
     if (map.get(bookingId) === null) return;
@@ -510,7 +537,18 @@ function parseWheelbase(
       return;
     }
     if (CHARGE_TYPES.has(typeRaw)) {
-      addSignedAmount(chargeCentsByBooking, bookingId, parseMoneyToCents(record.Amount ?? ""));
+      chargeLinesByBooking.set(bookingId, (chargeLinesByBooking.get(bookingId) ?? 0) + 1);
+      const chargeAmount = parseMoneyToCents(record.Amount ?? "");
+      addSignedAmount(chargeCentsByBooking, bookingId, chargeAmount);
+      if (chargeAmount === null) {
+        reviewItems.push({
+          rowNumber,
+          kind: "unparsed",
+          externalTripId: bookingId,
+          typeRaw,
+          detail: detailFrom(record, TRANSACTION_DETAIL_KEYS, { bookingId, reason: "unparsed_charge_amount" }),
+        });
+      }
     }
     if (REFUND_TYPES.has(typeRaw)) {
       if (typeRaw === "Refund") addSignedAmount(refundCentsByBooking, bookingId, amount);
@@ -544,7 +582,9 @@ function parseWheelbase(
   });
 
   for (const [bookingId, rows] of refundsByBooking) {
-    const paired = pairWheelbaseRefunds(rows);
+    const paired = pairWheelbaseRefunds(rows, {
+      cancelled: isOwnerOrRenterCancelled(statusByBooking.get(bookingId) ?? ""),
+    });
     if (paired.applied.length > 0) {
       const bucket = knownByBooking.get(bookingId) ?? [];
       for (const txn of paired.applied) bucket.push({ ...txn, bookingId });
@@ -647,11 +687,33 @@ function parseWheelbase(
       }
     }
     const payout = credit - debit;
+    const cancelled = Boolean(status) && isOwnerOrRenterCancelled(status);
+    const chargeLines = chargeLinesByBooking.get(bookingId) ?? 0;
     const chargeNet = wheelbaseChargeNetCents(
       chargeCentsByBooking.has(bookingId) ? (chargeCentsByBooking.get(bookingId) ?? null) : 0,
       refundCentsByBooking.has(bookingId) ? (refundCentsByBooking.get(bookingId) ?? null) : 0
     );
-    const cancelledNetZero = Boolean(status) && isOwnerOrRenterCancelled(status) && chargeNet === 0;
+    const cancelledNetKnown = cancelled && chargeLines > 0 && chargeNet !== null;
+    const cancelledNetZero = cancelledNetKnown && chargeNet === 0;
+    const cancelledNetNegative = cancelledNetKnown && chargeNet < 0;
+    if (cancelled && chargeLines === 0) {
+      reviewItems.push({
+        rowNumber,
+        kind: "unmatched_booking",
+        externalTripId: bookingId,
+        typeRaw: null,
+        detail: detailFrom(record, RESERVATION_DETAIL_KEYS, { reason: "cancelled_without_charges" }),
+      });
+    }
+    if (cancelledNetNegative) {
+      reviewItems.push({
+        rowNumber,
+        kind: "unparsed",
+        externalTripId: bookingId,
+        typeRaw: null,
+        detail: detailFrom(record, RESERVATION_DETAIL_KEYS, { reason: "cancelled_negative_net" }),
+      });
+    }
     // 0035: raw Addon Amount (absent column = not parsed, keeps the stored value). The double-deduction guard against
     // toll/fuel renter charges runs at commit (lib/portal/reimbursements.ts wheelbaseRetainedExtrasCents).
     const addonText = WHEELBASE_EXTRAS_HEADER in record ? (record[WHEELBASE_EXTRAS_HEADER] ?? "").trim() : null;
@@ -663,7 +725,7 @@ function parseWheelbase(
     trips.push({
       rowNumber,
       externalTripId: bookingId,
-      externalVehicleId: rentalId || null,
+      externalVehicleId: plates.plate ? null : rentalId || null,
       vin: null,
       plate: plates.plate,
       plateCandidates: plates.candidates,
@@ -679,10 +741,14 @@ function parseWheelbase(
       deliveryCents: null,
       extrasCents: addon === null ? null : Math.max(0, addon),
       extraMileageCents: wheelbaseExtraMileageCents(record),
-      pendingPayoutCents: cancelledNetZero ? 0 : pendingNet,
-      hasPending: cancelledNetZero ? false : hasPending,
+      pendingPayoutCents: cancelledNetZero || cancelledNetNegative ? 0 : pendingNet,
+      hasPending: cancelledNetZero || cancelledNetNegative ? false : hasPending,
       countsAsIncome:
-        error === null && status ? (cancelledNetZero ? false : wheelbaseCountsAsIncome(status, payout, chargeNet)) : false,
+        error === null && status
+          ? cancelledNetZero || cancelledNetNegative
+            ? false
+            : wheelbaseCountsAsIncome(status, payout, cancelledNetKnown ? chargeNet : undefined)
+          : false,
       error,
       payments: paymentsByBooking.get(bookingId) ?? [],
     });

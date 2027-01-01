@@ -385,6 +385,29 @@ export async function rememberPlatformVehicle(
     .run();
 }
 
+/** Insert a platform vehicle mapping only when that id is unused. A different car is a conflict. */
+export async function rememberPlatformVehicleIfAbsent(
+  db: PortalD1,
+  carId: number,
+  platform: string,
+  externalVehicleId: string,
+  actorId: number
+): Promise<"inserted" | "kept" | "conflict"> {
+  const existing = await db
+    .prepare(`SELECT car_id FROM car_platform_ids WHERE platform = ? AND external_vehicle_id = ?`)
+    .bind(platform, externalVehicleId)
+    .first<{ car_id: number }>();
+  if (existing) return Number(existing.car_id) === carId ? "kept" : "conflict";
+  await db
+    .prepare(
+      `INSERT INTO car_platform_ids (car_id, platform, external_vehicle_id, created_by)
+       VALUES (?, ?, ?, ?)`
+    )
+    .bind(carId, platform, externalVehicleId, actorId)
+    .run();
+  return "inserted";
+}
+
 export async function assignImportLine(
   db: PortalD1,
   importId: number,
@@ -586,7 +609,33 @@ export async function commitTripImport(
         .run();
     }
     if (line.external_vehicle_id && line.car_id !== null) {
-      await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
+      if (header.platform === "wheelbase") {
+        // Persist a Rental ID only when Vehicle Internal ID (plate) was blank, and never overwrite.
+        if (!line.plate) {
+          const remembered = await rememberPlatformVehicleIfAbsent(
+            db,
+            line.car_id,
+            header.platform,
+            line.external_vehicle_id,
+            actorId
+          );
+          if (remembered === "conflict") {
+            await insertReviewItem(db, importId, {
+              rowNumber: line.row_number,
+              kind: "unmatched_booking",
+              externalTripId: line.external_trip_id,
+              typeRaw: null,
+              detail: {
+                bookingId: line.external_trip_id ?? "",
+                rentalId: line.external_vehicle_id,
+                reason: "rental_id_mapping_conflict",
+              },
+            });
+          }
+        }
+      } else {
+        await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
+      }
     }
   }
   // FE-76: keep the payments of the Wheelbase trips this commit wrote. Never deletes or zeroes stored rows.

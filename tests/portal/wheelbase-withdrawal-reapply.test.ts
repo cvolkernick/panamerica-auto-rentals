@@ -77,10 +77,11 @@ describe("lone renter-side Refund", () => {
       [CAR_A_RESERVATION],
       [CAR_A_CHARGE, CAR_A_WB_FEE, CAR_A_REFUND, CAR_A_WITHDRAWAL, CAR_A_FEE_REFUND]
     );
-    assert.deepEqual(value.reviewItems, []);
-    // 97.00 - 5.00 - 93.00 = -1.00.
+    // 97.00 - 5.00 - 93.00 = -1.00. Charge net is 100.00 - 95.00 - 15.00 = -10.00.
     assert.equal(value.trips[0].payoutCents, -100);
     assert.equal(value.trips[0].countsAsIncome, false);
+    assert.equal(value.trips[0].hasPending, false);
+    assert.equal(value.reviewItems.some((item) => item.detail.reason === "cancelled_negative_net"), true);
   });
 
   test("a lone Refund that still carries a fee stays in review (other unpaired behavior is unchanged)", () => {

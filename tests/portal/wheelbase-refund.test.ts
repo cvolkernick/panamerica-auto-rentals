@@ -83,11 +83,17 @@ describe("wheelbase refunds", () => {
     assert.equal(value.reviewItems[0].detail.reason, "reversal_without_refund");
   });
 
-  test("a same-amount Refund + Reversal is matched even when Debit is the full Amount", () => {
-    const fullDebit = REVERSAL.replace("$97.00", "$100.00");
-    const matched = parse([RESERVATION], [CHARGE, REFUND, fullDebit]);
-    assert.deepEqual(matched.reviewItems, []);
-    assert.equal(matched.trips[0].payoutCents, 29100 - 10000);
+  test("amounts that do not reconcile keep both rows in review", () => {
+    const badReversal = REVERSAL.replace("$97.00", "$100.00");
+    const bad = parse([RESERVATION], [CHARGE, REFUND, badReversal]);
+    assert.equal(bad.trips[0].payoutCents, 29100);
+    assert.deepEqual(
+      bad.reviewItems.map((item) => [item.typeRaw, item.detail.reason]),
+      [
+        ["Refund", "refund_reversal_mismatch"],
+        ["Reversal", "refund_reversal_mismatch"],
+      ]
+    );
 
     const movingRefund = REFUND.replace(/\$0\.00,\$0\.00$/, "$0.00,$97.00");
     const moving = parse([RESERVATION], [CHARGE, movingRefund, REVERSAL]);
