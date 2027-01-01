@@ -33,12 +33,13 @@ describe("wheelbase cancelled refunds", () => {
     assert.equal(trip.plate, null);
     assert.deepEqual(trip.plateCandidates, []);
     assert.equal(trip.externalVehicleId, "586460");
-    // Charge credits 114.00 + 90.58, then Withdrawal 95.66 and Reversal 127.11.
-    assert.equal(trip.payoutCents, 11400 + 9058 - 9566 - 12711);
+    // Charge credits 114.00 + 90.58 = 204.58; clawback debits 90.24 + 114.34 = 204.58.
+    assert.equal(trip.payoutCents, 0);
     assert.equal(trip.countsAsIncome, false);
     assert.equal(trip.hasPending, false);
     assert.equal(trip.pendingPayoutCents, 0);
     assert.deepEqual(value.reviewItems, []);
+    assert.equal((trip.payments ?? []).reduce((sum, payment) => sum + payment.payoutCents, 0), 0);
   });
 
   test("a partially refunded Renter Cancelled booking keeps the remaining net as income", () => {
@@ -101,7 +102,28 @@ describe("wheelbase cancelled refunds", () => {
     assert.equal(row?.countsAsIncome, false);
     assert.equal(row?.hasPending, false);
     assert.equal(row?.pendingPayoutCents, 0);
+    assert.equal(row?.payoutCents, 0);
     assert.equal(payload.reviewItems.length, 0);
+
+    const committed = await call(env, "POST", `/api/portal/admin/imports/${(uploaded.data as { import: { id: number } }).import.id}/commit`);
+    assert.equal(committed.status, 200, committed.text);
+    const trip = await db
+      .prepare(
+        `SELECT car_id, payout_cents, counts_as_income, has_pending, pending_payout_cents
+         FROM trips WHERE platform = 'wheelbase' AND external_trip_id = '17572377'`
+      )
+      .bind()
+      .first<{ car_id: number; payout_cents: number; counts_as_income: number; has_pending: number; pending_payout_cents: number }>();
+    assert.equal(Number(trip?.car_id), 11);
+    assert.equal(Number(trip?.payout_cents), 0);
+    assert.equal(Number(trip?.counts_as_income), 0);
+    assert.equal(Number(trip?.has_pending), 0);
+    assert.equal(Number(trip?.pending_payout_cents), 0);
+    const payments = await db
+      .prepare(`SELECT COALESCE(SUM(payout_cents), 0) AS total FROM wheelbase_payments WHERE booking_id = '17572377'`)
+      .bind()
+      .first<{ total: number }>();
+    assert.equal(Number(payments?.total), 0);
   });
 
   test("blank Vehicle Internal ID stays no_vehicle_key when Rental ID is not mapped", async () => {
@@ -281,10 +303,115 @@ describe("wheelbase cancelled refunds", () => {
       .bind()
       .first<{ car_id: number }>();
     assert.equal(Number(stored?.car_id), 12);
+    const trip = await db
+      .prepare(`SELECT COUNT(*) AS n FROM trips WHERE platform = 'wheelbase' AND external_trip_id = '17572377'`)
+      .bind()
+      .first<{ n: number }>();
+    assert.equal(Number(trip?.n), 0);
     const conflict = await db
       .prepare(`SELECT detail FROM import_review_items WHERE import_id = ? AND detail LIKE '%rental_id_mapping_conflict%'`)
       .bind(payload.import.id)
       .first<{ detail: string }>();
     assert.ok(conflict);
+  });
+
+  test("commit leaves an existing trip untouched when a cancelled booking has no charge lines", async () => {
+    const env = devEnv(PANAMERICA);
+    const db = requireDb(env);
+    await db
+      .prepare(
+        `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+         VALUES (11, 1, 2015, 'Kia', 'Optima', 'Blue', 'TEST011', '1TSTCAR0000000011')`
+      )
+      .bind()
+      .run();
+    await db.prepare(`UPDATE cars SET ledger_start_date = '2000-01-01' WHERE id = 11`).bind().run();
+    await db
+      .prepare(
+        `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents, pending_payout_cents, has_pending)
+         VALUES (11, 'wheelbase', '17572379', '2026-12-20', '2026-12-21', 'Owner Cancelled', 1, 0, 0, 1495, 0, 1495, 1)`
+      )
+      .bind()
+      .run();
+    const reservations = [
+      "Booking ID,Status,Rental ID,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "17572379,Owner Cancelled,586460,,2026-12-20,2026-12-21,36000,36000,0.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-12-20,0001-01-01,#17572379 - Test Guest,Owner Refund,$20.00,$0.00,$0.00,$0.00,$0.00",
+    ].join("\n");
+    const form = new FormData();
+    form.set("reservations", csvFile("booking-export.csv", reservations));
+    form.set("transactions", csvFile("transactions-export.csv", transactions));
+    const uploaded = await uploadImport(env, form);
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const importId = (uploaded.data as { import: { id: number } }).import.id;
+    const committed = await call(env, "POST", `/api/portal/admin/imports/${importId}/commit`);
+    assert.equal(committed.status, 200, committed.text);
+    const trip = await db
+      .prepare(
+        `SELECT payout_cents, counts_as_income, pending_payout_cents, has_pending FROM trips WHERE external_trip_id = '17572379'`
+      )
+      .bind()
+      .first<{ payout_cents: number; counts_as_income: number; pending_payout_cents: number; has_pending: number }>();
+    assert.deepEqual(
+      {
+        payout: Number(trip?.payout_cents),
+        income: Number(trip?.counts_as_income),
+        pending: Number(trip?.pending_payout_cents),
+        hasPending: Number(trip?.has_pending),
+      },
+      { payout: 1495, income: 1, pending: 1495, hasPending: 1 }
+    );
+  });
+
+  test("commit leaves an existing trip untouched when a cancelled charge Amount is unparsed", async () => {
+    const env = devEnv(PANAMERICA);
+    const db = requireDb(env);
+    await db
+      .prepare(
+        `INSERT INTO cars (id, owner_id, year, make, model, color, license_plate, vin)
+         VALUES (11, 1, 2015, 'Kia', 'Optima', 'Blue', 'TEST011', '1TSTCAR0000000011')`
+      )
+      .bind()
+      .run();
+    await db
+      .prepare(
+        `INSERT INTO trips (car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income, gross_cents, platform_fees_cents, payout_cents, tax_cents, pending_payout_cents, has_pending)
+         VALUES (11, 'wheelbase', '17572381', '2026-12-20', '2026-12-21', 'Owner Cancelled', 1, 5000, 0, 4800, 0, 0, 0)`
+      )
+      .bind()
+      .run();
+    const reservations = [
+      "Booking ID,Status,Rental ID,Vehicle Internal ID,Start,End,Start Time,End Time,Subtotal",
+      "17572381,Owner Cancelled,586460,,2026-12-20,2026-12-21,36000,36000,50.00",
+    ].join("\n");
+    const transactions = [
+      "Date,Deposit Date,Reservation,Type,Amount,CC Fee,Wheelbase Fee,Credit,Debit",
+      "2026-12-20,2026-12-21,#17572381 - Test Guest,Full Reservation Charge,abc,$1.50,$0.00,$48.50,$0.00",
+    ].join("\n");
+    const parsed = wheelbaseMapper.parse({
+      reservations: { filename: "r.csv", text: reservations, bytes: reservations.length },
+      transactions: { filename: "t.csv", text: transactions, bytes: transactions.length },
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    assert.equal(parsed.value.trips[0].countsAsIncome, false);
+    assert.equal(parsed.value.reviewItems.some((item) => item.detail.reason === "unparsed_charge_amount"), true);
+
+    const form = new FormData();
+    form.set("reservations", csvFile("booking-export.csv", reservations));
+    form.set("transactions", csvFile("transactions-export.csv", transactions));
+    const uploaded = await uploadImport(env, form);
+    assert.equal(uploaded.status, 201, uploaded.text);
+    const importId = (uploaded.data as { import: { id: number } }).import.id;
+    const committed = await call(env, "POST", `/api/portal/admin/imports/${importId}/commit`);
+    assert.equal(committed.status, 200, committed.text);
+    const trip = await db
+      .prepare(`SELECT payout_cents, counts_as_income FROM trips WHERE external_trip_id = '17572381'`)
+      .bind()
+      .first<{ payout_cents: number; counts_as_income: number }>();
+    assert.equal(Number(trip?.payout_cents), 4800);
+    assert.equal(Number(trip?.counts_as_income), 1);
   });
 });

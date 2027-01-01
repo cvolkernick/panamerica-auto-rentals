@@ -18,7 +18,7 @@ import {
   sumPlatformLines,
 } from "./payment-month-money";
 import type { ExpenseCategory } from "./expenses";
-import { plateFallbackText } from "./import/wheelbase";
+import { isOwnerOrRenterCancelled, plateFallbackText } from "./import/wheelbase";
 import type { ExpenseWrite } from "./validate";
 import { carLedgerStart, clampToLedgerStart, capEnd, carViewEnd } from "./ledger-start";
 import { payoutsCarIdIsNullable } from "./owner-payouts";
@@ -528,7 +528,56 @@ export async function commitTripImport(
   // Car history (A2): leave out lines that would hit a closed window or a retired car, before any write.
   const skippedClosedPeriod = await closedPeriodLines(db, header.platform, ready);
   const skippedIds = new Set(skippedClosedPeriod.map((line) => line.lineId));
-  const written = ready.filter((row) => !skippedIds.has(Number(row.id)));
+  const reviewRows = await listReviewItems(db, importId);
+  const reviewReasons = new Map<string, Set<string>>();
+  for (const item of reviewRows) {
+    if (!item.external_trip_id) continue;
+    let reason = "";
+    try {
+      reason = String((JSON.parse(item.detail) as { reason?: string }).reason ?? "");
+    } catch {
+      reason = "";
+    }
+    const set = reviewReasons.get(item.external_trip_id) ?? new Set<string>();
+    if (reason) set.add(reason);
+    reviewReasons.set(item.external_trip_id, set);
+  }
+  const written: ImportLineRow[] = [];
+  for (const line of ready) {
+    const reasons = line.external_trip_id ? reviewReasons.get(line.external_trip_id) : undefined;
+    const cancelled = isOwnerOrRenterCancelled(line.status_raw ?? "");
+    let mappingConflict = false;
+    if (header.platform === "wheelbase" && !line.plate && line.external_vehicle_id && line.car_id !== null) {
+      const existing = await db
+        .prepare(`SELECT car_id FROM car_platform_ids WHERE platform = ? AND external_vehicle_id = ?`)
+        .bind(header.platform, line.external_vehicle_id)
+        .first<{ car_id: number }>();
+      mappingConflict = Boolean(existing && Number(existing.car_id) !== line.car_id);
+    }
+    if (mappingConflict) {
+      await insertReviewItem(db, importId, {
+        rowNumber: line.row_number,
+        kind: "unmatched_booking",
+        externalTripId: line.external_trip_id,
+        typeRaw: null,
+        detail: {
+          bookingId: line.external_trip_id ?? "",
+          rentalId: line.external_vehicle_id ?? "",
+          reason: "rental_id_mapping_conflict",
+        },
+      });
+      continue;
+    }
+    if (
+      cancelled &&
+      (reasons?.has("cancelled_without_charges") ||
+        reasons?.has("cancelled_unparsed_charge") ||
+        reasons?.has("unparsed_charge_amount"))
+    ) {
+      continue;
+    }
+    if (!skippedIds.has(Number(line.id))) written.push(line);
+  }
   // Counts only: which written lines update a trip already stored (same platform + external id). The upsert
   // below is what makes a re-import idempotent; this read does not change what is written.
   const storedIds = await storedTripIds(
@@ -612,26 +661,13 @@ export async function commitTripImport(
       if (header.platform === "wheelbase") {
         // Persist a Rental ID only when Vehicle Internal ID (plate) was blank, and never overwrite.
         if (!line.plate) {
-          const remembered = await rememberPlatformVehicleIfAbsent(
+          await rememberPlatformVehicleIfAbsent(
             db,
             line.car_id,
             header.platform,
             line.external_vehicle_id,
             actorId
           );
-          if (remembered === "conflict") {
-            await insertReviewItem(db, importId, {
-              rowNumber: line.row_number,
-              kind: "unmatched_booking",
-              externalTripId: line.external_trip_id,
-              typeRaw: null,
-              detail: {
-                bookingId: line.external_trip_id ?? "",
-                rentalId: line.external_vehicle_id,
-                reason: "rental_id_mapping_conflict",
-              },
-            });
-          }
         }
       } else {
         await rememberPlatformVehicle(db, line.car_id, header.platform, line.external_vehicle_id, actorId);
