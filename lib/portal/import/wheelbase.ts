@@ -53,15 +53,17 @@ export const WHEELBASE_KNOWN_TYPES = [
 /**
  * A refund shows up as two rows for the same booking and the same Amount.
  * "Refund" is the renter side (Credit and Debit are both zero). "Reversal" is
- * the payout clawback: Debit = |Amount| - |CC Fee| - |Wheelbase Fee|, because
- * the card fee comes back with the refund. Only the Reversal moves money, so a
- * matched pair is counted once, from the Reversal. Anything that does not pair
- * cleanly stays in review instead of being guessed.
+ * the payout clawback. Only the Reversal moves money, so a matched pair is
+ * counted once, from the Reversal: its Credit/Debit feed payout as exported.
+ * A Refund paired with a Withdrawal or Reversal of the same amount is a match
+ * even when Debit is the full Amount rather than Amount minus fees.
  *
  * "Withdrawal" is the same payout clawback under another label and behaves
  * exactly like "Reversal". A lone Refund that moves no money at all (Credit,
  * Debit, CC Fee and Wheelbase Fee all zero, for example a renter services fee
  * refund) is renter-side only: it is counted as $0 and not parked.
+ *
+ * A Refund that itself moves money (non-zero Credit or Debit) stays in review.
  */
 export const WHEELBASE_REFUND_TYPES = ["Refund", "Reversal", "Withdrawal"] as const;
 
@@ -72,6 +74,7 @@ export function isClawbackType(typeRaw: string): boolean {
 
 const KNOWN_TYPES = new Set<string>(WHEELBASE_KNOWN_TYPES);
 const REFUND_TYPES = new Set<string>(WHEELBASE_REFUND_TYPES);
+const CHARGE_TYPES = new Set<string>(["Full Reservation Charge", "Manual Charge", "Remainder Charge"]);
 
 export function isKnownWheelbaseType(typeRaw: string): boolean {
   return KNOWN_TYPES.has(typeRaw);
@@ -245,20 +248,18 @@ export type RefundReviewReason =
   | "reversal_without_refund"
   | "refund_reversal_mismatch";
 
-function refundPairIsConsistent(refund: RefundTxn, reversal: RefundTxn): boolean {
+function refundPairIsMatched(refund: RefundTxn, reversal: RefundTxn): boolean {
   if (refund.amountAbs <= 0) return false;
+  if (refund.amountAbs !== reversal.amountAbs) return false;
   if (refund.credit !== 0 || refund.debit !== 0) return false;
-  if (Math.abs(refund.ccFee) !== Math.abs(reversal.ccFee)) return false;
-  if (Math.abs(refund.wheelbaseFee) !== Math.abs(reversal.wheelbaseFee)) return false;
-  const clawback = reversal.debit - reversal.credit;
-  return clawback === reversal.amountAbs - Math.abs(reversal.ccFee) - Math.abs(reversal.wheelbaseFee);
+  return true;
 }
 
 /**
  * Pair Refund rows with Reversal rows of the same Amount, in file order.
- * A clean pair becomes one money movement taken from the Reversal: its
+ * A matched pair becomes one money movement taken from the Reversal: its
  * Credit/Debit feed payout, and its card and Wheelbase fees come off platform
- * fees. Unpaired or inconsistent rows are returned for review.
+ * fees. Unpaired rows, and a Refund that moves money, stay in review.
  */
 export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
   applied: Omit<KnownTxn, "bookingId">[];
@@ -283,7 +284,7 @@ export function pairWheelbaseRefunds(rows: readonly RefundTxn[]): {
       continue;
     }
     used.add(reversal);
-    if (!refundPairIsConsistent(refund, reversal)) {
+    if (!refundPairIsMatched(refund, reversal)) {
       review.push({ row: refund, reason: "refund_reversal_mismatch" });
       review.push({ row: reversal, reason: "refund_reversal_mismatch" });
       continue;
@@ -309,14 +310,38 @@ function refundIsRenterSideOnly(refund: RefundTxn): boolean {
   return refund.credit === 0 && refund.debit === 0 && refund.ccFee === 0 && refund.wheelbaseFee === 0;
 }
 
+export function isOwnerOrRenterCancelled(status: string): boolean {
+  const normalized = status.trim().toLowerCase();
+  return normalized === "owner cancelled" || normalized === "renter cancelled";
+}
+
+/**
+ * Charge Amounts minus Refund Amounts, in cents. Withdrawal and Reversal rows are the payout
+ * clawback of those refunds and are not subtracted again. Null when a needed Amount did not parse.
+ */
+export function wheelbaseChargeNetCents(chargeCents: number | null, refundCents: number | null): number | null {
+  if (chargeCents === null || refundCents === null) return null;
+  return chargeCents + refundCents;
+}
+
 /**
  * A cancelled trip counts as income only when it kept money (payout above zero), such as a kept
  * cancellation fee. A cancelled trip whose payout is zero or negative (for example a payout that was
  * clawed back) is not income.
+ *
+ * Owner Cancelled and Renter Cancelled use charge net when it is known: net zero (tolerance 0) is
+ * not income; a partial refund keeps the remaining net as income.
  */
-export function wheelbaseCountsAsIncome(status: string, payoutCents: number): boolean {
+export function wheelbaseCountsAsIncome(
+  status: string,
+  payoutCents: number,
+  chargeNetCents?: number | null
+): boolean {
   const normalized = status.trim().toLowerCase();
   if (normalized === "returned" || normalized === "completed" || normalized === "complete") return true;
+  if (isOwnerOrRenterCancelled(status) && chargeNetCents !== undefined && chargeNetCents !== null) {
+    return chargeNetCents > 0;
+  }
   if (normalized.includes("cancel")) return payoutCents > 0;
   return payoutCents !== 0;
 }
@@ -382,7 +407,18 @@ function parseWheelbase(
   const knownByBooking = new Map<string, KnownTxn[]>();
   const bookingsWithRows = new Set<string>();
   const refundsByBooking = new Map<string, RefundTxn[]>();
+  const chargeCentsByBooking = new Map<string, number | null>();
+  const refundCentsByBooking = new Map<string, number | null>();
   const paymentsByBooking = new Map<string, MappedPayment[]>();
+
+  const addSignedAmount = (map: Map<string, number | null>, bookingId: string, cents: number | null) => {
+    if (map.get(bookingId) === null) return;
+    if (cents === null) {
+      map.set(bookingId, null);
+      return;
+    }
+    map.set(bookingId, (map.get(bookingId) ?? 0) + cents);
+  };
   const copies = new Map<string, number>();
   const addPayment = (parts: PaymentKeyParts, depositRaw: string, payoutCents: number, platformFeesCents: number) => {
     if (payoutCents === 0) return;
@@ -473,7 +509,11 @@ function parseWheelbase(
       knownByBooking.set(bookingId, ownerBucket);
       return;
     }
+    if (CHARGE_TYPES.has(typeRaw)) {
+      addSignedAmount(chargeCentsByBooking, bookingId, parseMoneyToCents(record.Amount ?? ""));
+    }
     if (REFUND_TYPES.has(typeRaw)) {
+      if (typeRaw === "Refund") addSignedAmount(refundCentsByBooking, bookingId, amount);
       const refunds = refundsByBooking.get(bookingId) ?? [];
       refunds.push({
         rowNumber,
@@ -591,6 +631,7 @@ function parseWheelbase(
       else tax += parsed;
     }
     const plates = wheelbasePlates(record["Vehicle Internal ID"] ?? "");
+    const rentalId = clip(record["Rental ID"] ?? "", 64);
     let credit = 0;
     let debit = 0;
     let fees = 0;
@@ -606,6 +647,11 @@ function parseWheelbase(
       }
     }
     const payout = credit - debit;
+    const chargeNet = wheelbaseChargeNetCents(
+      chargeCentsByBooking.has(bookingId) ? (chargeCentsByBooking.get(bookingId) ?? null) : 0,
+      refundCentsByBooking.has(bookingId) ? (refundCentsByBooking.get(bookingId) ?? null) : 0
+    );
+    const cancelledNetZero = Boolean(status) && isOwnerOrRenterCancelled(status) && chargeNet === 0;
     // 0035: raw Addon Amount (absent column = not parsed, keeps the stored value). The double-deduction guard against
     // toll/fuel renter charges runs at commit (lib/portal/reimbursements.ts wheelbaseRetainedExtrasCents).
     const addonText = WHEELBASE_EXTRAS_HEADER in record ? (record[WHEELBASE_EXTRAS_HEADER] ?? "").trim() : null;
@@ -617,7 +663,7 @@ function parseWheelbase(
     trips.push({
       rowNumber,
       externalTripId: bookingId,
-      externalVehicleId: null,
+      externalVehicleId: rentalId || null,
       vin: null,
       plate: plates.plate,
       plateCandidates: plates.candidates,
@@ -633,9 +679,10 @@ function parseWheelbase(
       deliveryCents: null,
       extrasCents: addon === null ? null : Math.max(0, addon),
       extraMileageCents: wheelbaseExtraMileageCents(record),
-      pendingPayoutCents: pendingNet,
-      hasPending,
-      countsAsIncome: error === null && status ? wheelbaseCountsAsIncome(status, payout) : false,
+      pendingPayoutCents: cancelledNetZero ? 0 : pendingNet,
+      hasPending: cancelledNetZero ? false : hasPending,
+      countsAsIncome:
+        error === null && status ? (cancelledNetZero ? false : wheelbaseCountsAsIncome(status, payout, chargeNet)) : false,
       error,
       payments: paymentsByBooking.get(bookingId) ?? [],
     });

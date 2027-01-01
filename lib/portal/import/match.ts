@@ -16,6 +16,8 @@ type CarIdRow = { car_id: number };
  * First unique hit wins: remembered platform vehicle id, then VIN, then plate.
  * A non-empty VIN that misses does not fall through to the plate.
  * Wheelbase plate candidates are full value, then the text after the last hyphen.
+ * When Wheelbase Vehicle Internal ID is blank, Rental ID (externalVehicleId) is
+ * the fallback key against car_platform_ids.
  */
 export async function matchMappedTrip(
   db: PortalD1,
@@ -23,7 +25,8 @@ export async function matchMappedTrip(
   trip: MappedTrip
 ): Promise<MatchHit> {
   if (trip.error) return { matchStatus: "invalid", carId: null, error: trip.error };
-  if (trip.externalVehicleId) {
+  const wheelbasePlateBlank = platform === "wheelbase" && trip.plateCandidates.length === 0;
+  if (trip.externalVehicleId && (platform !== "wheelbase" || wheelbasePlateBlank)) {
     const remembered = await db
       .prepare(
         `SELECT car_id FROM car_platform_ids WHERE platform = ? AND external_vehicle_id = ?`

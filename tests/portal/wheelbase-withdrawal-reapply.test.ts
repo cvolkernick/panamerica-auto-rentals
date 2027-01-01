@@ -56,17 +56,11 @@ describe("Withdrawal behaves like Reversal", () => {
     assert.equal(value.reviewItems[0].detail.reason, "reversal_without_refund");
   });
 
-  test("a Withdrawal whose amounts do not reconcile keeps both rows in review", () => {
-    const bad = CAR_A_WITHDRAWAL.replace("$93.00", "$95.00");
-    const value = parse([CAR_A_RESERVATION], [CAR_A_CHARGE, CAR_A_REFUND, bad]);
-    assert.equal(value.trips[0].payoutCents, 9700);
-    assert.deepEqual(
-      value.reviewItems.map((item) => [item.typeRaw, item.detail.reason]),
-      [
-        ["Refund", "refund_reversal_mismatch"],
-        ["Withdrawal", "refund_reversal_mismatch"],
-      ]
-    );
+  test("a same-amount Refund + Withdrawal is matched even when Debit is the full Amount", () => {
+    const fullDebit = CAR_A_WITHDRAWAL.replace("$93.00", "$95.00");
+    const value = parse([CAR_A_RESERVATION], [CAR_A_CHARGE, CAR_A_REFUND, fullDebit]);
+    assert.deepEqual(value.reviewItems, []);
+    assert.equal(value.trips[0].payoutCents, 9700 - 9500);
   });
 });
 
@@ -125,6 +119,9 @@ describe("cancelled trips count as income only above zero", () => {
     assert.equal(wheelbaseCountsAsIncome("Guest Cancelled", 1), true);
     assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", 0), false);
     assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", -100), false);
+    assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", 20458, 0), false, "charge net zero is not income");
+    assert.equal(wheelbaseCountsAsIncome("Renter Cancelled", 0, 4000), true, "partial refund keeps the net");
+    assert.equal(wheelbaseCountsAsIncome("Owner Cancelled", 100, 0), false);
     assert.equal(wheelbaseCountsAsIncome("Returned", -500), true, "finished trips are unchanged");
     assert.equal(wheelbaseCountsAsIncome("On Vacation", -500), true, "other statuses are unchanged");
     assert.equal(wheelbaseCountsAsIncome("On Vacation", 0), false);
