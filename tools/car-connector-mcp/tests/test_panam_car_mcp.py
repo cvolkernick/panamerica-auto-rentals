@@ -1605,5 +1605,20 @@ def test_manager_assignment_tools_validate_before_sending():
 
 def test_manager_assignment_tools_are_registered():
     names = {"panam_list_managers", "panam_list_manager_assignments", "panam_list_car_manager_history",
-             "panam_assign_car_manager", "panam_unassign_car_manager"}
+             "panam_assign_car_manager", "panam_unassign_car_manager",
+             "panam_get_manager", "panam_get_manager_ledger", "panam_get_manager_amount_due"}
     assert names <= set(pm.TOOL_NAMES)
+
+
+def test_manager_ledger_paths():
+    seen = []
+    pm.get_manager(1, transport=_transport(body={"manager": {}}, seen=seen))
+    assert seen[0].url.path == "/api/portal/team/managers/1"
+    pm.get_manager_ledger(1, from_date="2026-12-01", to_date="2026-12-31", limit=20,
+                          transport=_transport(body={"entries": []}, seen=seen))
+    assert seen[1].url.path == "/api/portal/team/managers/1/ledger"
+    assert seen[1].url.params["from"] == "2026-12-01"
+    assert seen[1].url.params["to"] == "2026-12-31"
+    assert seen[1].url.params["limit"] == "20"
+    pm.get_manager_amount_due(1, transport=_transport(body={"owedCents": 0}, seen=seen))
+    assert seen[2].url.path == "/api/portal/team/managers/1/payout-due"

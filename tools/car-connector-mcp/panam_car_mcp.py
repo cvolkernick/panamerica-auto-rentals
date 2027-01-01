@@ -1048,8 +1048,36 @@ def list_car_managers(transport=None):
 # ---- Car-manager assignment (FE-189) ---------------------------------------------------------------
 
 def list_managers(transport=None):
-    """List managers with id, name, active flag and their open car assignments (full, read or expense token)."""
+    """List managers with id, name, active flag, and their open car assignments (full, read or expense token)."""
     return request("GET", "/managers", transport=transport)
+
+
+def get_manager(manager_id: int, transport=None):
+    """One manager: id, name, active, balance owed (full or read token)."""
+    return request("GET", f"/managers/{_id('manager_id', manager_id)}", transport=transport)
+
+
+def get_manager_ledger(manager_id: int, from_date: str | None = None, to_date: str | None = None,
+                       limit: int | None = None, transport=None):
+    """Read-only manager ledger entries with running balance owed. Optional from/to dates and limit. Full or read token."""
+    params: dict[str, str] = {}
+    if from_date not in (None, ""):
+        _check_date("from_date", from_date)
+        params["from"] = from_date
+    if to_date not in (None, ""):
+        _check_date("to_date", to_date)
+        params["to"] = to_date
+    if limit is not None:
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1:
+            raise CarConnectorError("limit must be a positive integer")
+        params["limit"] = str(limit)
+    return request("GET", f"/managers/{_id('manager_id', manager_id)}/ledger",
+                   params=params or None, transport=transport)
+
+
+def get_manager_amount_due(manager_id: int, transport=None):
+    """Read-only amount due for one manager: amount due, partials paid, last payout. Same figures as the portal. Full or read token."""
+    return request("GET", f"/managers/{_id('manager_id', manager_id)}/payout-due", transport=transport)
 
 
 def list_manager_assignments(manager_id: int, transport=None):
@@ -1538,7 +1566,8 @@ TOOL_NAMES = (
     "panam_list_income", "panam_add_income", "panam_update_income", "panam_delete_income",
     "panam_get_statement", "panam_get_write_log",
     "panam_get_car_manager", "panam_list_car_managers",
-    "panam_list_managers", "panam_list_manager_assignments", "panam_list_car_manager_history",
+    "panam_list_managers", "panam_get_manager", "panam_get_manager_ledger", "panam_get_manager_amount_due",
+    "panam_list_manager_assignments", "panam_list_car_manager_history",
     "panam_assign_car_manager", "panam_unassign_car_manager",
     "panam_get_business_financials",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
@@ -1823,6 +1852,25 @@ def build_server():
         Same item shape as panam_get_car_manager. Use it to route a car question to the right person.
         """
         return list_car_managers()
+
+    @mcp.tool()
+    def panam_get_manager(manager_id: int) -> dict:
+        """One manager by id: id, name, active, balanceOwedCents. Full or read token. Read-only."""
+        return get_manager(manager_id)
+
+    @mcp.tool()
+    def panam_get_manager_ledger(manager_id: int, from_date: str | None = None, to_date: str | None = None,
+                                 limit: int | None = None) -> dict:
+        """Read-only manager ledger: date, description, amountCents, owed/paid status, linked maintenance
+        item or expense id, and runningBalanceOwedCents. Optional from_date, to_date (YYYY-MM-DD) and limit.
+        Full or read token."""
+        return get_manager_ledger(manager_id, from_date, to_date, limit)
+
+    @mcp.tool()
+    def panam_get_manager_amount_due(manager_id: int) -> dict:
+        """Read-only amount due for one manager: amount due, partials paid this month, last payout.
+        Figures match the admin and manager portal. Full or read token."""
+        return get_manager_amount_due(manager_id)
 
     @mcp.tool()
     def panam_list_managers() -> dict:
