@@ -1,11 +1,11 @@
 /**
  * Utilization: booked days divided by available days in a window.
  *
- * Booked day: a calendar day (America/New_York dates, stored as YYYY-MM-DD) on which the car
- * had a counted trip. A trip covers every day from its start date through its end date,
- * inclusive (no end date means the start day only). Days are a set per car, so a trip that
- * ends the day another starts counts that day once. Turo "Trip days" and the fee-tier trip
- * length are not used.
+ * Booked day: a rented night (America/New_York dates, stored as YYYY-MM-DD) on which the car
+ * had a counted trip. A trip covers every night from its start date up to, but not including,
+ * its checkout (end) date, matching average daily rate. A same-day trip or a trip with no
+ * usable end date counts as 1. Days are a set per car, so overlapping trips count a night
+ * once. Turo "Trip days" and the fee-tier trip length are not used.
  *
  * Windows never reach before the car's ledger start (same start as ROI) and never past today,
  * so future days are neither booked nor available.
@@ -118,19 +118,9 @@ function makeUtilization(bookedDays: number, window: UtilizationWindow): Utiliza
   };
 }
 
-/** Distinct booked days inside the window, counting only booked statuses. */
+/** Distinct booked nights inside the window, counting only booked statuses. */
 export function bookedDayCount(trips: readonly UtilizationTrip[], window: UtilizationWindow): number {
-  if (windowDays(window) === 0) return 0;
-  const first = dayNumber(window.start);
-  const last = dayNumber(window.end);
-  const days = new Set<number>();
-  for (const trip of trips) {
-    if (!countsAsBookedStatus(trip.status)) continue;
-    const tripStart = dayNumber(trip.startDate);
-    const tripEnd = trip.endDate && trip.endDate >= trip.startDate ? dayNumber(trip.endDate) : tripStart;
-    for (let day = Math.max(tripStart, first); day <= Math.min(tripEnd, last); day += 1) days.add(day);
-  }
-  return days.size;
+  return bookedDaySet(trips, window).size;
 }
 
 export function computeUtilization(trips: readonly UtilizationTrip[], window: UtilizationWindow): Utilization {
@@ -174,8 +164,8 @@ export function utilizationDetail(item: Pick<Utilization, "bookedDays" | "availa
 }
 
 // ---------------------------------------------------------------------------------------------
-// Admin car detail slice (calendar states, service days, ADR). Additive: nothing above changes,
-// so every existing caller keeps its output.
+// Admin car detail slice (calendar states, service days, ADR). Utilization booked days use the
+// same rented-night rule as ADR; service and blocked days stay inclusive of both ends.
 // ---------------------------------------------------------------------------------------------
 
 /** A hold on the car that is not a rental. Both kinds render as the calendar's service state. */
@@ -260,13 +250,31 @@ export function tripIncomeCents(
 /**
  * Rental days of a trip: the nights from start to end (end - start), which is what Wheelbase "Nights"
  * and the rental price are based on. The checkout day is not a rental day. A same-day trip (or a trip
- * with no usable end date) counts as 1. Utilization and the calendar keep counting the checkout day
- * as booked (dayRange); only ADR uses rental days.
+ * with no usable end date) counts as 1. Utilization, the calendar, and ADR all use these nights.
  */
 export function rentalDayRange(startDate: string, endDate: string | null): { first: number; last: number } {
   const first = dayNumber(startDate);
   const end = endDate && endDate > startDate ? dayNumber(endDate) : first + 1;
   return { first, last: Math.max(first, end - 1) };
+}
+
+/**
+ * Nights of a trip that fall in the window: the intersection of [trip start, checkout) and
+ * [window.start, window.end + 1). Built on rentalDayRange. Same-day trips and trips with no
+ * usable end date contribute the start day when it falls in the window.
+ */
+export function clippedTripNights(
+  startDate: string,
+  endDate: string | null,
+  window: UtilizationWindow
+): string[] {
+  if (windowDays(window) === 0) return [];
+  const range = rentalDayRange(startDate, endDate);
+  const first = Math.max(range.first, dayNumber(window.start));
+  const last = Math.min(range.last, dayNumber(window.end));
+  const nights: string[] = [];
+  for (let day = first; day <= last; day += 1) nights.push(isoFromDayNumber(day));
+  return nights;
 }
 
 /** Distinct rental day numbers of finished, income-counted trips inside the window (the ADR denominator). */
@@ -291,16 +299,13 @@ function countsForAdrStatus(status: string | null | undefined): boolean {
   return normalized === "completed" || normalized === "complete" || normalized === "returned";
 }
 
-/** Distinct booked day numbers inside the window (the set behind bookedDayCount). */
+/** Distinct booked night numbers inside the window (the set behind bookedDayCount). */
 export function bookedDaySet(trips: readonly UtilizationTrip[], window: UtilizationWindow): Set<number> {
   const days = new Set<number>();
   if (windowDays(window) === 0) return days;
-  const first = dayNumber(window.start);
-  const last = dayNumber(window.end);
   for (const trip of trips) {
     if (!countsAsBookedStatus(trip.status)) continue;
-    const range = dayRange(trip.startDate, trip.endDate);
-    for (let day = Math.max(range.first, first); day <= Math.min(range.last, last); day += 1) days.add(day);
+    for (const night of clippedTripNights(trip.startDate, trip.endDate, window)) days.add(dayNumber(night));
   }
   return days;
 }
@@ -531,14 +536,15 @@ export function countsAsReservedStatus(status: string | null | undefined): boole
 }
 
 export type CarUtilizationCalendar = CarUtilizationDetail & {
-  /** Days after today in the month that an upcoming reservation holds. */
+  /** Nights after today in the month that an upcoming reservation holds (checkout excluded). */
   reservedDays: number;
 };
 
 /**
- * Marks the future days of a month that an upcoming reservation covers as "reserved". Only days
- * the detail already calls "future" change; utilization, idle, service and ADR figures are
- * untouched, so reserved days are never counted as booked or available.
+ * Marks the future nights of a month that an upcoming reservation covers as "reserved". Checkout
+ * is excluded, matching booked nights. Only days the detail already calls "future" change;
+ * utilization, idle, service and ADR figures are untouched, so reserved days are never counted
+ * as booked or available.
  */
 export function withReservedDays(
   detail: CarUtilizationDetail,
@@ -546,7 +552,7 @@ export function withReservedDays(
 ): CarUtilizationCalendar {
   const ranges = trips
     .filter((trip) => countsAsReservedStatus(trip.status))
-    .map((trip) => dayRange(trip.startDate, trip.endDate));
+    .map((trip) => rentalDayRange(trip.startDate, trip.endDate));
   let reservedDays = 0;
   const days = detail.days.map((day): CalendarDay => {
     if (day.state !== "future") return day;

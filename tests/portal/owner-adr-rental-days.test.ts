@@ -52,13 +52,13 @@ describe("rental-day denominator", () => {
   test("checkout day of one trip and start of the next are not double counted", () => {
     const dec = { start: "2026-12-01", end: "2026-12-27" };
     const trips = [trip("2026-12-12", "2026-12-19", 24_696), trip("2026-12-19", "2026-12-21", 8_550)];
-    assert.equal(bookedDayCount(trips, dec), 10); // calendar: Dec 12-21 inclusive
+    assert.equal(bookedDayCount(trips, dec), 9); // nights Dec 12-18 and Dec 19-20
     assert.equal(rentalDaySet(trips, dec).size, 9); // rental days Dec 12-18 and Dec 19-20
   });
 
-  test("calendar / utilization booked days stay inclusive of the checkout day", () => {
+  test("calendar / utilization booked days exclude the checkout day", () => {
     const dec = { start: "2026-12-01", end: "2026-12-27" };
-    assert.equal(bookedDayCount([trip("2026-12-11", "2026-12-16", 1)], dec), 6);
+    assert.equal(bookedDayCount([trip("2026-12-11", "2026-12-16", 1)], dec), 5);
   });
 });
 
