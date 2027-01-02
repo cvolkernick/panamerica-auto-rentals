@@ -25,6 +25,9 @@ const PINNED_ELSEWHERE = new Set(["0040_expense_receipts.sql", "0041_trip_extra_
   "0054_team_review_item_dismiss.sql", "0055_team_maintenance_file_upload.sql", "0056_account_phone_sms.sql",
   "0057_w9_payout_overrides.sql"]);
 
+PINNED_ELSEWHERE.add("0058_team_manager_setup_write_log.sql");
+PINNED_ELSEWHERE.add("0059_manager_contact.sql");
+
 /** sha256 of every migration that already existed when 0036 was added. 0020 and 0024 stay unused. */
 const PRIOR_MIGRATION_SHA256: Record<string, string> = {
   "0001_init.sql": "1a204dc81926a2eaf4028321a8fc80833777925f8c994959d57b132ca6ccd401",

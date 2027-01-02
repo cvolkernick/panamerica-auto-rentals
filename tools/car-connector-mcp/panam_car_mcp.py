@@ -1176,10 +1176,52 @@ def assign_car_manager(car_id: int, manager_id: int, start_date: str | None = No
     return request("POST", f"/cars/{_id('car_id', car_id)}/manager", body=body, transport=transport)
 
 
+def create_manager(name: str, email: str | None = None, phone: str | None = None, transport=None):
+    """Create a manager with a name and optional contact. Full team token. No login, invite, email, or split."""
+    if not isinstance(name, str) or not " ".join(name.split()):
+        raise CarConnectorError("name must be text, 1 to 80 characters")
+    body: dict[str, Any] = {"name": " ".join(name.split())}
+    if email is not None and str(email).strip():
+        if not isinstance(email, str) or not _EMAIL.match(email.strip()) or len(email.strip()) > 254:
+            raise CarConnectorError("email must be a valid email address")
+        body["email"] = email.strip().lower()
+    if phone is not None and str(phone).strip():
+        if not isinstance(phone, str):
+            raise CarConnectorError("phone must be text")
+        body["phone"] = phone.strip()
+    return request("POST", "/managers", body=body, transport=transport)
+
+
+def assign_manager_car(manager_id: int, car_id: int, start_date: str, end_date: str | None = None, transport=None):
+    """Assign a car to a manager. Full team token. Same overlap rules as admin.
+
+    start_date must be today (America/New_York) or later. Backdating is admin-only."""
+    _check_date("start_date", start_date)
+    body: dict[str, Any] = {"car_id": _id("car_id", car_id), "start_date": start_date}
+    if end_date not in (None, ""):
+        _check_date("end_date", end_date)
+        body["end_date"] = end_date
+    return request("POST", f"/managers/{_id('manager_id', manager_id)}/assignments", body=body, transport=transport)
+
+
+def end_manager_assignment(manager_id: int, assignment_id: int, end_date: str, transport=None):
+    """End an open manager assignment on end_date (exclusive). Full team token.
+
+    end_date must be today (America/New_York) or later. Backdating is admin-only."""
+    _check_date("end_date", end_date)
+    return request(
+        "PATCH",
+        f"/managers/{_id('manager_id', manager_id)}/assignments/{_id('assignment_id', assignment_id)}",
+        body={"end_date": end_date},
+        transport=transport,
+    )
+
+
 def unassign_car_manager(car_id: int, start_date: str | None = None, transport=None):
     """Unassign the car's open manager by closing that window on start_date (default today). Full team token.
 
-    History is kept. A car with no open manager changes nothing (changed=false)."""
+    History is kept. A car with no open manager changes nothing (changed=false).
+    start_date must be today (America/New_York) or later; backdating is admin-only."""
     params = None
     start = _manager_start(start_date)
     if start:
@@ -1665,6 +1707,7 @@ TOOL_NAMES = (
     "panam_list_managers", "panam_get_manager", "panam_get_manager_ledger", "panam_get_manager_amount_due",
     "panam_list_manager_assignments", "panam_list_car_manager_history",
     "panam_assign_car_manager", "panam_unassign_car_manager",
+    "panam_create_manager", "panam_assign_manager_car", "panam_end_manager_assignment",
     "panam_list_manager_splits",
     "panam_get_business_financials",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
@@ -1991,6 +2034,27 @@ def build_server():
         return list_car_manager_history(car_id)
 
     @mcp.tool()
+    def panam_create_manager(name: str, email: str | None = None, phone: str | None = None) -> dict:
+        """Full team token: create a manager with a name and optional contact email or phone.
+        Does not create a login, send an invite or email, or set a split. Split changes stay admin-only."""
+        return create_manager(name, email, phone)
+
+    @mcp.tool()
+    def panam_assign_manager_car(manager_id: int, car_id: int, start_date: str, end_date: str | None = None) -> dict:
+        """Full team token: assign car_id to manager_id from start_date, optional exclusive end_date.
+        Overlap is refused with the same window rules as the admin managers page. start_date (YYYY-MM-DD)
+        must be today (America/New_York) or later. A past start_date returns 409 backdate_not_allowed:
+        backdating is admin-only."""
+        return assign_manager_car(manager_id, car_id, start_date, end_date)
+
+    @mcp.tool()
+    def panam_end_manager_assignment(manager_id: int, assignment_id: int, end_date: str) -> dict:
+        """Full team token: end an open assignment on end_date (exclusive). History is kept.
+        end_date (YYYY-MM-DD) must be today (America/New_York) or later. A past end_date returns
+        409 backdate_not_allowed: backdating is admin-only."""
+        return end_manager_assignment(manager_id, assignment_id, end_date)
+
+    @mcp.tool()
     def panam_list_manager_splits(manager_id: int) -> dict:
         """Read-only: one manager's dated split history. Full or read token.
         Returns {managerId, splits: [{rate, effectiveDate, createdAt, actor, note}]}.
@@ -2005,6 +2069,7 @@ def build_server():
         share rate. If another manager holds the car, their window closes on start_date, which must be after
         that window started (a move on the same day the current manager started is refused). Assigning the
         manager who already holds the car changes nothing (changed=false). Retired cars are refused (409).
+        start_date must be today or later; a past date returns 409 backdate_not_allowed (backdating is admin-only).
         Returns {carId, changed, current, history, writeLogId}; 201 when changed. Logged in the write log."""
         return assign_car_manager(car_id, manager_id, start_date)
 
@@ -2013,7 +2078,8 @@ def build_server():
         """Full team token only: unassign car_id's open manager. The window is closed on start_date
         (YYYY-MM-DD, default today America/New_York; must be after the window started). History is kept.
         A car with no open manager changes nothing (changed=false). Returns {carId, changed, current, history,
-        writeLogId}. Logged in the write log."""
+        writeLogId}. Logged in the write log.
+        start_date must be today or later; a past date returns 409 backdate_not_allowed (backdating is admin-only)."""
         return unassign_car_manager(car_id, start_date)
 
     @mcp.tool()

@@ -33,7 +33,10 @@ export type TeamAction =
   | "trip_import.discard"
   | "trip_import.review_dismiss"
   | "business_expense.update"
-  | "maintenance.file_upload";
+  | "maintenance.file_upload"
+  | "manager.create"
+  | "manager_assignment.create"
+  | "manager_assignment.end";
 
 export type WriteLogRow = {
   id: number;

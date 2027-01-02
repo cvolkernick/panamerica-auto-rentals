@@ -58,6 +58,10 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/managers/:id/payout-due` | read-only; full or read token; amount due, partials paid, last payout; same calc as the portal |
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
 | GET | `/managers/:id/splits` | read-only; full or read token; dated split history (`rate` basis points, `effectiveDate`, `createdAt`, `actor`, `note`). `note` is always null. Expense token: `403 manager_money_scope`. Payout tokens: `403 payout_token_scope`. |
+| POST | `/managers` | full token only: `{ name, email?, phone? }`. Same name rules as admin. Optional contact only. Does not create a login, invite, or send email, and does not set a split. |
+| POST | `/managers/:id/assignments` | full token only: `{ car_id, start_date, end_date? }`. Same window rules as admin (`planAssignment`). The start date must be today (America/New_York) or later; backdating is admin-only (409 `backdate_not_allowed`). |
+| PATCH | `/managers/:id/assignments/:assignmentId` | full token only: `{ end_date }` ends an open assignment today (America/New_York) or later. Backdating is admin-only (409 `backdate_not_allowed`). History is kept. |
+| GET | `/managers/:id/assignments` | already exists: one manager's assignment history. |
 | GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
 | POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |
 | GET | `/business-expenses/:id` | full or read token: one business expense, same shape as create (`{ entry }`, including `receipt`). 404 if the id is unknown. |
@@ -67,6 +71,22 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | POST | `/review-items/:id/dismiss` | full token only: `{note}` 10-500 characters. Stamps the review item dismissed. Does not change trips, payments, or payouts. |
 | GET | `/business-expenses/:id/receipt` | full or read token: the receipt file. |
 | PUT, DELETE | `/business-expenses/:id/receipt` | full token only: attach, replace, or remove the receipt. The expense stays. |
+
+### Manager setup (full token)
+
+`POST /managers` creates a `managers` row with the admin name rules (1 to 80 characters, no email or phone in the name). Optional `email` and `phone` are stored as contact only (`contact_email`, `contact_phone`, migration 0059) and use the same email and phone checks as the portal. The route does not insert an `owners` login, does not create an invite, does not send email, and does not insert a `manager_share_rates` row. A split in the body is refused. Until an admin sets the first share rate, assignment is refused, same as admin.
+
+`POST /managers/:id/assignments` uses `planAssignment`, the first-rate floor, and the retired-car check from the admin car-manager route. A start on or before the current manager's start is refused. A later start closes the current window, same as admin reassignment. Optional `end_date` is exclusive and must be after `start_date`. `PATCH .../assignments/:assignmentId` with `{ end_date }` closes an open window, the same close admin unassign uses.
+
+On all team-token manager assignment routes, a start date or end date before today in America/New_York is refused with `409 backdate_not_allowed`, and nothing is written. This includes `POST /managers/:id/assignments`, `PATCH /managers/:id/assignments/:assignmentId`, and the earlier `POST` and `DELETE /cars/:id/manager` routes. Today itself and future dates are allowed. Backdating is admin-only.
+
+Accrual is computed from assignment windows when a statement, ledger, or payout-due is read. Trips whose start date falls in the new window earn the manager's existing split. Owner car statements and owner payouts do not change: manager share is the company's cost, not an owner deduction. Already-recorded manager payouts are not rewritten.
+
+Each write and its `team_write_log` row are one D1 batch. Actions: `manager.create` (car_id null), `manager_assignment.create`, `manager_assignment.end`. Migration 0058 rebuilds `team_write_log` for those actions. Apply 0058 and 0059 by hand. Do not apply them from a deploy. Until 0058 is applied, these writes answer `409 migration_pending`.
+
+Read, expense, payout, and ops payout tokens get 403. `X-Agent-Name` is required.
+
+MCP: `panam_create_manager`, `panam_assign_manager_car`, `panam_end_manager_assignment`. `panam_list_manager_assignments` already reads `GET /managers/:id/assignments`.
 
 Manager lookup item: `{car_id, manager: {id, name, since, contact_ref: "manager:<id>", has_portal_account} | null, owner_type: "company" | "client"}`. Single-car reads add `as_of` at the top level; the list is `{as_of, assignments: [...]}`. The current assignment covers today with `start_date` inclusive and `end_date` exclusive. `owner_type` is `company` when the car's owner is an admin account (stored `is_admin` or `ADMIN_EMAILS`), else `client`. It never returns owner names, emails, or phone numbers, and writes nothing (no `team_write_log` row).
 

@@ -87,7 +87,7 @@ export function isRealDate(value: unknown): value is string {
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
-function parseName(value: unknown, fields: FieldErrors): string | undefined {
+export function parseName(value: unknown, fields: FieldErrors): string | undefined {
   if (typeof value !== "string") {
     fields.name = "Enter a name.";
     return;

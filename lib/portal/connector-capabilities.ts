@@ -18,7 +18,7 @@ export type ConnectorTool = {
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
   updated: "2027-01-02",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + review items + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads + team maintenance file upload",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + review items + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads + team maintenance file upload + manager setup",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -171,12 +171,27 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_assign_car_manager",
     access: "write",
-    summary: "Full token: assign a manager to a car or move the car to another manager (same window rules as admin).",
+    summary: "Full token: assign a manager to a car or move the car to another manager (same window rules as admin). Start date must be today (America/New_York) or later; backdating is admin-only.",
   },
   {
     name: "panam_unassign_car_manager",
     access: "write",
-    summary: "Full token: unassign a car's manager by closing the open window. History is kept.",
+    summary: "Full token: unassign a car's manager by closing the open window today (America/New_York) or later. Backdating is admin-only. History is kept.",
+  },
+  {
+    name: "panam_create_manager",
+    access: "write",
+    summary: "Full token: create a manager with a name and optional contact email or phone. No login, invite, email, or split.",
+  },
+  {
+    name: "panam_assign_manager_car",
+    access: "write",
+    summary: "Full token: assign a car to a manager with a start date and optional end date. Same window rules as admin. The start date must be today (America/New_York) or later; backdating is admin-only.",
+  },
+  {
+    name: "panam_end_manager_assignment",
+    access: "write",
+    summary: "Full token: end an open manager assignment on an exclusive end date, today (America/New_York) or later. Backdating is admin-only. History is kept.",
   },
   {
     name: "panam_list_manager_splits",
@@ -300,7 +315,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Editing, recategorizing, or deleting commission rows (admin only).",
   "Owner names, emails, or any other owner PII. Cars carry the owner id only.",
   "Manager emails or phone numbers. The manager lookup gives a contact reference only.",
-  "Creating, renaming or deleting managers, and changing manager share rates (admin only). Car-manager assignment is available to the full team token.",
+  "Renaming or deleting managers, and changing manager share rates (admin only). The full team token can create a manager without a login or split, and can assign or end a car assignment.",
   "Guest data of any kind, except the renter name on a renter charge (full or expense team token). Expense notes with an email or phone number are refused.",
   "Full card numbers anywhere. A card attempt stores the brand and last 4 digits only; 13 to 19 digits in a row are refused.",
   "Entries over $50,000 per expense or income entry.",

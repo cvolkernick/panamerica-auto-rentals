@@ -358,7 +358,7 @@ describe("team business expenses: GET and PATCH one entry", () => {
   });
 
   test("before migration 0053, PATCH is 409 migration_pending and GET still works", async () => {
-    const f = await fixture({ skip: ["0053_business_expense_write_log.sql", "0054_team_review_item_dismiss.sql", "0055_team_maintenance_file_upload.sql"] });
+    const f = await fixture({ skip: ["0053_business_expense_write_log.sql", "0054_team_review_item_dismiss.sql", "0055_team_maintenance_file_upload.sql", "0058_team_manager_setup_write_log.sql"] });
     const created = await team(f.env, FULL, "POST", "/business-expenses", { body: BIZ });
     assert.equal(created.status, 201, JSON.stringify(created.data));
     const id = created.data!.entry.id;
