@@ -58,6 +58,9 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_assign_car_manager(car_id, manager_id, start_date?)` | `POST /cars/:id/manager (full token)` | write |
 | `panam_unassign_car_manager(car_id, start_date?)` | `DELETE /cars/:id/manager (full token; closes the window, keeps history)` | write |
 | `panam_list_manager_splits(manager_id)` | `GET /managers/:id/splits` (full or read token) | read |
+| `panam_create_manager(name, email?, phone?)` | `POST /managers` (full token; no login, invite, or split) | write |
+| `panam_assign_manager_car(manager_id, car_id, start_date, end_date?)` | `POST /managers/:id/assignments` (full token) | write |
+| `panam_end_manager_assignment(manager_id, assignment_id, end_date)` | `PATCH /managers/:id/assignments/:assignmentId` (full token) | write |
 | `panam_get_business_financials(period?, month?)` | `GET /business-financials` (full or read token only; monthly rollups, no line items) | read |
 | `panam_list_maintenance(status?, priority?, car_id?, ...)` | `GET /maintenance` (full or read token) | read |
 | `panam_get_maintenance(item_id)` | `GET /maintenance/:id` (activity and links) | read |

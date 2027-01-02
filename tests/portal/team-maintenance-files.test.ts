@@ -305,7 +305,7 @@ describe("team maintenance file upload", () => {
   });
 
   test("before migration 0055, upload is 409 migration_pending and GET still works", async () => {
-    const f = await fixture([MIGRATION]);
+    const f = await fixture([MIGRATION, "0058_team_manager_setup_write_log.sql"]);
     const listed = await team(f.env, FULL, "GET", `/maintenance/${f.item}/files`);
     assert.equal(listed.status, 200, listed.text);
     const up = await team(f.env, FULL, "POST", `/maintenance/${f.item}/files`, {

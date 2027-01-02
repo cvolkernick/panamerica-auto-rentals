@@ -1655,6 +1655,22 @@ def test_manager_assignment_tools_call_the_team_routes():
     assert seen[3].headers["authorization"] == f"Bearer {TOKEN}"
 
 
+def test_manager_setup_tools_call_the_team_routes():
+    seen = []
+    pm.create_manager("Nora Setup", "nora@example.com", "3055550100", transport=_transport(201, {"manager": {"id": 4}}, seen=seen))
+    pm.assign_manager_car(4, 10, "2026-11-01", transport=_transport(201, {"assignment": {"id": 8}}, seen=seen))
+    pm.assign_manager_car(4, 11, "2026-12-01", "2026-12-15", transport=_transport(201, {}, seen=seen))
+    pm.end_manager_assignment(4, 8, "2026-12-20", transport=_transport(body={}, seen=seen))
+    got = [(r.method, r.url.path, r.content.decode() if r.content else "") for r in seen]
+    assert got[0][:2] == ("POST", "/api/portal/team/managers")
+    assert json.loads(got[0][2]) == {"name": "Nora Setup", "email": "nora@example.com", "phone": "3055550100"}
+    assert got[1][:2] == ("POST", "/api/portal/team/managers/4/assignments")
+    assert json.loads(got[1][2]) == {"car_id": 10, "start_date": "2026-11-01"}
+    assert json.loads(got[2][2]) == {"car_id": 11, "start_date": "2026-12-01", "end_date": "2026-12-15"}
+    assert got[3][:2] == ("PATCH", "/api/portal/team/managers/4/assignments/8")
+    assert json.loads(got[3][2]) == {"end_date": "2026-12-20"}
+
+
 def test_manager_assignment_tools_validate_before_sending():
     seen = []
     for fn, args in [

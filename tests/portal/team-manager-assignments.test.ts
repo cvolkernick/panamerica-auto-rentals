@@ -165,7 +165,7 @@ describe("team connector car-manager assignment", async () => {
     // Existing lookups are unchanged.
     assert.equal((await team(env, "GET", "/managers/assignments")).status, 200);
     assert.equal((await team(env, "GET", `/cars/${carA}/manager`)).data?.manager.id, ariel);
-    assert.equal((await team(env, "POST", "/managers")).status, 405);
+    assert.equal((await team(env, "POST", "/managers", { body: {} })).status, 400);
   });
 
   test("assigns, is idempotent for the same manager, reassigns by closing the window, and logs each change", async () => {

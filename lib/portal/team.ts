@@ -101,6 +101,7 @@ import { expenseJson, getExpense, listExpenses, type ExpenseRow } from "./money-
 import { secretsEqual } from "./secrets";
 import { handleTeamOwnerRoute, isOwnerPath, payoutTokenAllows } from "./team-owner-payouts";
 import { routeTeamManagerAssignments } from "./team-manager-assignments";
+import { routeTeamManagerSetup } from "./team-manager-setup";
 import { routeTeamManagerLedger } from "./team-manager-ledger";
 import { isTeamManagerSplitPath, routeTeamManagerSplits } from "./team-manager-splits";
 import { handleTeamOwnerProfiles, isOwnerProfilePath } from "./team-owner-profiles";
@@ -236,7 +237,7 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,review_items:read,review_items:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:read,business_expenses:write",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,managers:write,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,review_items:read,review_items:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:read,business_expenses:write",
   read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,review_items:read,business_financials:read,maintenance:read,expense_receipts:read,business_expenses:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt,expense_receipts:read,expense_receipts:attach",
@@ -775,6 +776,11 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
   // Dated manager splits. Must run before assignment routing so /managers/:id/splits is not a 404.
   const managerSplits = await routeTeamManagerSplits(request, db, rest, method, auth.scope);
   if (managerSplits) return managerSplits;
+
+  // Manager setup writes (full token): POST /managers, POST /managers/:id/assignments,
+  // PATCH /managers/:id/assignments/:assignmentId. GET /managers/:id/assignments stays on the read routes below.
+  const managerSetup = await routeTeamManagerSetup(request, db, rest, method, auth.scope, agent);
+  if (managerSetup) return managerSetup;
 
   // Car-manager assignment (FE-189): GET /managers, GET /managers/:id/assignments, GET /cars/:id/managers,
   // POST and DELETE /cars/:id/manager. Writes need the full token (checked inside).
