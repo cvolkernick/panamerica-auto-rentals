@@ -715,6 +715,28 @@ def test_import_tools_are_registered_with_the_right_inputs():
     assert set(tools["panam_resolve_import_row"].inputSchema["required"]) == {"import_id", "row_id", "action"}
     assert set(tools["panam_commit_trip_import"].inputSchema["properties"]) == {"import_id"}
     assert set(tools["panam_discard_trip_import"].inputSchema["properties"]) == {"import_id"}
+    assert set(tools["panam_list_review_items"].inputSchema["properties"]) == {"status", "import_id", "car_id"}
+    assert set(tools["panam_get_review_item"].inputSchema["properties"]) == {"review_item_id"}
+    assert set(tools["panam_dismiss_review_item"].inputSchema["properties"]) == {"review_item_id", "note"}
+    assert set(tools["panam_dismiss_review_item"].inputSchema["required"]) == {"review_item_id", "note"}
+
+
+def test_review_item_tools_call_the_team_routes():
+    seen = []
+    pm.list_review_items(transport=_transport(body={"items": []}, seen=seen))
+    assert seen[0].method == "GET"
+    assert seen[0].url.path == "/api/portal/team/review-items"
+    assert seen[0].url.params["status"] == "open"
+    pm.list_review_items("all", 41, 7, transport=_transport(body={"items": []}, seen=seen))
+    assert seen[1].url.params["status"] == "all"
+    assert seen[1].url.params["importId"] == "41"
+    assert seen[1].url.params["carId"] == "7"
+    pm.get_review_item(22, transport=_transport(body={"item": {"id": 22}}, seen=seen))
+    assert seen[2].url.path == "/api/portal/team/review-items/22"
+    pm.dismiss_review_item(22, "clawback does not match the credit", transport=_transport(body={"item": {"id": 22}}, seen=seen))
+    assert seen[3].method == "POST"
+    assert seen[3].url.path == "/api/portal/team/review-items/22/dismiss"
+    assert json.loads(seen[3].content) == {"note": "clawback does not match the credit"}
 
 
 def test_get_business_financials_is_a_read_only_get_with_period_params():

@@ -273,6 +273,11 @@ def request(method: str, path: str, *, params: dict | None = None, body: dict | 
             f"Portal refused {method} {path}: the expense token can only read, propose expense batches, "
             "and commit approved ones. Nothing was saved."
         )
+    if resp.status_code == 403 and _error_reason(resp) == "review_items_scope":
+        raise CarConnectorError(
+            f"Portal refused {method} {path}: review items need the full team token, or the read token for GET. "
+            "Nothing was read or saved."
+        )
     if resp.status_code == 403 and _error_reason(resp) == "trip_import_scope":
         raise CarConnectorError(
             f"Portal refused {method} {path}: trip imports need the full team token (PANAM_TEAM_TOKEN_FILE). "
@@ -1267,6 +1272,36 @@ def discard_trip_import(import_id: int, transport=None):
     return request("POST", f"/imports/{_id('import_id', import_id)}/discard", transport=transport)
 
 
+def list_review_items(status: str | None = None, import_id: int | None = None, car_id: int | None = None, transport=None):
+    """Open, dismissed, resolved, or all import review items. Full or read token."""
+    params: dict[str, Any] = {"status": "open" if status in (None, "") else status}
+    if params["status"] not in ("open", "dismissed", "resolved", "all"):
+        raise CarConnectorError("status must be open, dismissed, resolved, or all")
+    if import_id is not None:
+        params["importId"] = _id("import_id", import_id)
+    if car_id is not None:
+        params["carId"] = _id("car_id", car_id)
+    return request("GET", "/review-items", params=params, transport=transport)
+
+
+def get_review_item(review_item_id: int, transport=None):
+    return request("GET", f"/review-items/{_id('review_item_id', review_item_id)}", transport=transport)
+
+
+def dismiss_review_item(review_item_id: int, note: str, transport=None):
+    if not isinstance(note, str):
+        raise CarConnectorError("note must be text")
+    clean = note.strip()
+    if len(clean) < 10 or len(clean) > 500:
+        raise CarConnectorError("note must be 10 to 500 characters")
+    return request(
+        "POST",
+        f"/review-items/{_id('review_item_id', review_item_id)}/dismiss",
+        body={"note": clean},
+        transport=transport,
+    )
+
+
 RENTER_CHARGE_PLATFORMS = ("wheelbase", "turo", "direct")  # keep equal to lib/portal/renter-charges.ts
 RENTER_CHARGE_TYPES = ("toll", "fuel", "fee", "damage", "other")
 CARD_BRANDS = ("visa", "mastercard", "amex", "discover", "other")
@@ -1582,6 +1617,7 @@ TOOL_NAMES = (
     "panam_update_renter_charge_status", "panam_log_renter_charge_attempt",
     "panam_preview_trip_import", "panam_get_trip_import", "panam_resolve_import_row",
     "panam_commit_trip_import", "panam_discard_trip_import",
+    "panam_list_review_items", "panam_get_review_item", "panam_dismiss_review_item",
     "panam_list_maintenance", "panam_get_maintenance", "panam_add_maintenance",
     "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
     "panam_unlink_maintenance",
@@ -2039,6 +2075,27 @@ def build_server():
     def panam_discard_trip_import(import_id: int) -> dict:
         """Drop a staged preview without writing anything. A committed import cannot be discarded."""
         return discard_trip_import(import_id)
+
+    @mcp.tool()
+    def panam_list_review_items(status: str | None = None, import_id: int | None = None,
+                                car_id: int | None = None) -> dict:
+        """List import review items. status is open (default), dismissed, resolved, or all.
+        Optional import_id and car_id filters. Full or read token. Guest detail is redacted.
+        Does not change trips or payments."""
+        return list_review_items(status, import_id, car_id)
+
+    @mcp.tool()
+    def panam_get_review_item(review_item_id: int) -> dict:
+        """Read one import review item. Full or read token. Guest detail is redacted."""
+        return get_review_item(review_item_id)
+
+    @mcp.tool()
+    def panam_dismiss_review_item(review_item_id: int, note: str) -> dict:
+        """Dismiss one open review item on a committed import. Full token only. note is 10 to 500
+        characters. Stamps the review item resolved as dismissed and writes a log row. Does not
+        change trips, Wheelbase payments, payouts, or any other money row. Already dismissed is
+        idempotent. An item resolved another way is refused."""
+        return dismiss_review_item(review_item_id, note)
 
     @mcp.tool()
     def panam_list_maintenance(status: str | None = None, priority: str | None = None, car_id: int | None = None,

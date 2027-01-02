@@ -31,6 +31,7 @@ export type TeamAction =
   | "trip_import.row_discard"
   | "trip_import.commit"
   | "trip_import.discard"
+  | "trip_import.review_dismiss"
   | "business_expense.update";
 
 export type WriteLogRow = {

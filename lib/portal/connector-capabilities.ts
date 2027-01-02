@@ -17,8 +17,8 @@ export type ConnectorTool = {
 
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
-  updated: "2027-01-01",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads",
+  updated: "2027-01-02",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + review items + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -241,6 +241,17 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   },
   { name: "panam_discard_trip_import", access: "write", summary: "Full token only: drop a staged trip import preview." },
   {
+    name: "panam_list_review_items",
+    access: "read",
+    summary: "Full or read token: list import review items. status open (default), dismissed, resolved, or all. Optional import and car filters. Guest detail redacted.",
+  },
+  { name: "panam_get_review_item", access: "read", summary: "Full or read token: read one import review item. Guest detail redacted." },
+  {
+    name: "panam_dismiss_review_item",
+    access: "write",
+    summary: "Full token: dismiss one open review item on a committed import with a note. Changes only that review item. Does not change trips, payments, or payouts.",
+  },
+  {
     name: "panam_get_write_log",
     access: "read",
     summary: "Read recent connector writes with the agent name, action, before and after.",
@@ -310,6 +321,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Business financials are read-only and need the full or read team token. The expense, payout and ops payout tokens are refused (403), and any write method answers 405.",
   "Renter charges: the full team token reaches every route; the expense token can create charges, log card attempts and read, but cannot waive or reopen. Paid and failed are set by the logged card attempts; only waived (or reopening a waived charge) is set directly.",
   "Trip imports need the full team token. A preview writes no trips; commit is refused while any row is unmatched or ambiguous, skips closed periods and retired cars, and updates a trip already imported instead of adding it.",
+  "Review items: the full and read tokens can list and read them. Dismiss needs the full token, stamps only the review item, and does not change trips, Wheelbase payments, or payouts. The expense, payout, and ops payout tokens are refused.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
   "Receipts: the full team token attaches, replaces and removes receipt files on car and business expenses; the expense token can attach a receipt to a car expense that has none (never replace or remove) and download car expense receipts; the read token downloads only; payout tokens are refused. A replaced or removed file is deleted for good. Car expense receipt changes are write-log rows (expense.update). A team PATCH of a business expense is a write-log row (business_expense.update, no car). Business expense create and receipt changes stay a structured server log line.",
   "Maintenance writes are audit events on the item, not team write-log rows. The expense, payout, and ops payout tokens are refused before any read. A read token can list and get items only. Linking does not create or change an expense.",

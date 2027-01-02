@@ -62,6 +62,9 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |
 | GET | `/business-expenses/:id` | full or read token: one business expense, same shape as create (`{ entry }`, including `receipt`). 404 if the id is unknown. |
 | PATCH | `/business-expenses/:id` | full token only: any subset of `name`, `category`, `amountCents`, `entryDate`, `note`. Requires `If-Match` or `expectedUpdatedAt`. Stale: 409 with the current row. Writes `team_write_log`. |
+| GET | `/review-items` | full or read token: `?status=open` (default), `dismissed`, `resolved`, or `all`. Optional `importId` and `carId`. Guest detail redacted like a trip import. |
+| GET | `/review-items/:id` | full or read token: one review item. |
+| POST | `/review-items/:id/dismiss` | full token only: `{note}` 10-500 characters. Stamps the review item dismissed. Does not change trips, payments, or payouts. |
 | GET | `/business-expenses/:id/receipt` | full or read token: the receipt file. |
 | PUT, DELETE | `/business-expenses/:id/receipt` | full token only: attach, replace, or remove the receipt. The expense stays. |
 
@@ -270,6 +273,28 @@ and stages nothing.
 1. D1 Time Travel bookmark on `panamerica-portal`, then apply `migrations/0032_team_trip_imports.sql` once with `wrangler d1 execute panamerica-portal --remote --file migrations/0032_team_trip_imports.sql`.
 2. Deploy `main` the normal way. No new secret: the routes use the existing `PORTAL_TEAM_TOKEN`.
 3. Check: `GET /whoami` (full token) lists `trip_imports:write`; payout and ops payout tokens get `403 payout_token_scope` on `GET /imports/1`.
+
+## Review items (committed imports)
+
+Admin lists review items on `GET /api/portal/admin/imports/:id`. `import_review_items` has no status columns: a row is open until its detail JSON has a non-empty `resolved_at`. The admin Import page shows those open rows under "Needs a mapping" and resolved rows under "Resolved". The only admin write that resolves a row is `POST /api/portal/admin/imports/reapply-parked`, which stamps `resolved_at` and `resolved_as` and also updates the trip. There is no admin dismiss button.
+
+The team routes mirror that list and add a dismiss that stamps the same resolution keys and does not apply the re-apply money change.
+
+- `GET /api/portal/team/review-items?status=open` — full or read token. Optional `importId` and `carId`. `status` may also be `dismissed`, `resolved`, or `all`.
+- `GET /api/portal/team/review-items/:id` — full or read token.
+- `POST /api/portal/team/review-items/:id/dismiss` — full token only. Body `{ "note": "..." }`, 10 to 500 characters, stored after `redactTeamText`. `X-Agent-Name` is required. Allowed only when the parent import is committed and the item is still open. Sets `detail.resolved_at`, `detail.resolved_as` = `dismissed`, and `detail.dismiss_note`. Does not update `trips`, `wheelbase_payments`, `payouts`, or any other money table. Already dismissed: 200, idempotent, no second log row. Resolved another way (`resolved_at` set and `resolved_as` is not `dismissed`): `409 resolved_otherwise`. The status change and the `team_write_log` row (`trip_import.review_dismiss`, `entity_id` = the review item id) are one D1 batch.
+- Read token POST: `403 read_only_token`. Expense, payout, and ops payout tokens: `403` before D1.
+- Guest PII: same allow-listed detail keys and email/phone scrub as `GET /imports/:id`.
+- MCP: `panam_list_review_items`, `panam_get_review_item`, `panam_dismiss_review_item`.
+
+### Migration 0054 (not applied by this change)
+
+`team_write_log.action` cannot store `trip_import.review_dismiss` until the CHECK includes that value. SQLite cannot widen a CHECK in place, and no existing action means "dismiss a review item", so the table is rebuilt in `migrations/0054_team_review_item_dismiss.sql`. Apply by hand after a D1 Time Travel bookmark. Do not apply from a deploy. Until it is applied, dismiss answers `409 migration_pending` and writes nothing. GET still works. `import_review_items` is not altered.
+
+```sql
+-- migrations/0054_team_review_item_dismiss.sql
+-- Rebuilds team_write_log (same pattern as 0053) and adds action trip_import.review_dismiss.
+```
 
 ## Maintenance
 

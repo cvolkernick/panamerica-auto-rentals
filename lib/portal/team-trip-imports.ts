@@ -56,6 +56,7 @@ export const TEAM_IMPORT_DETAIL_KEYS: ReadonlySet<string> = new Set<string>([
   "reason",
   REAPPLY_RESOLVED_KEY,
   "resolved_as",
+  "dismiss_note",
 ]);
 
 const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;

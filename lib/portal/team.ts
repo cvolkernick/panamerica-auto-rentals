@@ -17,6 +17,9 @@
  *   match/skip/discard rows, commit, discard. The same pipeline and guards as the admin Import page. Full token
  *   only: read and expense tokens 403 trip_import_scope, payout tokens 403 payout_token_scope. Guest data is
  *   stripped from every response.
+ * - Review items (team-review-items.ts): GET list and GET one, full or read token. POST dismiss, full token
+ *   only. Dismiss stamps the same detail.resolved_at / resolved_as the admin re-apply uses, plus a note, and
+ *   does not change trips, payments, or payouts. Guest detail is redacted like get_trip_import.
  * - Receipts (team-receipts.ts, FE-134): attach a PDF or image receipt to a car expense (create as multipart, or
  *   PUT /cars/:id/expenses/:eid/receipt) or a business expense (POST /business-expenses, PUT .../receipt), and download
  *   it (GET .../receipt). Full token: everything. Read token: download only. Expense token: download car expense
@@ -102,6 +105,7 @@ import { expenseTokenMayPost, handleTeamBatches, isBatchPath } from "./team-expe
 import { expenseGuard, noteLooksLikePii } from "./team-guard";
 import { isTeamRenterChargePath, RENTER_CHARGES_TEAM_REST, routeRenterCharges } from "./renter-charges";
 import { handleTeamImports, isTeamImportPath } from "./team-trip-imports";
+import { handleTeamReviewItems, isTeamReviewItemPath } from "./team-review-items";
 import { handleTeamFleetAvailability, isTeamFleetAvailabilityPath } from "./fleet-availability-sync";
 import { isTeamMaintenancePath, routeTeamMaintenance } from "./maintenance-routes";
 import { listTeamExpenseApprovals, TEAM_EXPENSE_APPROVALS_REST } from "./team-expense-approvals";
@@ -228,8 +232,8 @@ export function resetTeamRateLimit(): void {
 export type TeamScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
 export const TEAM_SCOPES: Record<TeamScope, string> = {
-  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:read,business_expenses:write",
-  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,business_financials:read,maintenance:read,expense_receipts:read,business_expenses:read",
+  full: "cars:read,cars:write,expenses:write,income:write,statements:read,managers:read,renter_charges:read,renter_charges:write,trip_imports:read,trip_imports:write,review_items:read,review_items:write,business_financials:read,maintenance:read,maintenance:write,expense_receipts:read,expense_receipts:write,business_expenses:read,business_expenses:write",
+  read: "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,review_items:read,business_financials:read,maintenance:read,expense_receipts:read,business_expenses:read",
   expense:
     "cars:read,expenses:read,income:read,statements:read,managers:read,write_log:read,expense_batches:propose,expense_batches:commit_approved,renter_charges:read,renter_charges:create,renter_charges:log_attempt,expense_receipts:read,expense_receipts:attach",
   payout: "owner_fleet_statement:read,owner_payouts:create",
@@ -383,6 +387,18 @@ async function authorize(
         error: "forbidden",
         reason: "trip_import_scope",
         detail: "Trip imports need the full team token. Nothing was read or saved.",
+      },
+      403
+    );
+  }
+  // Review items: full or read token. Expense tokens are refused here (their GET allow-list is otherwise wide).
+  // A read-token POST was already refused as read_only_token. Payout tokens were refused above.
+  if (isTeamReviewItemPath(rest) && scope !== "full" && scope !== "read") {
+    return json(
+      {
+        error: "forbidden",
+        reason: "review_items_scope",
+        detail: "Review items need the full team token, or the read token for GET. Nothing was read or saved.",
       },
       403
     );
@@ -673,6 +689,11 @@ export async function handleTeam(request: Request, env: PortalEnv, db: PortalD1,
     // Unreachable for any token but full (refused in authorize); checked again so a future edit cannot widen it.
     if (auth.scope !== "full") return notFound();
     return handleTeamImports(request, db, rest, method, agent);
+  }
+
+  if (isTeamReviewItemPath(rest)) {
+    if (auth.scope !== "full" && auth.scope !== "read") return notFound();
+    return handleTeamReviewItems(request, db, rest, method, agent, auth.scope);
   }
 
   if (isTeamFleetAvailabilityPath(rest)) {

@@ -144,6 +144,9 @@ token (`PANAM_TEAM_TOKEN` / `PANAM_TEAM_TOKEN_FILE`, the full token), never `PAN
 - `panam_commit_trip_import(import_id)`: write the matched rows; returns `summary {inserted, updated, skipped, skippedInvalid, skippedClosedPeriod}`.
   Re-uploading the same CSVs and committing again updates trips in place. Refused while rows are unresolved.
 - `panam_discard_trip_import(import_id)`: drop a preview.
+- `panam_list_review_items(status=None, import_id=None, car_id=None)`: import review items. `status` is `open` (default), `dismissed`, `resolved`, or `all`. Full or read token.
+- `panam_get_review_item(review_item_id)`: one review item. Full or read token.
+- `panam_dismiss_review_item(review_item_id, note)`: dismiss an open item on a committed import. Full token only. Does not change trips, payments, or payouts.
 
 Resolve only unambiguous matches yourself; flag anything unclear to Chris (through Grok) before committing. The read,
 expense and payout tokens are refused on every import route. Needs migration 0032 on D1 (else `409 migration_pending`).
