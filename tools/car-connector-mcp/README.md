@@ -31,8 +31,8 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_list_car_blocks(car_id, from_date?, to_date?)` | `GET /cars/:id/blocks?from=&to=` (full, read or expense token) | read |
 | `panam_create_car_block(car_id, start_date, end_date?, kind?, reason?, note?, maintenance_item_id?)` | `POST /cars/:id/blocks` (full token; kind service or blocked; end_date defaults to start_date) | write |
 | `panam_delete_car_block(car_id, block_id)` | `DELETE /cars/:id/blocks/:blockId` (full token) | write |
-| `panam_list_owners()` | `GET /owners` (full token; profile fields: id, name, email, createdAt) | read |
-| `panam_get_owner(owner_id)` | `GET /owners/:id` (full token) | read |
+| `panam_list_owners()` | `GET /owners` (full token; profile fields: id, name, email, createdAt, phone, SMS consent) | read |
+| `panam_get_owner(owner_id)` | `GET /owners/:id` (full token; includes phone and SMS consent, read-only) | read |
 | `panam_update_owner(owner_id, name)` | `PATCH /owners/:id` (full token; only `name` is editable) | write |
 | `panam_create_owner(name, email, promo_first_month?, promo_start_date?)` | `POST /owners` (full token; promo omitted, `null` or `""` = no promo; duplicate email 409) | write |
 | `panam_create_car(owner_id, year, make, model, color, license_plate, vin, insurance_status?, insurance_type?)` | `POST /cars` (full token; returns the new car `id`; duplicate VIN 409) | write |
@@ -50,7 +50,7 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_get_car_manager(car_id)` | `GET /cars/:id/manager` | read |
 | `panam_list_car_managers()` | `GET /managers/assignments` | read |
 | `panam_list_managers()` | `GET /managers (managers with open assigned cars; no balances)` | read |
-| `panam_get_manager(manager_id)` | `GET /managers/:id` (id, name, active, balance owed; full or read token) | read |
+| `panam_get_manager(manager_id)` | `GET /managers/:id` (id, name, active, balance owed, phone and SMS consent; full or read token) | read |
 | `panam_get_manager_ledger(manager_id, from_date?, to_date?, limit?)` | `GET /managers/:id/ledger?from&to&limit` (full or read token) | read |
 | `panam_get_manager_amount_due(manager_id)` | `GET /managers/:id/payout-due` (full or read token) | read |
 | `panam_list_manager_assignments(manager_id)` | `GET /managers/:id/assignments` | read |

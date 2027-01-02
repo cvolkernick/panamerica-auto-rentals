@@ -9,6 +9,7 @@ import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { InviteLinkPanel, useInviteLinks } from "@/components/portal/invite-link";
 import { AdminNav, PendingApprovalsCallout } from "@/components/portal/admin-nav";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
+import { AccountSmsAdminFacts, AccountSmsSection } from "@/components/portal/account-sms-section";
 import { ReceiptStorageBanner } from "@/components/portal/storage-banner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -394,6 +395,7 @@ export function AdminPortal() {
       {message ? <PortalNotice>{message}</PortalNotice> : null}
       <PendingApprovalsCallout />
       <ReceiptStorageBanner status={storageStatus} />
+      <AccountSmsSection onSaved={() => setReloadToken((value) => value + 1)} />
 
       <section className="mt-14">
         <h2 className="text-2xl font-bold text-white">Owners</h2>
@@ -577,6 +579,7 @@ export function AdminPortal() {
               <li key={owner.id} className="min-w-0 rounded-xl bg-navy-mid p-6 ring-1 ring-white/10">
                 <h3 className="text-2xl font-bold text-white">{owner.name}</h3>
                 <p className="mt-3 text-base leading-relaxed text-white/80">{owner.email}</p>
+                <AccountSmsAdminFacts phone={owner.phone} smsOptIn={owner.smsOptIn} />
                 <p className="mt-2 text-sm leading-relaxed text-white/70">
                   {roleLabel(owner)}
                   {owner.isAdmin && !owner.storedAdmin ? " (also set on the server)" : ""}
