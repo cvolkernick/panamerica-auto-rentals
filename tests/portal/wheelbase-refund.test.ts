@@ -99,6 +99,10 @@ describe("wheelbase refunds", () => {
     const moving = parse([RESERVATION], [CHARGE, movingRefund, REVERSAL]);
     assert.equal(moving.trips[0].payoutCents, 29100);
     assert.equal(moving.reviewItems.length, 2);
+    assert.deepEqual(
+      moving.reviewItems.map((item) => item.detail.reason),
+      ["refund_reversal_mismatch", "refund_reversal_mismatch"]
+    );
 
     const otherAmount = REVERSAL.replace("($100.00)", "($90.00)");
     const unmatched = parse([RESERVATION], [CHARGE, REFUND, otherAmount]);
