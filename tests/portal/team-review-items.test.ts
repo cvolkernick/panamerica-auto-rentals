@@ -291,7 +291,7 @@ describe("team review items", () => {
   });
 
   test("before migration 0054, dismiss is 409 migration_pending and GET still works", async () => {
-    const env = teamEnv(createMemoryD1({ skip: ["0054_team_review_item_dismiss.sql"] }));
+    const env = teamEnv(createMemoryD1({ skip: ["0054_team_review_item_dismiss.sql", "0055_team_maintenance_file_upload.sql"] }));
     const ids = await seed(env);
     const listed = await send(env, READ, "GET", "/review-items?status=open");
     assert.equal(listed.status, 200, listed.text);

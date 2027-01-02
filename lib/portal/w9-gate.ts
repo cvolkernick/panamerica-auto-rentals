@@ -7,7 +7,7 @@
  * because one W-9 covers that person. Calendar year is the payment date's year
  * (paid_date / manager payout date). January 1 starts a new year at $0.
  *
- * Override logging uses migration 0055. Until that table exists, the hold still
+ * Override logging uses migration 0056. Until that table exists, the hold still
  * works and an override answers 409 migration_pending.
  */
 import { listOwnedCars } from "./db";

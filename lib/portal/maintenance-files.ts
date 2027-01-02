@@ -9,7 +9,7 @@
  * Before 0048 is applied, reads answer files: [] with filesAvailable: false and writes answer
  * 503 receipts_unavailable migration_pending. Nothing else on the maintenance routes changes.
  */
-import type { PortalD1 } from "./d1";
+import type { D1Prepared, PortalD1 } from "./d1";
 import type { PortalEnv } from "./env";
 import { json, validationError } from "./http";
 import type { FieldErrors } from "./validate";
@@ -26,6 +26,7 @@ import {
   storeReceiptUpload,
   type ReceiptType,
 } from "./receipts";
+import { maintenanceFileUploadLogReady, runLogged, writeLogStatement } from "./team-store";
 
 export const MAINTENANCE_FILE_KINDS = ["quote", "invoice", "statement", "photo", "other"] as const;
 export type MaintenanceFileKind = (typeof MAINTENANCE_FILE_KINDS)[number];
@@ -215,9 +216,59 @@ function isKind(value: string): value is MaintenanceFileKind {
   return (MAINTENANCE_FILE_KINDS as readonly string[]).includes(value);
 }
 
+function maintenanceFileInsert(
+  db: PortalD1,
+  item: { id: number; carId: number },
+  fileId: number,
+  kind: MaintenanceFileKind,
+  uploadedBy: number
+): D1Prepared {
+  return db
+    .prepare(
+      `INSERT INTO maintenance_item_files (item_id, car_id, file_id, document_kind, uploaded_by)
+       VALUES (?, ?, ?, ?, ?)`
+    )
+    .bind(item.id, item.carId, fileId, kind, uploadedBy);
+}
+
+function kindFieldName(actor: MaintenanceActor): "kind" | "documentKind" {
+  return actor.type === "connector" ? "kind" : "documentKind";
+}
+
+function readKind(
+  form: FormData,
+  actor: MaintenanceActor,
+  fields: FieldErrors
+): MaintenanceFileKind {
+  const field = kindFieldName(actor);
+  let kind: MaintenanceFileKind = "quote";
+  const rawKind = form.get(field) ?? (actor.type === "connector" ? form.get("documentKind") : null);
+  if (rawKind !== null && rawKind !== "") {
+    if (typeof rawKind !== "string" || !isKind(rawKind.trim())) {
+      fields[field] = "Choose quote, invoice, statement, photo or other.";
+    } else {
+      kind = rawKind.trim() as MaintenanceFileKind;
+    }
+  }
+  return kind;
+}
+
+function migrationPendingUpload(): Response {
+  return json(
+    {
+      error: "conflict",
+      reason: "migration_pending",
+      detail: "Migration 0055 (maintenance.file_upload write-log action) is not applied yet. Nothing was saved.",
+    },
+    409
+  );
+}
+
 /**
  * POST .../maintenance/:id/files. The caller has already checked the actor may write this item.
- * Multipart: "file" (required) and "documentKind" (optional, default quote).
+ * Multipart: "file" (required). Admin and manager send "documentKind"; the team connector sends
+ * "kind" (documentKind is accepted as a fallback). Both default to quote.
+ * Storage, MIME sniff, size cap and DB rows match the admin UI upload.
  */
 export async function uploadMaintenanceItemFile(
   request: Request,
@@ -226,8 +277,8 @@ export async function uploadMaintenanceItemFile(
   item: { id: number; carId: number },
   actor: MaintenanceActor
 ): Promise<Response> {
-  if (actor.type === "connector") return json({ error: "not_found" }, 404);
   if (!(await maintenanceItemFilesReady(db))) return receiptsUnavailable("migration_pending");
+  if (actor.type === "connector" && !(await maintenanceFileUploadLogReady(db))) return migrationPendingUpload();
 
   const declared = Number(request.headers.get("content-length") ?? "0");
   if (Number.isFinite(declared) && declared > MAX_RECEIPT_REQUEST_BYTES) return json({ error: "file_too_large" }, 413);
@@ -241,15 +292,7 @@ export async function uploadMaintenanceItemFile(
     return validationError({ file: "Could not read that upload." });
   }
   const fields: FieldErrors = {};
-  let kind: MaintenanceFileKind = "quote";
-  const rawKind = form.get("documentKind");
-  if (rawKind !== null && rawKind !== "") {
-    if (typeof rawKind !== "string" || !isKind(rawKind.trim())) {
-      fields.documentKind = "Choose quote, invoice, statement, photo or other.";
-    } else {
-      kind = rawKind.trim() as MaintenanceFileKind;
-    }
-  }
+  const kind = readKind(form, actor, fields);
   const part = await readReceiptPart(form.get("file"));
   if (part instanceof Response) {
     if (Object.keys(fields).length === 0) return part;
@@ -261,13 +304,30 @@ export async function uploadMaintenanceItemFile(
   const stored = await storeReceiptUpload(db, env ?? undefined, part, actor.userId);
   if (stored instanceof Response) return stored;
   try {
-    await db
-      .prepare(
-        `INSERT INTO maintenance_item_files (item_id, car_id, file_id, document_kind, uploaded_by)
-         VALUES (?, ?, ?, ?, ?)`
-      )
-      .bind(item.id, item.carId, stored.stored.fileId, kind, actor.userId)
-      .run();
+    const insert = maintenanceFileInsert(db, item, stored.stored.fileId, kind, actor.userId);
+    if (actor.type === "connector") {
+      await runLogged(
+        db,
+        insert,
+        writeLogStatement(db, {
+          agentName: actor.agentName,
+          action: "maintenance.file_upload",
+          carId: item.carId,
+          entityId: stored.stored.fileId,
+          before: null,
+          after: {
+            itemId: item.id,
+            fileId: stored.stored.fileId,
+            kind,
+            name: part.name,
+            type: part.type,
+            sizeBytes: part.bytes.byteLength,
+          },
+        })
+      );
+    } else {
+      await insert.run();
+    }
   } catch (error) {
     await discardReceipt(db, stored.bucket, stored.stored);
     if (isMissingSchema(error)) return receiptsUnavailable("migration_pending");
@@ -275,6 +335,11 @@ export async function uploadMaintenanceItemFile(
   }
   const loaded = await loadMaintenanceItemFiles(db, item.id, actor);
   const file = loaded.files.find((f) => f.fileId === stored.stored.fileId) ?? null;
+  if (actor.type === "connector") {
+    const teamFiles = loaded.files.map((row) => teamMaintenanceFileJson(item.id, row));
+    const teamFile = file ? teamMaintenanceFileJson(item.id, file) : null;
+    return json({ file: teamFile, files: teamFiles, filesAvailable: loaded.available }, 201);
+  }
   return json({ file, files: loaded.files, filesAvailable: loaded.available }, 201);
 }
 

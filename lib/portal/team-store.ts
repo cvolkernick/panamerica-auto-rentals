@@ -32,7 +32,8 @@ export type TeamAction =
   | "trip_import.commit"
   | "trip_import.discard"
   | "trip_import.review_dismiss"
-  | "business_expense.update";
+  | "business_expense.update"
+  | "maintenance.file_upload";
 
 export type WriteLogRow = {
   id: number;
@@ -197,6 +198,19 @@ export function updateCarStatement(
        WHERE id = ?`
     )
     .bind(car.year, car.make, car.model, car.color, car.licensePlate, car.vin, carId);
+}
+
+/** True when team_write_log accepts maintenance.file_upload rows (migration 0055). */
+export async function maintenanceFileUploadLogReady(db: PortalD1): Promise<boolean> {
+  try {
+    const row = await db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'team_write_log'")
+      .bind()
+      .first<{ sql: string | null }>();
+    return typeof row?.sql === "string" && row.sql.includes("'maintenance.file_upload'");
+  } catch {
+    return false;
+  }
 }
 
 /** True when team_write_log accepts business_expense.update rows with a NULL car_id (migration 0053). */

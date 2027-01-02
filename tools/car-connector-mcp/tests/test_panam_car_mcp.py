@@ -839,6 +839,7 @@ def test_maintenance_tools_are_registered():
         "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
         "panam_unlink_maintenance",
         "panam_list_maintenance_files", "panam_download_maintenance_file",
+        "panam_upload_maintenance_file",
         "panam_get_maintenance_approval", "panam_list_expense_approvals",
     } <= names
 
@@ -854,6 +855,49 @@ def test_list_maintenance_files_and_approval_paths():
     assert seen[2].url.path == "/api/portal/team/expense-approvals"
     pm.list_expense_approvals("pending", transport=_transport(body={"approvals": []}, seen=seen))
     assert seen[3].url.params["status"] == "pending"
+
+
+def test_upload_maintenance_file_posts_multipart_kind_and_file(tmp_path):
+    path = tmp_path / "invoice.pdf"
+    path.write_bytes(PDF_BYTES)
+    seen = []
+    out = pm.upload_maintenance_file(45, "invoice", file_path=str(path),
+                                     transport=_transport(201, {"file": {"fileId": 9}}, seen))
+    assert out == {"file": {"fileId": 9}}
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/maintenance/45/files"
+    body = req.content
+    assert b'name="kind"' in body
+    assert b"invoice" in body
+    assert b'filename="invoice.pdf"' in body
+    assert b"%PDF-1.4" in body
+
+
+def test_upload_maintenance_file_accepts_base64_content():
+    import base64
+    seen = []
+    encoded = base64.b64encode(PDF_BYTES).decode()
+    pm.upload_maintenance_file(45, "photo", content=encoded, filename="part.pdf",
+                               content_type="application/pdf",
+                               transport=_transport(201, {"file": {"fileId": 3}}, seen))
+    req = seen[0]
+    assert req.method == "POST"
+    assert req.url.path == "/api/portal/team/maintenance/45/files"
+    assert b'name="kind"' in req.content
+    assert b"photo" in req.content
+    assert b'filename="part.pdf"' in req.content
+
+
+def test_upload_maintenance_file_refuses_bad_kind_or_missing_bytes_before_sending(tmp_path):
+    seen = []
+    path = tmp_path / "invoice.pdf"
+    path.write_bytes(PDF_BYTES)
+    with pytest.raises(pm.CarConnectorError, match="kind"):
+        pm.upload_maintenance_file(45, "receipt", file_path=str(path), transport=_transport(seen=seen))
+    with pytest.raises(pm.CarConnectorError, match="file_path or content"):
+        pm.upload_maintenance_file(45, "quote", transport=_transport(seen=seen))
+    assert seen == []
 
 
 def test_download_maintenance_file_saves_a_new_file(tmp_path):
