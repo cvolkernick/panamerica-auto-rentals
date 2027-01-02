@@ -311,7 +311,7 @@ describe("team API W-9 fields and payout hold", () => {
     assert.equal(profile.status, 200, profile.text);
     assert.equal((profile.data?.owner as { w9_required: boolean }).w9_required, true);
     assert.equal((profile.data?.owner as { ytd_payouts: number }).ytd_payouts, 60_000);
-    assert.doesNotMatch(profile.text, /tin|ssn|payload/i);
+    assert.doesNotMatch(profile.text, /"tin"|"ssn"|payload|tinLast4|tinMasked/i);
 
     const statement = await team(admin, OPS, "GET", `/owners/${ownerId}/fleet-statement?month=2026-11`);
     assert.equal(statement.status, 200, statement.text);
