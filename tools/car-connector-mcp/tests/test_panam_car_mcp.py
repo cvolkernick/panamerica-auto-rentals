@@ -1622,3 +1622,11 @@ def test_manager_ledger_paths():
     assert seen[1].url.params["limit"] == "20"
     pm.get_manager_amount_due(1, transport=_transport(body={"owedCents": 0}, seen=seen))
     assert seen[2].url.path == "/api/portal/team/managers/1/payout-due"
+
+
+def test_manager_split_tools_call_the_team_routes():
+    seen = []
+    pm.list_manager_splits(1, transport=_transport(body={"splits": []}, seen=seen))
+    assert seen[0].method == "GET" and seen[0].url.path == "/api/portal/team/managers/1/splits"
+    assert "panam_list_manager_splits" in pm.TOOL_NAMES
+    assert "panam_add_manager_split" not in pm.TOOL_NAMES
