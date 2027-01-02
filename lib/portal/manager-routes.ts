@@ -54,7 +54,7 @@ import {
 } from "./manager-ledger";
 import { parseLedgerMonth } from "./validate";
 import {
-  logW9PayoutOverride,
+  insertPayoutWithW9Override,
   overrideTableReady,
   parseW9Override,
   w9AdminFieldsForManager,
@@ -411,21 +411,27 @@ export async function routeAdminManagers(
       return json({ error: "conflict", reason: "migration_pending" }, 409);
     }
     try {
-      const payoutId = await insertManagerPayout(db, id, parsed.value, actorId);
+      let payoutId: number;
       if (hold.blocked && override.value.override && override.value.reason) {
-        const logged = await logW9PayoutOverride(db, {
-          accountId: manager.account_id == null ? null : Number(manager.account_id),
-          payeeKind: "manager",
-          payeeId: id,
-          payoutKind: "manager",
-          payoutId,
-          year: hold.year,
-          ytdBeforeCents: hold.ytdPayoutsCents,
-          amountCents: hold.amountCents,
-          reason: override.value.reason,
-          createdBy: actorId,
-        });
-        if (logged === "migration_pending") return json({ error: "conflict", reason: "migration_pending" }, 409);
+        payoutId = await insertPayoutWithW9Override(
+          db,
+          db
+            .prepare(`INSERT INTO manager_payouts (manager_id, date, amount_cents, note, created_by) VALUES (?, ?, ?, ?, ?)`)
+            .bind(id, parsed.value.date, parsed.value.amountCents, parsed.value.note, actorId),
+          {
+            accountId: manager.account_id == null ? null : Number(manager.account_id),
+            payeeKind: "manager",
+            payeeId: id,
+            payoutKind: "manager",
+            year: hold.year,
+            ytdBeforeCents: hold.ytdPayoutsCents,
+            amountCents: hold.amountCents,
+            reason: override.value.reason,
+            createdBy: actorId,
+          }
+        );
+      } else {
+        payoutId = await insertManagerPayout(db, id, parsed.value, actorId);
       }
       const row = await getManagerPayout(db, id, payoutId);
       if (!row) return json({ error: "server_error" }, 500);

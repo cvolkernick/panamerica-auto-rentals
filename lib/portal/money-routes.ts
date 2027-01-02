@@ -3,7 +3,7 @@ import { ownerCarArchive } from "./car-archive";
 import { getCarById, getOwnerById, listOwnedCars } from "./db";
 import { payoutAnchorCar, payoutLedgerStartErrors } from "./owner-payouts";
 import {
-  logW9PayoutOverride,
+  insertPayoutWithW9Override,
   overrideTableReady,
   parseW9Override,
   w9AdminFieldsForOwner,
@@ -402,27 +402,43 @@ async function ownerPayoutRoutes(
   }
   let id: number;
   try {
-    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);
+    if (hold.blocked && override.value.override && override.value.reason) {
+      id = await insertPayoutWithW9Override(
+        db,
+        db
+          .prepare(
+            `INSERT INTO payouts (car_id, period_month, paid_date, amount_cents, note, created_by, owner_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            Number(anchor.id),
+            parsed.value.periodMonth,
+            parsed.value.paidDate,
+            parsed.value.amountCents,
+            parsed.value.note,
+            actorId,
+            ownerId
+          ),
+        {
+          accountId: ownerId,
+          payeeKind: "owner",
+          payeeId: ownerId,
+          payoutKind: "owner",
+          year: hold.year,
+          ytdBeforeCents: hold.ytdPayoutsCents,
+          amountCents: hold.amountCents,
+          reason: override.value.reason,
+          createdBy: actorId,
+        }
+      );
+    } else {
+      id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/CHECK constraint failed/i.test(message)) return validationError({ body: "That payout is not valid." });
     if (/FOREIGN KEY constraint failed/i.test(message)) return notFound();
     throw error;
-  }
-  if (hold.blocked && override.value.override && override.value.reason) {
-    const logged = await logW9PayoutOverride(db, {
-      accountId: ownerId,
-      payeeKind: "owner",
-      payeeId: ownerId,
-      payoutKind: "owner",
-      payoutId: id,
-      year: hold.year,
-      ytdBeforeCents: hold.ytdPayoutsCents,
-      amountCents: hold.amountCents,
-      reason: override.value.reason,
-      createdBy: actorId,
-    });
-    if (logged === "migration_pending") return json({ error: "conflict", reason: "migration_pending" }, 409);
   }
   const row = await getPayout(db, Number(anchor.id), id);
   if (!row) return json({ error: "server_error" }, 500);

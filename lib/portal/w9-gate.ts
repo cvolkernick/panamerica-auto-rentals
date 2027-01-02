@@ -14,7 +14,7 @@
  * works and an override answers 409 migration_pending.
  */
 import { listOwnedCars } from "./db";
-import type { PortalD1 } from "./d1";
+import type { D1Prepared, PortalD1 } from "./d1";
 import { json } from "./http";
 import { currentMonthEastern, todayEastern } from "./ledger";
 import { managerPayoutDue } from "./manager-ledger";
@@ -349,50 +349,6 @@ export async function overrideTableReady(db: PortalD1): Promise<boolean> {
   }
 }
 
-export async function logW9PayoutOverride(
-  db: PortalD1,
-  row: {
-    accountId: number | null;
-    payeeKind: "owner" | "manager";
-    payeeId: number;
-    payoutKind: "owner" | "manager";
-    payoutId: number;
-    year: number;
-    ytdBeforeCents: number;
-    amountCents: number;
-    reason: string;
-    createdBy: number;
-    nowIso?: string;
-  }
-): Promise<"ok" | "migration_pending"> {
-  try {
-    await db
-      .prepare(
-        `INSERT INTO w9_payout_overrides (
-           account_id, payee_kind, payee_id, payout_kind, payout_id, year,
-           ytd_before_cents, amount_cents, reason, created_at, created_by
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      )
-      .bind(
-        row.accountId,
-        row.payeeKind,
-        row.payeeId,
-        row.payoutKind,
-        row.payoutId,
-        row.year,
-        row.ytdBeforeCents,
-        row.amountCents,
-        row.reason,
-        row.nowIso ?? new Date().toISOString(),
-        row.createdBy
-      )
-      .run();
-    return "ok";
-  } catch (error) {
-    if (isMissingOverrideTable(error)) return "migration_pending";
-    throw error;
-  }
-}
 
 /** Team/MCP read fields. Never includes W-9 form data or a tax ID. */
 export async function w9TeamFieldsForOwner(
@@ -461,4 +417,52 @@ export async function routeSelfW9Gate(
 ): Promise<Response> {
   if (method !== "GET" && method !== "HEAD") return json({ error: "method_not_allowed" }, 405, { allow: "GET" });
   return json(await w9GateStatusForAccount(db, accountId, { submitPath }));
+}
+
+export type W9OverrideLogRow = {
+  accountId: number | null;
+  payeeKind: "owner" | "manager";
+  payeeId: number;
+  payoutKind: "owner" | "manager";
+  year: number;
+  ytdBeforeCents: number;
+  amountCents: number;
+  reason: string;
+  createdBy: number;
+  nowIso?: string;
+};
+
+/**
+ * Writes the payout and its override log row in one D1 batch (one transaction), so an overridden
+ * payout can never exist without its log row. The log row takes the payout id from
+ * last_insert_rowid(), which inside the batch is the id of the payout inserted just before it
+ * (the payout insert triggers only abort; they insert nothing). Returns the new payout id.
+ */
+export async function insertPayoutWithW9Override(
+  db: PortalD1,
+  payoutStatement: D1Prepared,
+  row: W9OverrideLogRow
+): Promise<number> {
+  if (typeof db.batch !== "function") throw new Error("d1_batch_required");
+  const logStatement = db
+    .prepare(
+      `INSERT INTO w9_payout_overrides (
+         account_id, payee_kind, payee_id, payout_kind, payout_id, year,
+         ytd_before_cents, amount_cents, reason, created_at, created_by
+       ) VALUES (?, ?, ?, ?, last_insert_rowid(), ?, ?, ?, ?, ?, ?)`
+    )
+    .bind(
+      row.accountId,
+      row.payeeKind,
+      row.payeeId,
+      row.payoutKind,
+      row.year,
+      row.ytdBeforeCents,
+      row.amountCents,
+      row.reason,
+      row.nowIso ?? new Date().toISOString(),
+      row.createdBy
+    );
+  const results = (await db.batch([payoutStatement, logStatement])) as { meta?: { last_row_id?: number } }[];
+  return Number(results[0]?.meta?.last_row_id);
 }

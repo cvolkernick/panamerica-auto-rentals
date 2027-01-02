@@ -435,3 +435,105 @@ describe("W-9 gate uses the current ET year as well as the paid-date year", () =
     freezeClock();
   });
 });
+
+describe("W-9 override log is atomic with the payout", () => {
+  async function count(env: PortalEnv, sql: string, id: number): Promise<number> {
+    const row = await requireDb(env).prepare(sql).bind(id).first<{ n: number }>();
+    return Number(row?.n ?? 0);
+  }
+  const ownerPayouts = `SELECT COUNT(*) AS n FROM payouts WHERE owner_id = ?`;
+  const managerPayouts = `SELECT COUNT(*) AS n FROM manager_payouts WHERE manager_id = ?`;
+  const logs = `SELECT COUNT(*) AS n FROM w9_payout_overrides WHERE payee_id = ? AND payee_kind = ?`;
+  async function logCount(env: PortalEnv, kind: "owner" | "manager", id: number): Promise<number> {
+    const row = await requireDb(env).prepare(logs).bind(id, kind).first<{ n: number }>();
+    return Number(row?.n ?? 0);
+  }
+  async function failLogInserts(env: PortalEnv) {
+    await requireDb(env)
+      .prepare(
+        `CREATE TRIGGER zz_fail_w9_override_log BEFORE INSERT ON w9_payout_overrides
+         BEGIN SELECT RAISE(ABORT, 'forced log failure'); END`
+      )
+      .run();
+  }
+
+  test("owner override writes the payout and its log row together, linked by payout id", async () => {
+    const admin = envFor(PANAMERICA);
+    const ownerId = await addOwner(admin, "Atomic Owner", "atomic.owner@example.test");
+    const carId = await addCar(admin, ownerId, 9);
+    await addIncome(admin, carId, 200_000);
+    await insertOwnerPayout(admin, ownerId, carId, "2026-12-01", 60_000);
+    const paid = await call(admin, "POST", `/api/portal/admin/owners/${ownerId}/payouts`, {
+      periodMonth: "2026-11",
+      paidDate: "2026-12-06",
+      amountCents: 2_000,
+      w9Override: true,
+      w9OverrideReason: "Paper W-9 received in the office",
+    });
+    assert.equal(paid.status, 201, paid.text);
+    const payoutId = (paid.data?.payout as { id: number }).id;
+    const log = await requireDb(admin)
+      .prepare(`SELECT payout_id, payout_kind, amount_cents, created_by FROM w9_payout_overrides WHERE payee_kind = 'owner' AND payee_id = ?`)
+      .bind(ownerId)
+      .first<{ payout_id: number; payout_kind: string; amount_cents: number; created_by: number }>();
+    assert.equal(Number(log?.payout_id), payoutId);
+    assert.equal(log?.payout_kind, "owner");
+    assert.equal(Number(log?.amount_cents), 2_000);
+    assert.equal(await count(admin, ownerPayouts, ownerId), 2);
+  });
+
+  test("owner override saves no payout when the log insert fails", async () => {
+    const admin = envFor(PANAMERICA);
+    const ownerId = await addOwner(admin, "Atomic Owner Fail", "atomic.owner.fail@example.test");
+    const carId = await addCar(admin, ownerId, 10);
+    await addIncome(admin, carId, 200_000);
+    await insertOwnerPayout(admin, ownerId, carId, "2026-12-01", 60_000);
+    await failLogInserts(admin);
+    const failed = await call(admin, "POST", `/api/portal/admin/owners/${ownerId}/payouts`, {
+      periodMonth: "2026-11",
+      paidDate: "2026-12-06",
+      amountCents: 2_000,
+      w9Override: true,
+      w9OverrideReason: "Paper W-9 received in the office",
+    });
+    assert.notEqual(failed.status, 201, failed.text);
+    assert.equal(await count(admin, ownerPayouts, ownerId), 1);
+    assert.equal(await logCount(admin, "owner", ownerId), 0);
+  });
+
+  test("manager override writes both, and saves no payout when the log insert fails", async () => {
+    const admin = envFor(PANAMERICA);
+    const accountId = await addOwner(admin, "Atomic Manager", "atomic.manager@example.test");
+    const managerId = await addManager(admin, accountId, "Atomic Manager");
+    await requireDb(admin)
+      .prepare(`INSERT INTO manager_payouts (manager_id, date, amount_cents, note, created_by) VALUES (?, '2026-12-01', 60000, 'seed', 1)`)
+      .bind(managerId)
+      .run();
+    const paid = await call(admin, "POST", `/api/portal/admin/managers/${managerId}/payouts`, {
+      date: "2026-12-07",
+      amountCents: 1_500,
+      w9Override: true,
+      w9OverrideReason: "Paper W-9 received in the office",
+    });
+    assert.equal(paid.status, 201, paid.text);
+    const payoutId = (paid.data?.payout as { id: number }).id;
+    const log = await requireDb(admin)
+      .prepare(`SELECT payout_id, payout_kind FROM w9_payout_overrides WHERE payee_kind = 'manager' AND payee_id = ?`)
+      .bind(managerId)
+      .first<{ payout_id: number; payout_kind: string }>();
+    assert.equal(Number(log?.payout_id), payoutId);
+    assert.equal(log?.payout_kind, "manager");
+    assert.equal(await count(admin, managerPayouts, managerId), 2);
+
+    await failLogInserts(admin);
+    const failed = await call(admin, "POST", `/api/portal/admin/managers/${managerId}/payouts`, {
+      date: "2026-12-08",
+      amountCents: 1_500,
+      w9Override: true,
+      w9OverrideReason: "Paper W-9 received in the office",
+    });
+    assert.notEqual(failed.status, 201, failed.text);
+    assert.equal(await count(admin, managerPayouts, managerId), 2);
+    assert.equal(await logCount(admin, "manager", managerId), 1);
+  });
+});
