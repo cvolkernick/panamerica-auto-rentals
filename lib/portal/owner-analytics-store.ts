@@ -11,7 +11,7 @@
  * ledger start is the code default; before 0018 no expense has a receipt.
  */
 import { getOwnerPromo, type OwnerPromoSettings } from "./db";
-import { tripMoneyColumns, selectReimbursement } from "./reimbursements";
+import { extrasOf, tripMoneyColumns, selectReimbursement } from "./reimbursements";
 import type { PortalD1 } from "./d1";
 import { utilizationBlocksForCars } from "./car-blocks";
 import { isMissingSchema } from "./receipts";
@@ -308,7 +308,7 @@ export async function loadOwnerData(
     taxCents: row.tax_cents === null || row.tax_cents === undefined ? null : Number(row.tax_cents),
     deliveryCents: row.delivery_cents === null || row.delivery_cents === undefined ? null : Number(row.delivery_cents),
     grossCents: row.gross_cents === null || row.gross_cents === undefined ? null : Number(row.gross_cents),
-    reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)) + Math.max(0, Number(row.extras_cents ?? 0)),
+    reimbursementCents: Math.max(0, Number(row.reimbursement_cents ?? 0)) + extrasOf(row),
     extraMileageCents: Math.max(0, Number(row.extra_mileage_cents ?? 0)),
   }));
   const expenses: OwnerExpenseInput[] = expenseRows.map((row) => ({

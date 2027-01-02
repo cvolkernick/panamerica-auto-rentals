@@ -35,7 +35,7 @@ import {
   type UtilizationTrip,
 } from "./utilization";
 import { monthBounds, todayEastern } from "./ledger";
-import { extraMileageOf, extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
+import { extraMileageOf, extrasOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement, wheelbasePartlyPaid, wheelbaseRenterDueCents } from "./reimbursements";
 
 export type PayoutRow = {
   id: number;
@@ -63,6 +63,7 @@ type StatementTripRow = {
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
   extra_mileage_cents?: number | null;
+  gross_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -197,7 +198,7 @@ async function statementInputs(
       .prepare(
         selectReimbursement(
           `SELECT id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
-                payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
+                payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending, gross_cents
          FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ? AND COALESCE(end_date, start_date) < ?
          ORDER BY COALESCE(end_date, start_date), id`,
           ready
@@ -230,6 +231,8 @@ async function statementInputs(
     hasPending: Number(row.has_pending) === 1,
     pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
     passThroughCents: passThroughOf(row),
+    partlyPaid: wheelbasePartlyPaid(row),
+    renterDueCents: wheelbaseRenterDueCents(row),
   }));
   // FE-76: Wheelbase trips from the cutover count by deposit month, one line per month with money.
   const expandedTrips = expandPaymentTrips(tripInputs, await paymentInputsForTrips(db, tripInputs), {

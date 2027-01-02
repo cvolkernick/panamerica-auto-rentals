@@ -13,6 +13,7 @@
  * delivery amounts, clock times, or storage internals (docs/owner-analytics.md).
  */
 import { EXPENSE_CATEGORY_LABELS, isExpenseCategory, type ExpenseCategory } from "./expenses";
+import { ownerIncomeOf, passThroughOf, wheelbasePartlyPaid, wheelbaseRenterDueCents } from "./reimbursements";
 import { summarizeFleet, type FleetRepaymentInput } from "./fleet-summary";
 import { expandPaymentTrips, type PaymentInput } from "./payout-statements";
 import {
@@ -294,12 +295,39 @@ export function buildOwnerContext(input: OwnerDataInput, month: string, today: s
       endDate: trip.endDate,
       status: trip.status,
       countsAsIncome: trip.countsAsIncome,
-      incomeCents: trip.payoutCents - (trip.taxCents ?? 0) - (trip.deliveryCents ?? 0) - Math.max(0, trip.reimbursementCents ?? 0),
+      incomeCents: ownerIncomeOf({
+        platform: trip.platform,
+        payout_cents: trip.payoutCents,
+        tax_cents: trip.taxCents,
+        delivery_cents: trip.deliveryCents,
+        reimbursement_cents: trip.reimbursementCents,
+        extras_cents: 0,
+        gross_cents: trip.grossCents,
+      }),
       reimbursementCents: Math.max(0, trip.reimbursementCents ?? 0),
       extraMileageCents: Math.max(0, trip.extraMileageCents ?? 0),
       hasPending: false,
       pendingPayoutCents: null,
-      passThroughCents: (trip.taxCents ?? 0) + (trip.deliveryCents ?? 0) + Math.max(0, trip.reimbursementCents ?? 0),
+      passThroughCents: passThroughOf({
+        platform: trip.platform,
+        payout_cents: trip.payoutCents,
+        tax_cents: trip.taxCents,
+        delivery_cents: trip.deliveryCents,
+        reimbursement_cents: trip.reimbursementCents,
+        extras_cents: 0,
+        gross_cents: trip.grossCents,
+      }),
+      partlyPaid: wheelbasePartlyPaid({
+        platform: trip.platform,
+        payoutCents: trip.payoutCents,
+        grossCents: trip.grossCents,
+      }),
+      renterDueCents: wheelbaseRenterDueCents({
+        platform: trip.platform,
+        payout_cents: trip.payoutCents,
+        tax_cents: trip.taxCents,
+        gross_cents: trip.grossCents,
+      }),
     }));
     // FE-76: same payment-month lines as the owner statement (statement-store), clipped to the window.
     const statementTrips = input.payments

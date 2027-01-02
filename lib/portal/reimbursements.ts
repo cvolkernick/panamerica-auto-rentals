@@ -49,9 +49,84 @@ export function reimbursementOf(row: { reimbursement_cents?: number | null }): n
   return Math.max(0, cents(row.reimbursement_cents));
 }
 
-/** Retained extras (0035), never negative. Missing (pre-0035 row shape) = 0. */
-export function extrasOf(row: { extras_cents?: number | null }): number {
-  return Math.max(0, cents(row.extras_cents));
+type TripMoneyRow = {
+  platform?: string | null;
+  payout_cents?: number | null;
+  tax_cents?: number | null;
+  delivery_cents?: number | null;
+  reimbursement_cents?: number | null;
+  extras_cents?: number | null;
+  gross_cents?: number | null;
+};
+
+/**
+ * Pass-through tax inside the payout. Shared by statements, ADR, and every other owner-income reader
+ * so the two cannot diverge.
+ *
+ * Wheelbase payout is the transaction credit minus debit, and that credit includes the tax the guest
+ * actually paid. On a fully paid booking the payout is at least the booking subtotal (gross), so the
+ * stored tax is subtracted in full. When the payout is below the subtotal, part of the booking was
+ * never collected (booking 17348337: $413.75 paid of $791.76, $378.01 still due), yet tax_cents is the
+ * tax on the whole booking, including the unpaid part. Only the collected share is in the payout, so
+ * the tax comes off in proportion: tax x payout / gross. Other platforms store no tax.
+ */
+export function passThroughTaxCents(trip: {
+  payoutCents: number;
+  taxCents?: number | null;
+  grossCents?: number | null;
+  platform?: string | null;
+}): number {
+  const tax = trip.taxCents ?? 0;
+  const gross = trip.grossCents ?? null;
+  const wheelbase = (trip.platform ?? "").trim().toLowerCase() === "wheelbase";
+  if (!wheelbase || tax <= 0 || gross === null || gross <= 0 || trip.payoutCents <= 0 || trip.payoutCents >= gross) {
+    return tax;
+  }
+  return Math.min(tax, Math.round((tax * trip.payoutCents) / gross));
+}
+
+/**
+ * Stored stand-in for the renter balance due. Amount Paid and Due are not stored on trips, so this is
+ * booking total (subtotal + tax) minus collected payout. Zero when the booking is not partly paid.
+ */
+export function wheelbaseRenterDueCents(row: {
+  platform?: string | null;
+  payout_cents?: number | null;
+  tax_cents?: number | null;
+  gross_cents?: number | null;
+}): number {
+  if (!wheelbasePartlyPaid(row)) return 0;
+  return Math.max(0, cents(row.gross_cents) + cents(row.tax_cents) - Number(row.payout_cents ?? 0));
+}
+
+/** Wheelbase payout is below the booking subtotal: the renter still owes part of the booking. */
+export function wheelbasePartlyPaid(row: {
+  platform?: string | null;
+  payout_cents?: number | null;
+  payoutCents?: number | null;
+  gross_cents?: number | null;
+  grossCents?: number | null;
+}): boolean {
+  const platform = (row.platform ?? "").trim().toLowerCase();
+  const payout = Number(row.payout_cents ?? row.payoutCents ?? 0);
+  const gross = row.gross_cents ?? row.grossCents ?? null;
+  return platform === "wheelbase" && payout > 0 && gross !== null && gross > 0 && payout < gross;
+}
+
+/**
+ * Retained extras (0035), never negative. Missing (pre-0035 row shape) = 0.
+ * A partly paid Wheelbase booking whose payout does not cover the subtotal excluding the addon
+ * (payout <= gross - addon) never collected that addon, so retained extras are 0. Fully paid
+ * bookings keep the stored extras.
+ */
+export function extrasOf(row: TripMoneyRow): number {
+  const stored = Math.max(0, cents(row.extras_cents));
+  if (stored === 0) return 0;
+  if (!wheelbasePartlyPaid(row)) return stored;
+  const gross = cents(row.gross_cents);
+  const payout = Number(row.payout_cents ?? 0);
+  if (payout <= gross - stored) return 0;
+  return stored;
 }
 
 /** Extra mileage (0041), never negative. Missing (pre-0041 row shape) = 0. Owner income; fee-base carve-out is date-gated. */
@@ -59,14 +134,15 @@ export function extraMileageOf(row: { extra_mileage_cents?: number | null }): nu
   return Math.max(0, cents(row.extra_mileage_cents));
 }
 
-/** Everything inside payout that is not the owner's: tax + delivery + reimbursements + retained extras. */
-export function passThroughOf(row: {
-  tax_cents?: number | null;
-  delivery_cents?: number | null;
-  reimbursement_cents?: number | null;
-  extras_cents?: number | null;
-}): number {
-  return cents(row.tax_cents) + cents(row.delivery_cents) + reimbursementOf(row) + extrasOf(row);
+/** Everything inside payout that is not the owner's: pass-through tax + delivery + reimbursements + retained extras. */
+export function passThroughOf(row: TripMoneyRow): number {
+  const tax = passThroughTaxCents({
+    payoutCents: Number(row.payout_cents ?? 0),
+    taxCents: row.tax_cents,
+    grossCents: row.gross_cents,
+    platform: row.platform,
+  });
+  return tax + cents(row.delivery_cents) + reimbursementOf(row) + extrasOf(row);
 }
 
 /**
@@ -82,21 +158,22 @@ export function wheelbaseRetainedExtrasCents(input: {
   tollFuelChargesCents: number;
   payoutCents: number | null | undefined;
   taxCents: number | null | undefined;
+  grossCents?: number | null | undefined;
 }): number | null {
   if (input.addonCents === null || input.addonCents === undefined) return null;
   const net = Math.max(0, input.addonCents - Math.max(0, input.tollFuelChargesCents));
-  const cap = Math.max(0, cents(input.payoutCents) - cents(input.taxCents));
+  const payout = cents(input.payoutCents);
+  const gross = input.grossCents;
+  // Partly paid and the payout does not cover the subtotal excluding the addon: the addon was not collected.
+  if (gross !== null && gross !== undefined && payout > 0 && payout < gross && payout <= gross - net) {
+    return 0;
+  }
+  const cap = Math.max(0, payout - cents(input.taxCents));
   return Math.min(net, cap);
 }
 
-/** Owner income (and the management-fee base): payout - tax - delivery - reimbursements - retained extras. */
-export function ownerIncomeOf(row: {
-  payout_cents: number;
-  tax_cents?: number | null;
-  delivery_cents?: number | null;
-  reimbursement_cents?: number | null;
-  extras_cents?: number | null;
-}): number {
+/** Owner income (and the management-fee base): payout - pass-through tax - delivery - reimbursements - retained extras. */
+export function ownerIncomeOf(row: TripMoneyRow & { payout_cents: number }): number {
   return Number(row.payout_cents) - passThroughOf(row);
 }
 

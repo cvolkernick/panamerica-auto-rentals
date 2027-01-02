@@ -274,7 +274,7 @@ export async function tollFuelChargesCents(db: PortalD1, bookingId: string): Pro
 async function writeTripExtras(
   db: PortalD1,
   platform: string,
-  line: { external_trip_id: string | null; extras_cents?: number | null; payout_cents: number | null; tax_cents: number | null }
+  line: { external_trip_id: string | null; extras_cents?: number | null; payout_cents: number | null; tax_cents: number | null; gross_cents?: number | null }
 ): Promise<void> {
   if (!line.external_trip_id || line.extras_cents === null || line.extras_cents === undefined) return;
   const cents =
@@ -284,6 +284,7 @@ async function writeTripExtras(
           tollFuelChargesCents: await tollFuelChargesCents(db, line.external_trip_id),
           payoutCents: line.payout_cents,
           taxCents: line.tax_cents,
+          grossCents: line.gross_cents,
         }) ?? 0)
       : Math.max(0, line.extras_cents);
   await db

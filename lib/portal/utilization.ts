@@ -15,6 +15,9 @@
  */
 import { formatUsdFromCents } from "./ledger";
 import { DEFAULT_LEDGER_START_DATE } from "./ledger-start";
+import { passThroughTaxCents } from "./reimbursements";
+
+export { passThroughTaxCents };
 
 export const UTILIZATION_EMPTY_LABEL = "—";
 
@@ -210,28 +213,6 @@ function dayRange(startDate: string, endDate: string | null): { first: number; l
   const first = dayNumber(startDate);
   const last = endDate && endDate >= startDate ? dayNumber(endDate) : first;
   return { first, last };
-}
-
-/**
- * Pass-through tax inside the payout.
- *
- * Wheelbase payout is the transaction credit minus debit, and that credit includes the tax the guest
- * actually paid. On a fully paid booking the payout is at least the booking subtotal (gross), so the
- * stored tax is subtracted in full. When the payout is below the subtotal, part of the booking was
- * never collected (booking 17348337: $413.75 paid of $791.76, $378.01 still due), yet tax_cents is the
- * tax on the whole booking, including the unpaid part. Only the collected share is in the payout, so
- * the tax comes off in proportion: tax x payout / gross. Other platforms store no tax.
- */
-export function passThroughTaxCents(
-  trip: Pick<IncomeTrip, "payoutCents" | "taxCents"> & Pick<Partial<IncomeTrip>, "grossCents" | "platform">
-): number {
-  const tax = trip.taxCents ?? 0;
-  const gross = trip.grossCents ?? null;
-  const wheelbase = (trip.platform ?? "").trim().toLowerCase() === "wheelbase";
-  if (!wheelbase || tax <= 0 || gross === null || gross <= 0 || trip.payoutCents <= 0 || trip.payoutCents >= gross) {
-    return tax;
-  }
-  return Math.min(tax, Math.round((tax * trip.payoutCents) / gross));
 }
 
 /** Owner counted income: payout minus pass-through tax minus delivery. Same figure as statements. */

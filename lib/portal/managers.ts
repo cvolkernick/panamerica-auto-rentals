@@ -24,7 +24,7 @@ import { getCarOwnerPromo, type OwnerPromoSettings } from "./db";
 import { applyMonthLocks, expandPaymentTrips, type MonthAdjustment } from "./payout-statements";
 import { listLocks } from "./statement-locks";
 import { paymentInputsForTrips } from "./wheelbase-payments";
-import { extraMileageOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement } from "./reimbursements";
+import { extraMileageOf, ownerIncomeOf, passThroughOf, tripMoneyColumns, reimbursementOf, selectReimbursement, wheelbasePartlyPaid, wheelbaseRenterDueCents } from "./reimbursements";
 
 export const MANAGER_NAME_MAX = 80;
 export const MAX_SHARE_BPS = 10000;
@@ -902,6 +902,7 @@ type TripRow = {
   reimbursement_cents?: number | null;
   extras_cents?: number | null;
   extra_mileage_cents?: number | null;
+  gross_cents?: number | null;
   pending_payout_cents: number | null;
   has_pending: number;
 };
@@ -919,7 +920,7 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
       .prepare(
         selectReimbursement(
           `SELECT id, car_id, platform, external_trip_id, start_date, end_date, status, counts_as_income,
-                payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending
+                payout_cents, tax_cents, delivery_cents, reimbursement_cents, pending_payout_cents, has_pending, gross_cents
            FROM trips WHERE car_id = ? AND COALESCE(end_date, start_date) >= ?
            ORDER BY COALESCE(end_date, start_date), id`,
           await tripMoneyColumns(db)
@@ -942,6 +943,8 @@ export async function tripsForCars(db: PortalD1, carIds: number[]): Promise<Map<
         hasPending: Number(row.has_pending) === 1,
         pendingPayoutCents: row.pending_payout_cents === null ? null : Number(row.pending_payout_cents),
         passThroughCents: passThroughOf(row),
+        partlyPaid: wheelbasePartlyPaid(row),
+        renterDueCents: wheelbaseRenterDueCents(row),
       }));
     // FE-76: Wheelbase trips from the cutover accrue by deposit month (same lines as the owner statement).
     map.set(
