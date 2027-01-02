@@ -393,7 +393,8 @@ function monthOf(date: string): string {
 /**
  * The date a trip is attributed to on statements: its end date (scheduled end, so a paid
  * cancellation uses it too). A trip with no end date falls back to its start date so it is
- * never dropped. Fee tier length, utilization and manager assignment still use the start date.
+ * never dropped. Fee tier length and manager assignment still use the start date. Utilization
+ * counts rented nights from the start date up to, but not including, the checkout date.
  */
 export function tripStatementDate(trip: { startDate: string; endDate: string | null; statementDate?: string }): string {
   return trip.statementDate || trip.endDate || trip.startDate;

@@ -94,11 +94,11 @@ describe("admin car utilization endpoint: response shape", () => {
     assert.equal(calendar.days.length, 30);
     for (const day of calendar.days) assert.deepEqual(Object.keys(day).sort(), ["date", "state"]);
 
-    // Booked: Nov 3-5 (3) + Nov 10-17 (8) + Nov 20-22 (3) = 14 of 30. The cancellation is not booked.
+    // Booked nights: Nov 3-5 (2) + Nov 10-17 (7) + Nov 20-22 (2) = 11 of 30. The cancellation is not booked.
     assert.equal(data.carId, fx.ids.carA1);
     assert.equal(data.month, "2026-11");
-    assert.deepEqual(data.utilization, { bookedDays: 14, availableDays: 30, ratio: 14 / 30, label: "46.7%" });
-    assert.equal(data.idleDays, 16);
+    assert.deepEqual(data.utilization, { bookedDays: 11, availableDays: 30, ratio: 11 / 30, label: "36.7%" });
+    assert.equal(data.idleDays, 19);
     assert.equal(data.serviceDays, 0);
     assert.equal(data.reservedDays, 0);
     // ADR: (28,000 + 70,000 + 19,000) / 14 days = 8,357.14 cents.
@@ -120,7 +120,7 @@ describe("admin car utilization endpoint: response shape", () => {
     // The only dates are calendar days and the window, never a trip's own start or end.
     const other = await call(as(fx, ADMIN), "GET", URL_FOR(fx.ids.carB1));
     assert.equal((other.data as { carId: number }).carId, fx.ids.carB1);
-    assert.deepEqual((other.data as { utilization: unknown }).utilization, { bookedDays: 8 + 4, availableDays: 30, ratio: 12 / 30, label: "40.0%" });
+    assert.deepEqual((other.data as { utilization: unknown }).utilization, { bookedDays: 7 + 3, availableDays: 30, ratio: 10 / 30, label: "33.3%" });
   });
 
   test("the serializer drops unknown helper fields: an extra field never reaches the response", async () => {
@@ -155,13 +155,14 @@ describe("admin car utilization: current month and upcoming reservations", () =>
     assert.equal(data.windowStart, "2026-12-01");
     assert.equal(data.windowEnd, "2026-12-06");
     assert.deepEqual(data.utilization, { bookedDays: 0, availableDays: 6, ratio: 0, label: "0.0%" });
-    assert.equal(data.reservedDays, 3);
+    assert.equal(data.reservedDays, 2);
     const states = Object.fromEntries(data.calendar.days.map((d) => [d.date, d.state]));
     assert.equal(states["2026-12-05"], "available");
     assert.equal(states["2026-12-06"], "available"); // today counts
     assert.equal(states["2026-12-07"], "future");
     assert.equal(states["2026-12-10"], "reserved");
-    assert.equal(states["2026-12-12"], "reserved");
+    assert.equal(states["2026-12-11"], "reserved");
+    assert.equal(states["2026-12-12"], "future"); // checkout is not reserved
     assert.equal(states["2026-12-13"], "future");
     assert.equal(data.calendar.leadingPad, 2); // 2026-12-01 is a Tuesday: Sun, Mon blank
     assert.equal(data.calendar.days.length, 31);
@@ -187,10 +188,11 @@ describe("admin car utilization: current month and upcoming reservations", () =>
     assert.equal(states["2026-12-04"], "booked");
     assert.equal(states["2026-12-06"], "booked");
     assert.equal(states["2026-12-07"], "reserved"); // in-progress trip still holds the car tomorrow
-    assert.equal(states["2026-12-08"], "reserved");
+    assert.equal(states["2026-12-08"], "future"); // checkout is not reserved
     assert.equal(states["2026-12-12"], "reserved");
+    assert.equal(states["2026-12-13"], "future"); // checkout of the Booked trip
     assert.equal(states["2026-12-21"], "future"); // cancelled
-    assert.equal(data.reservedDays, 4);
+    assert.equal(data.reservedDays, 2);
     assert.deepEqual(data.utilization, { bookedDays: 3, availableDays: 6, ratio: 0.5, label: "50.0%" });
     assert.equal(data.idleDays, 3);
     const plain = await carUtilizationDetailFor(fx.db, car, "2026-12", "2026-12-06");

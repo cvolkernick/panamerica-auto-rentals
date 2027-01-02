@@ -126,9 +126,11 @@ describe("owner analytics: pure model", () => {
     const days = util.heatmap.find((h) => h.carId === 1)?.days ?? [];
     const state = (d: string) => days.find((x) => x.date === d)?.state;
     assert.equal(state("2026-12-11"), "reserved");
+    assert.equal(state("2026-12-12"), "future"); // checkout is not reserved
     assert.equal(state("2026-12-21"), "future"); // cancelled
     assert.equal(state("2026-12-06"), "booked"); // in-progress counts as booked through today
     assert.equal(state("2026-12-07"), "reserved"); // the rest of the running trip
+    assert.equal(state("2026-12-08"), "future"); // checkout of the running trip
     assert.equal(state("2026-12-15"), "future");
     assert.equal(util.leadingPad, 2); // 2026-12-01 is a Tuesday, Sunday-start grid
     const base = buildUtilization(buildOwnerContext(input, "2026-12", TODAY));

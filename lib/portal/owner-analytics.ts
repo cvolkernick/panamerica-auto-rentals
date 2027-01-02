@@ -29,6 +29,7 @@ import {
   calendarLeadingPad,
   carUtilizationDetail,
   pooledUtilization,
+  rentalDayRange,
   type CarUtilizationDetail,
   type IncomeTrip,
   type UtilizationBlock,
@@ -413,18 +414,18 @@ function isoDay(date: string): number {
 }
 
 /**
- * Days after today covered by a reservation that is not cancelled (Turo "Booked", or a trip still
- * running past today). The helper marks every day after today "future"; owners also see which of
- * those are already reserved (Chris 12/6: upcoming reservations show). Never changes utilization.
+ * Nights after today covered by a reservation that is not cancelled (Turo "Booked", or a trip still
+ * running past today). Checkout is excluded, matching utilization. The helper marks every day after
+ * today "future"; owners also see which of those are already reserved (Chris 12/6: upcoming
+ * reservations show). Never changes utilization.
  */
 function reservedDays(trips: readonly OwnerTripInput[], today: string): Set<number> {
   const after = isoDay(today);
   const days = new Set<number>();
   for (const trip of trips) {
     if (tripStatusClass(trip.status) === "cancelled") continue;
-    const first = isoDay(trip.startDate);
-    const last = trip.endDate && trip.endDate >= trip.startDate ? isoDay(trip.endDate) : first;
-    for (let day = Math.max(first, after + 1); day <= last; day += 1) days.add(day);
+    const range = rentalDayRange(trip.startDate, trip.endDate);
+    for (let day = Math.max(range.first, after + 1); day <= range.last; day += 1) days.add(day);
   }
   return days;
 }

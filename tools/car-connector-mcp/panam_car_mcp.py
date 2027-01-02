@@ -1085,6 +1085,11 @@ def list_manager_assignments(manager_id: int, transport=None):
     return request("GET", f"/managers/{_id('manager_id', manager_id)}/assignments", transport=transport)
 
 
+def list_manager_splits(manager_id: int, transport=None):
+    """One manager's dated split history (full or read token)."""
+    return request("GET", f"/managers/{_id('manager_id', manager_id)}/splits", transport=transport)
+
+
 def list_car_manager_history(car_id: int, transport=None):
     """One car's manager history, newest first, plus the open assignment (full, read or expense token)."""
     return request("GET", f"/cars/{_id('car_id', car_id)}/managers", transport=transport)
@@ -1569,6 +1574,7 @@ TOOL_NAMES = (
     "panam_list_managers", "panam_get_manager", "panam_get_manager_ledger", "panam_get_manager_amount_due",
     "panam_list_manager_assignments", "panam_list_car_manager_history",
     "panam_assign_car_manager", "panam_unassign_car_manager",
+    "panam_list_manager_splits",
     "panam_get_business_financials",
     "panam_propose_expense_batch", "panam_get_expense_batch", "panam_commit_expense_batch",
     "panam_get_owner_balance", "panam_record_owner_payout",
@@ -1890,6 +1896,14 @@ def build_server():
         """Read-only: one car's manager history, newest first. Returns {as_of, carId, current, history}.
         current is the open assignment or null. 404 car_not_found."""
         return list_car_manager_history(car_id)
+
+    @mcp.tool()
+    def panam_list_manager_splits(manager_id: int) -> dict:
+        """Read-only: one manager's dated split history. Full or read token.
+        Returns {managerId, splits: [{rate, effectiveDate, createdAt, actor, note}]}.
+        rate is basis points (5000 = 50%). effectiveDate is YYYY-MM-DD in America/New_York.
+        404 manager_not_found. Expense and payout tokens are refused."""
+        return list_manager_splits(manager_id)
 
     @mcp.tool()
     def panam_assign_car_manager(car_id: int, manager_id: int, start_date: str | None = None) -> dict:
