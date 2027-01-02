@@ -1,8 +1,8 @@
 # Exhibit A: Vehicle Schedule
 
-Version: Final v2026-12-23 (supersedes Final v2026-12-22)
+Version: Final v2027-01-01 (supersedes Final v2026-12-23)
 Attach one completed copy per vehicle to the Panamerica Fleet Management Agreement.
-Agreement: Panamerica Fleet Management Agreement, Final v2026-12-23
+Agreement: Panamerica Fleet Management Agreement, Final v2027-01-01
 Company: Panamerica Auto, LLC (Florida LLC, L26000295877)
 Plan: Fleet Management
 
@@ -50,7 +50,7 @@ Titleholder name (as shown on the title): ______________________
 If Owner is not the titleholder, titleholder's authorization for Owner to enroll the Vehicle: ______________________ ☐ N/A (Owner is the titleholder)
 Copy of titleholder's written authorization attached (if Owner is not the titleholder): ☐ Yes ☐ N/A
 Lienholder holding the title (if any; may be N/A if owned outright): ______________________
-Copy of title and current registration received: ☐ Yes
+Copy of current registration received: ☐ Yes
 
 ### Tesla (complete only if the Vehicle is a Tesla; Agreement Section 18.4)
 
@@ -60,9 +60,7 @@ Tesla account remains in Owner's name: ☐ Yes
 
 ### Loan
 
-Monthly car payment amount (may be N/A if owned outright): $__________
 Lender / lienholder name (if any; may be N/A if owned outright): ______________________
-Loan account (last 4; may be N/A if owned outright): ______________________
 
 ### Off-Trip Insurance (Agreement Section 9)
 
@@ -111,7 +109,7 @@ Term: month-to-month from the start date, with no initial or minimum term; eithe
 
 ### Acknowledgment
 
-Owner confirms the information above is accurate, that the Vehicle meets the eligibility rules in Section 11 (12 model years old or newer and under 130,000 miles at enrollment), or that any exception recorded above is limited to direct rentals only, that the titleholder and any titleholder authorization are recorded above, and that any lien on the Vehicle is disclosed here. Owner agrees to notify Company promptly of changes to payment amounts, insurance, lien, or contact details.
+Owner confirms the information above is accurate, that the Vehicle meets the eligibility rules in Section 11 (12 model years old or newer and under 130,000 miles at enrollment), or that any exception recorded above is limited to direct rentals only, that the titleholder and any titleholder authorization are recorded above, and that any lien on the Vehicle is disclosed here. Owner agrees to notify Company promptly of changes to insurance, lien, or contact details.
 
 ### Owner
 

@@ -33,7 +33,9 @@ test("owner-final PDFs are present, final and carry the Fleet Management schedul
   assert.match(exhibit, /10% \/ 7\.5% \/ 5%/);
   assert.match(exhibit, /Full name:/);
   assert.match(exhibit, /VIN:/);
-  assert.match(exhibit, /Monthly car payment amount/);
+  assert.doesNotMatch(exhibit, /Monthly car payment amount/);
+  assert.doesNotMatch(exhibit, /Loan account/);
+  assert.match(exhibit, /Copy of current registration received/);
   assert.match(exhibit, /Lender \/ lienholder name/);
   const agreement = pdfText("public/plans/management-agreement.pdf");
   assert.match(agreement, /Plan: Fleet Management/);

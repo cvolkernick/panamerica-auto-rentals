@@ -41,14 +41,14 @@ test("agreement page shows the full agreement and Exhibit A text", () => {
 
 test("v2026-12-22 is the active blank version and keeps the carried-over terms", () => {
   for (const text of [agreementMd, exhibitMd]) {
-    assert.match(text, /^Version: Final v2026-12-23 \(supersedes Final v2026-12-22\)$/m);
+    assert.match(text, /^Version: Final v2027-01-01 \(supersedes Final v2026-12-23\)$/m);
     assert.doesNotMatch(text, /2026-11-19/);
     assert.doesNotMatch(text, /2026-12-19/);
     assert.doesNotMatch(text, /\$500/);
-    // v2026-12-21 may appear only in the "supersedes" note of the new version line.
+    // Older versions may appear only in the "supersedes" note of the new version line.
     for (const line of text.split("\n")) {
-      if (line.includes("2026-12-21")) {
-        assert.equal(line, "Version: Final v2026-12-23 (supersedes Final v2026-12-22)");
+      if (line.includes("2026-12-21") || line.includes("2026-12-22") || line.includes("2026-12-23")) {
+        assert.equal(line, "Version: Final v2027-01-01 (supersedes Final v2026-12-23)");
       }
     }
   }
@@ -60,7 +60,7 @@ test("v2026-12-22 is the active blank version and keeps the carried-over terms",
   );
   assert.match(agreementMd, /\(regular notice termination\) is contingent on honoring all outstanding bookings/);
   assert.match(agreementMd, /does not apply to an immediate termination or to a termination for breach/);
-  assert.match(exhibitMd, /Agreement: Panamerica Fleet Management Agreement, Final v2026-12-23/);
+  assert.match(exhibitMd, /Agreement: Panamerica Fleet Management Agreement, Final v2027-01-01/);
   assert.match(exhibitMd, /Titleholder name \(as shown on the title\):/);
   assert.match(exhibitMd, /titleholder's authorization for Owner to enroll the Vehicle/);
   assert.match(exhibitMd, /may be N\/A if owned outright/);
@@ -90,7 +90,7 @@ test("v2026-12-22 pays Owner twice monthly, on the 1st and the 15th", () => {
 
 test("page copy names v2026-12-22 and no older blank version is left in the repo", () => {
   const data = readFileSync("data/agreements.json", "utf8");
-  assert.match(data, /Final v2026-12-23/);
+  assert.match(data, /Final v2027-01-01/);
   assert.doesNotMatch(data, /2026-12-19/);
   assert.doesNotMatch(data, /2026-12-21/);
   const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n");
@@ -132,11 +132,11 @@ test("v2026-12-22 Markdown parses into headings, lists and tables without litera
   assert.ok(gps, "Section 4 GPS bullet renders as a list item");
 });
 
-test("owner-final PDFs match the v2026-12-23 web text", { skip: !pdfTextAvailable }, () => {
+test("owner-final PDFs match the v2027-01-01 web text", { skip: !pdfTextAvailable }, () => {
   const agreement = pdfText("public/plans/management-agreement.pdf");
   const exhibit = pdfText("public/plans/exhibit-a-vehicle-schedule.pdf");
   for (const text of [agreement, exhibit]) {
-    assert.match(text, /Final v2026-12-23/);
+    assert.match(text, /Final v2027-01-01/);
     assert.doesNotMatch(text, /2026-11-19/);
     assert.doesNotMatch(text, /2026-12-19/);
     assert.doesNotMatch(text, /\$500/);
@@ -220,4 +220,35 @@ test("v2026-12-22 adds the Exhibit A Tesla subsection right after Keys and title
   for (const line of TESLA_EXHIBIT_A) assert.ok(exhibitMd.includes(line), line);
   const blocks = parseAgreementMarkdown(exhibitMd);
   assert.ok(blocks.some((b) => b.kind === "h3" && b.text === TESLA_EXHIBIT_A[0].slice(4)));
+});
+
+test("v2027-01-01 keeps only the lender field and requests only the current registration", () => {
+  const texts = [agreementMd, exhibitMd];
+  if (pdfTextAvailable) {
+    texts.push(pdfText("public/plans/management-agreement.pdf"), pdfText("public/plans/exhibit-a-vehicle-schedule.pdf"));
+  }
+  for (const text of texts) {
+    for (const removed of [
+      "Monthly car payment amount",
+      "Loan account (last 4",
+      "copy of the title",
+      "Copy of title and current registration",
+      "changes to payment amounts",
+    ]) {
+      assert.equal(text.toLowerCase().includes(removed.toLowerCase()), false, removed);
+    }
+  }
+  const section = "19.2 At enrollment, Owner gives Company a copy of the current registration, and records the title status and lienholder in Exhibit A. Owner keeps the registration current for the whole term and gives Company a copy of each renewal.";
+  const ack = "changes to insurance, lien, or contact details";
+  const check = (agreement: string, exhibit: string) => {
+    assert.ok(agreement.includes(section));
+    assert.ok(exhibit.includes("Lender / lienholder name (if any; may be N/A if owned outright):"));
+    assert.ok(exhibit.includes("Title status (clean, rebuilt, other brand):"));
+    assert.ok(exhibit.includes("Copy of current registration received: ☐ Yes"));
+    assert.ok(exhibit.includes(ack));
+  };
+  check(agreementMd, exhibitMd);
+  if (pdfTextAvailable) {
+    check(pdfText("public/plans/management-agreement.pdf"), pdfText("public/plans/exhibit-a-vehicle-schedule.pdf"));
+  }
 });
