@@ -9,7 +9,7 @@
  * Consent defaults off, is never implied by saving a phone, and needs a valid saved phone.
  * Changing or clearing the phone resets consent to off. Source is always 'portal'.
  *
- * Reads are defensive: before migration 0055, available is false and writes answer 409.
+ * Reads are defensive: before migration 0056, available is false and writes answer 409.
  */
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
@@ -139,7 +139,7 @@ export async function readAccountSmsAdmin(db: PortalD1, accountId: number): Prom
   };
 }
 
-/** Phone and consent for every owners row. Empty map before migration 0055. */
+/** Phone and consent for every owners row. Empty map before migration 0056. */
 export async function listAccountSmsAdmin(db: PortalD1): Promise<Map<number, AccountSmsAdminView>> {
   const out = new Map<number, AccountSmsAdminView>();
   try {

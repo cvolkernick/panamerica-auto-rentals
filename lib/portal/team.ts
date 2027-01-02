@@ -33,10 +33,13 @@
  * - Maintenance (maintenance-routes.ts): list, read, create, update, note, link and unlink.
  *   Full token reads and writes. Read token is GET only. Expense, payout and ops payout tokens
  *   get 403 maintenance_token_scope before D1. No reopen, no delete, no reimbursement link.
- *   Writes are maintenance_item_events, not team_write_log.
+ *   Writes are maintenance_item_events, not team_write_log, except POST /maintenance/:id/files
+ *   which writes one team_write_log row (maintenance.file_upload, migration 0055).
  *   GET /maintenance/:id/files lists linked files; GET /maintenance/:id/files/:fileId streams one
- *   file only when it is linked to that item. GET /maintenance/:id/approval is the current
- *   revision, amount, owner/admin steps and history. No file upload, approve, or decline.
+ *   file only when it is linked to that item. POST /maintenance/:id/files (full token) uploads
+ *   a quote, invoice, statement, photo or other file with the same storage, kinds, MIME types
+ *   and 10 MB cap as the admin UI. GET /maintenance/:id/approval is the current
+ *   revision, amount, owner/admin steps and history. No file remove, approve, or decline.
  * - Expense approvals: GET /expense-approvals?status=pending is a read-only queue of pending
  *   manager requests and agent batch lines (item, car, ownerId, amount, stage, submittedAt).
  * - Fleet availability (fleet-availability-sync.ts, migration 0039): POST /fleet-availability/emails ingests Turo and

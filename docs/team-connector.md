@@ -303,14 +303,24 @@ Full team token: list, read, create, update, note, link, and unlink maintenance 
 - `GET /maintenance` and `GET /cars/:id/maintenance` use the same filters as the admin list (`status`, `priority`, `carId`, `managerId`, `assignedManagerId`, `rentalImpact`, `overdue=1`, `needsRecord=1`).
 - `GET /maintenance/:itemId` returns the item, its events, resolved links, and linked files (`id`/`fileId`, `name`, `mime`, `size`, `uploaded_at`, `fileUrl` under `/api/portal/team/maintenance/:id/files/:fileId`).
 - `GET /maintenance/:itemId/files` lists those file links. `GET /maintenance/:itemId/files/:fileId` streams the file only when it is linked to that item (otherwise 404). Session `GET /api/portal/files/:id` stays closed to team tokens.
+- `POST /maintenance/:itemId/files` (full token) uploads one file. Multipart fields: `file` (required) and `kind` (`quote`, `invoice`, `statement`, `photo`, `other`; omitted defaults to `quote`, same as the admin UI). Same RECEIPTS bucket, `receipts/<uuid>` key, PDF/JPEG/PNG/HEIC sniff, 10 MB cap, `expense_files` row and `maintenance_item_files` row as `POST /api/portal/admin/maintenance/:id/files`. Unknown item: 404. Bad kind, missing file, or disallowed type: 400. Over 10 MB: 413. Does not change item status, approvals, estimates, or any money. Each successful upload writes one `team_write_log` row (`maintenance.file_upload`). Removing a file stays closed to team tokens.
 - `GET /maintenance/:itemId/approval` returns the current revision, submitted amount in cents, owner step status and timestamp, admin step status and timestamp, and revision history. Read-only: no approve or decline.
 - `POST /cars/:id/maintenance`, `PATCH /maintenance/:itemId` (`expectedVersion`), `POST /maintenance/:itemId/notes`.
 - `POST /maintenance/:itemId/links` links an existing expense or expense-request entry. A reimbursement link is `409` `connector_reimbursement` and the reimbursement row is not read.
 - `DELETE /maintenance/:itemId/links/:linkId` soft-unlinks.
 
-The read token can GET those routes. Any other method is `403` `read_only_token`. The expense, payout, and ops payout tokens are `403` `maintenance_token_scope` before D1, including GET. There is no reopen and no delete. Maintenance writes are `maintenance_item_events`, not `team_write_log`. Team tokens cannot upload or remove maintenance files.
+The read token can GET those routes. Any other method is `403` `read_only_token`. The expense, payout, and ops payout tokens are `403` `maintenance_token_scope` before D1, including GET. There is no reopen and no delete. Most maintenance writes are `maintenance_item_events`. A file upload also writes `team_write_log` (`maintenance.file_upload`). Team tokens cannot remove maintenance files.
 
-MCP tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_list_maintenance_files`, `panam_download_maintenance_file`, `panam_get_maintenance_approval`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
+MCP tools: `panam_list_maintenance`, `panam_get_maintenance`, `panam_list_maintenance_files`, `panam_download_maintenance_file`, `panam_upload_maintenance_file`, `panam_get_maintenance_approval`, `panam_add_maintenance`, `panam_update_maintenance`, `panam_add_maintenance_note`, `panam_link_maintenance`, `panam_unlink_maintenance`.
+
+### Migration 0055 (not applied by this change)
+
+`team_write_log.action` cannot store `maintenance.file_upload` until the CHECK includes that value. SQLite cannot widen a CHECK in place, and no existing action means "upload a maintenance file", so the table is rebuilt in `migrations/0055_team_maintenance_file_upload.sql`. Apply by hand after a D1 Time Travel bookmark. Do not apply from a deploy. Until it is applied, upload answers `409 migration_pending` and writes nothing. GET list and download still work. File tables are not altered.
+
+```sql
+-- migrations/0055_team_maintenance_file_upload.sql
+-- Rebuilds team_write_log (same pattern as 0054) and adds action maintenance.file_upload.
+```
 
 ## Expense approvals (read-only)
 

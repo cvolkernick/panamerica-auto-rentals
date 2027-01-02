@@ -8,7 +8,7 @@ The public site stays a Next.js static export (`output: 'export'`, `trailingSlas
 
 - One owner is seeded: **Panamerica Auto Rentals**, `panamerica.cars@gmail.com`, stored as admin.
 - That person signs in with an email and password on `/owner/` and `/admin/`. There is no Cloudflare Access app and no Zero Trust.
-- `/owner/` lists that owner's cars (year, make, model, color, plate, VIN). `/owner/account/` is the account page: optional phone, SMS opt-in (default off), public name, W-9, purchase price, VIN and statements. Managers use the same phone and SMS controls on `/manager/`; admins use them on `/admin/`. Migration `0055_account_phone_sms.sql` adds the columns and is applied by hand, never from a deploy.
+- `/owner/` lists that owner's cars (year, make, model, color, plate, VIN). `/owner/account/` is the account page: optional phone, SMS opt-in (default off), public name, W-9, purchase price, VIN and statements. Managers use the same phone and SMS controls on `/manager/`; admins use them on `/admin/`. Migration `0056_account_phone_sms.sql` adds the columns and is applied by hand, never from a deploy.
 - `/admin/` lists owners, adds and edits owners, and adds, edits, deletes, and assigns cars. Each car has a page at `/admin/cars/<plate>` (or `/admin/cars/id-<id>` when the plate is blank) with the car, its owner, and the ledger.
 - Every owner car query is `WHERE owner_id = <the signed-in owner>`. Admin routes require admin.
 - These URLs are not in the nav, footer, or sitemap. Pages send `noindex`. The login form is the signed-out state of those same pages.

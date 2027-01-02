@@ -1,5 +1,5 @@
 /**
- * Account phone and SMS consent (migration 0055). Synthetic numbers only.
+ * Account phone and SMS consent (migration 0056). Synthetic numbers only.
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -19,7 +19,7 @@ import { call, DEALER, PANAMERICA, request, requireDb } from "./support";
 
 const PATH = "/api/portal/account/sms";
 const OPT_OUT = "/api/portal/account/sms/opt-out";
-const MIGRATION = "0055_account_phone_sms.sql";
+const MIGRATION = "0056_account_phone_sms.sql";
 const FULL = "f".repeat(24) + "-full-team-token-0123456789";
 const MANAGER_EMAIL = "mia.manager@example.test";
 
@@ -75,7 +75,7 @@ describe("phone E.164 normalization", () => {
 });
 
 describe("account phone and SMS consent", () => {
-  test("migration 0055 is additive nullable columns and does not rebuild owners", () => {
+  test("migration 0056 is additive nullable columns and does not rebuild owners", () => {
     const sql = readFileSync("migrations/" + MIGRATION, "utf8");
     assert.equal(createHash("sha256").update(sql).digest("hex"), "b0e648eed9ecbe22908e3c53cf1b526ecd8d7d4b404507b5e29a070b7ebe28b3");
     assert.match(sql, /ALTER TABLE owners ADD COLUMN phone TEXT/);
@@ -249,7 +249,7 @@ describe("account phone and SMS consent", () => {
     assert.equal(optOutMissing.status, 403);
   });
 
-  test("before migration 0055 the account page hides the form and writes answer migration_pending", async () => {
+  test("before migration 0056 the account page hides the form and writes answer migration_pending", async () => {
     const env: PortalEnv = {
       DB: createMemoryD1({ skip: [MIGRATION] }),
       PORTAL_DEV_AUTH: "1",

@@ -25,7 +25,7 @@ const secondaryButton =
 /**
  * Account phone and SMS opt-in. Consent starts unchecked and stays disabled until a valid
  * phone is saved. Changing the number turns consent off. Opt-out is one click.
- * Hidden before migration 0055 (the API says available: false).
+ * Hidden before migration 0056 (the API says available: false).
  */
 export function AccountSmsSection({ onSaved }: { onSaved?: () => void }) {
   const [loaded, setLoaded] = useState<"loading" | "ready" | "hidden">("loading");

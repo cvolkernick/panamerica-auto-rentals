@@ -29,6 +29,7 @@ Env:
 """
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 import json
 import os
@@ -781,6 +782,61 @@ def download_maintenance_file(item_id: int, file_id: int, save_to: str, transpor
         transport=transport,
     )
     return _save_download(resp, save_to)
+
+
+MAINTENANCE_FILE_KINDS = ("quote", "invoice", "statement", "photo", "other")
+
+
+def _maintenance_file_part(
+    file_path: str | None,
+    content: str | None,
+    filename: str | None,
+    content_type: str | None,
+) -> tuple[str, bytes, str]:
+    """A maintenance file as (name, bytes, type) from a local path or base64 content."""
+    has_path = isinstance(file_path, str) and bool(file_path.strip())
+    has_content = isinstance(content, str) and bool(content.strip())
+    if has_path == has_content:
+        raise CarConnectorError("send file_path or content (base64), not both and not neither")
+    if has_path:
+        return _read_receipt(file_path)  # same PDF/JPG/PNG/HEIC sniff and 10 MB cap
+    if not isinstance(filename, str) or not filename.strip():
+        raise CarConnectorError("filename is required when sending base64 content")
+    try:
+        raw = base64.b64decode(content.strip(), validate=True)
+    except (ValueError, TypeError):
+        raise CarConnectorError("content must be base64") from None
+    if len(raw) == 0:
+        raise CarConnectorError(f"{filename.strip()} is empty")
+    if len(raw) > RECEIPT_MAX_BYTES:
+        raise CarConnectorError(f"{filename.strip()} is over 10 MB; the portal takes files up to 10 MB")
+    sniffed = _sniff_receipt(raw[:16])
+    if sniffed is None:
+        raise CarConnectorError(f"{filename.strip()} is not a PDF, JPG, PNG or HEIC file")
+    declared = content_type.strip() if isinstance(content_type, str) and content_type.strip() else sniffed
+    return filename.strip(), raw, declared
+
+
+def upload_maintenance_file(
+    item_id: int,
+    kind: str,
+    file_path: str | None = None,
+    content: str | None = None,
+    filename: str | None = None,
+    content_type: str | None = None,
+    transport=None,
+):
+    """Upload a quote, invoice, statement, photo or other file onto a maintenance item (full token)."""
+    if not isinstance(kind, str) or kind.strip() not in MAINTENANCE_FILE_KINDS:
+        raise CarConnectorError("kind must be quote, invoice, statement, photo or other")
+    name, raw, mime = _maintenance_file_part(file_path, content, filename, content_type)
+    return request(
+        "POST",
+        f"/maintenance/{_id('item_id', item_id)}/files",
+        files={"file": (name, raw, mime)},
+        data={"kind": kind.strip()},
+        transport=transport,
+    )
 
 
 def get_maintenance_approval(item_id: int, transport=None):
@@ -1622,6 +1678,7 @@ TOOL_NAMES = (
     "panam_update_maintenance", "panam_add_maintenance_note", "panam_link_maintenance",
     "panam_unlink_maintenance",
     "panam_list_maintenance_files", "panam_download_maintenance_file",
+    "panam_upload_maintenance_file",
     "panam_get_maintenance_approval", "panam_list_expense_approvals",
 )
 
@@ -2123,6 +2180,21 @@ def build_server():
         """Save a file linked to this maintenance item to a new local path. Returns path, contentType,
         and sizeBytes. 404 if the file is not linked to that item. Full or read team token. Read-only."""
         return download_maintenance_file(item_id, file_id, save_to)
+
+    @mcp.tool()
+    def panam_upload_maintenance_file(
+        item_id: int,
+        kind: str,
+        file_path: str | None = None,
+        content: str | None = None,
+        filename: str | None = None,
+        content_type: str | None = None,
+    ) -> dict:
+        """Upload a file onto a maintenance item. Full token only. kind is quote, invoice, statement,
+        photo or other. Send file_path (a local PDF, JPG, PNG or HEIC, <=10 MB) or content (base64)
+        plus filename and optional content_type. Same storage as the admin UI. Does not change item
+        status, approvals, estimates, or any money. List files with panam_list_maintenance_files."""
+        return upload_maintenance_file(item_id, kind, file_path, content, filename, content_type)
 
     @mcp.tool()
     def panam_get_maintenance_approval(item_id: int) -> dict:
