@@ -9,7 +9,7 @@ import { resetTeamRateLimit, TEAM_SCOPES } from "../../lib/portal/team";
 import { PAYOUT_REFERENCE_MAX } from "../../lib/portal/team-owner-payouts";
 import { TEAM_PAYOUT_OWNER_IDS, teamPayoutOwnerAllowed } from "../../lib/portal/team-payout-scope";
 import { createMemoryD1, loadMigrationSql } from "./memory-d1";
-import { call, devEnv, PANAMERICA, requireDb } from "./support";
+import { call, devEnv, PANAMERICA, putW9OnFile, requireDb } from "./support";
 
 const FULL = "f".repeat(24) + "-full-team-token-0123456789";
 const READ = "r".repeat(24) + "-read-team-token-0123456789";
@@ -115,6 +115,7 @@ async function seed(db?: PortalD1) {
   }
   const exp = await team(env, FULL, "POST", `/cars/${carHigh}/expenses`, { entryDate: "2026-11-20", category: "maintenance", amountCents: 4599, note: "Oil change" });
   assert.equal(exp.status, 201, exp.text);
+  for (const id of [2, 3, 4, 5, CHRIS]) await putW9OnFile(env, id);
   return { env, carHigh, carLow, otherCar };
 }
 

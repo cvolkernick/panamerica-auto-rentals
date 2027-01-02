@@ -60,6 +60,7 @@ type ManagerRow = ManagerJson & {
   balanceOwedCents: number;
   endingOwedCents: number;
   overpaidCents: number;
+  w9Required?: boolean;
   phone?: string | null;
   smsOptIn?: boolean;
 };
@@ -538,6 +539,11 @@ export function ManagersAdmin() {
                     <td className={`py-2 pr-4 align-top font-bold ${moneyToneClass(m.accruedCents)}`}>{usd(m.accruedCents)}</td>
                     <td className={`py-2 pr-4 align-top font-bold ${moneyToneClass(m.monthShareCents)}`}>{usd(m.monthShareCents)}</td>
                     <td className={`py-2 pr-4 align-top font-bold ${moneyToneClass(m.balanceOwedCents)}`}>
+                      {m.w9Required ? (
+                        <span className="mb-1 block font-heading text-[0.65rem] tracking-[0.14em] text-gold uppercase" data-w9-needed>
+                          W-9 needed
+                        </span>
+                      ) : null}
                       {usd(m.balanceOwedCents)}
                       {m.overpaidCents > 0 ? (
                         <span className="block text-xs font-normal text-white/55">Overpaid {usd(m.overpaidCents)}</span>

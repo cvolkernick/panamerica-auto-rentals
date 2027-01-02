@@ -19,7 +19,7 @@ import {
   parseCostWrite,
   type OwnerCostEntry,
 } from "../../lib/portal/owner-costs";
-import { call } from "./support";
+import { call, putW9OnFile } from "./support";
 import { ADMIN, as, DUAL, moveCarOwner, MGR_ONLY, OWNER_A, OWNER_B, OWNER_C, seed } from "./owner-analytics-fixture";
 
 const SECRET = "SENTINEL-COST-GPS-TRACKER";
@@ -361,6 +361,7 @@ describe("retired car: the last owner has the same rights as a past owner", () =
     };
     const balance = plan.blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
     if (balance > 0) {
+      await putW9OnFile(admin, ownerId);
       const paid = await call(admin, "POST", "/api/portal/admin/owners/" + ownerId + "/payouts", {
         periodMonth: "2026-11",
         paidDate: "2026-11-30",

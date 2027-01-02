@@ -153,6 +153,12 @@ export function W9Section() {
     };
   }, []);
 
+  useEffect(() => {
+    if (loaded === "loading") return;
+    if (window.location.hash !== "#w9") return;
+    document.getElementById("w9")?.scrollIntoView({ block: "start" });
+  }, [loaded]);
+
   function set<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
   }
@@ -187,7 +193,7 @@ export function W9Section() {
   const err = (id: keyof FormState) => fields[id];
 
   return (
-    <section className={`mt-14 ${card}`} aria-labelledby="w9-title">
+    <section id="w9" className={`mt-14 ${card}`} aria-labelledby="w9-title">
       <h2 id="w9-title" className="font-heading text-sm tracking-[0.16em] text-gold uppercase">
         W-9 tax information
       </h2>

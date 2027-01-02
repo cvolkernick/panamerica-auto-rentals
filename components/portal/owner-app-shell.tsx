@@ -3,6 +3,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { CalendarDays, Car, CheckCircle2, CircleDollarSign, FileText, LayoutGrid, Settings } from "lucide-react";
 
+import { W9GateBanner } from "@/components/portal/w9-gate-banner";
 import { formatMonthLabel } from "@/lib/portal/ledger";
 import { ownerHref } from "@/lib/portal/owner-app-paths";
 
@@ -159,6 +160,7 @@ export function OwnerAppShell({
             </div>
             {toolbar ? <div className="flex items-center gap-3">{toolbar}</div> : null}
           </div>
+          <W9GateBanner submitPath="/owner/account/#w9" />
           {children}
           <div className="mt-10 flex flex-wrap items-center justify-between gap-3 border-t border-white/10 pt-5 text-xs text-white/45 lg:hidden">
             {footer}

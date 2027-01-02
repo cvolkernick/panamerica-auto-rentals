@@ -344,7 +344,7 @@ describe("W-9 admin", () => {
 
 describe("W-9 browser code", () => {
   test("pages never import the key, storage, or route modules", () => {
-    for (const path of ["components/portal/w9-section.tsx", "app/admin/w9/w9-admin.tsx"]) {
+    for (const path of ["components/portal/w9-section.tsx", "components/portal/w9-gate-banner.tsx", "app/admin/w9/w9-admin.tsx"]) {
       const text = readFileSync(path, "utf8");
       assert.doesNotMatch(text, /w9-crypto|w9-store|w9-routes|W9_ENCRYPTION_KEY/, path);
     }

@@ -89,3 +89,19 @@ export function csvFile(name: string, text: string): File {
 export async function startLedgerEarly(env: PortalEnv, carId: number, date = "2000-01-01"): Promise<void> {
   await requireDb(env).prepare(`UPDATE cars SET ledger_start_date = ? WHERE id = ?`).bind(date, carId).run();
 }
+
+/** Dummy W-9 row so unrelated payout tests can record amounts at or over $600. */
+export async function putW9OnFile(env: PortalEnv, accountId: number): Promise<void> {
+  try {
+    await requireDb(env)
+      .prepare(
+        `INSERT OR IGNORE INTO w9_forms (account_id, key_version, payload_iv, payload_ciphertext, tin_type, tin_last4, submitted_at, updated_at)
+         VALUES (?, 1, 'iv', 'cipher', 'ssn', '3456', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')`
+      )
+      .bind(accountId)
+      .run();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!/no such table:?\s*(\w+\.)?w9_forms/i.test(message)) throw error;
+  }
+}

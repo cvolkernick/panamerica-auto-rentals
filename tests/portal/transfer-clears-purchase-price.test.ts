@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { call } from "./support";
+import { call, putW9OnFile } from "./support";
 import { ADMIN, as, OWNER_A, OWNER_C, seed } from "./owner-analytics-fixture";
 
 // An owner change or a retirement clears cars.purchase_price_cents in the same atomic batch (the price is the
@@ -30,6 +30,7 @@ async function settleOwner(fx: Fx, ownerId: number, carId: number, action: strin
   const owed = blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
   if (owed === 0) return;
   assert.ok(owed > 0);
+  await putW9OnFile(as(fx, ADMIN), ownerId);
   const paid = await call(as(fx, ADMIN), "POST", `/api/portal/admin/owners/${ownerId}/payouts`, {
     periodMonth: "2026-11",
     paidDate: "2026-11-30",

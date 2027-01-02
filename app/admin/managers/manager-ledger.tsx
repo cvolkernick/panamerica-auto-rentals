@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { portalRequest } from "@/components/portal/api";
+import { W9PayoutOverrideFields } from "@/components/portal/w9-payout-override";
 import { PortalField, PortalNotice, portalInputClass } from "@/components/portal/ui";
 import { AdminNav } from "@/components/portal/admin-nav";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,8 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
   const [paidDate, setPaidDate] = useState("");
   const [paidAmount, setPaidAmount] = useState("");
   const [paidNote, setPaidNote] = useState("");
+  const [w9Override, setW9Override] = useState(false);
+  const [w9OverrideReason, setW9OverrideReason] = useState("");
   const [claimDate, setClaimDate] = useState("");
   const [claimAmount, setClaimAmount] = useState("");
   const [claimDescription, setClaimDescription] = useState("");
@@ -126,19 +129,35 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
     setNotice("");
     const result = await portalRequest<{ payout: { id: number } }>(
       `/api/portal/admin/managers/${managerId}/payouts`,
-      { method: "POST", body: { date: paidDate, amountCents: cents, note: paidNote } }
+      {
+        method: "POST",
+        body: {
+          date: paidDate,
+          amountCents: cents,
+          note: paidNote,
+          ...(w9Override ? { w9Override: true, w9OverrideReason } : {}),
+        },
+      }
     );
     setSaving(false);
     if (!result.ok) {
       const fields = fieldsFrom(result.error);
       if (fields.amountCents) fields.amount = fields.amountCents;
       setPayoutErrors(fields);
-      setNotice(result.error?.reason === "migration_pending" ? "Payouts are not available yet." : "Could not record the payout.");
+      setNotice(
+        result.error?.error === "w9_required"
+          ? (result.error.reason ?? "A W-9 is required before this payout can be recorded.")
+          : result.error?.reason === "migration_pending"
+            ? "Payouts are not available yet."
+            : "Could not record the payout."
+      );
       return;
     }
     setPayoutErrors({});
     setPaidAmount("");
     setPaidNote("");
+    setW9Override(false);
+    setW9OverrideReason("");
     if (paidDate.slice(0, 7) !== month) chooseMonth(paidDate.slice(0, 7));
     else setReloadToken((value) => value + 1);
     setNotice("Payout recorded.");
@@ -489,6 +508,11 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
           </section>
 
           <section className={`mt-10 ${card}`} aria-labelledby="payouts-title">
+            {(report as ManagerLedgerJson & { w9Required?: boolean }).w9Required ? (
+              <p className="mb-3 inline-flex rounded-md bg-gold/15 px-2 py-1 font-heading text-xs tracking-[0.14em] text-gold uppercase" data-w9-needed>
+                W-9 needed
+              </p>
+            ) : null}
             <h2 id="payouts-title" className="font-heading text-xs tracking-[0.16em] text-gold uppercase">
               Payouts for {monthLabel}
             </h2>
@@ -518,6 +542,11 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
             </ul>
             {report.ledgerReady ? (
               <form className="mt-6 grid gap-5 sm:grid-cols-3" onSubmit={recordPayout}>
+                {notice ? (
+                  <div className="sm:col-span-3">
+                    <PortalNotice>{notice}</PortalNotice>
+                  </div>
+                ) : null}
                 <PortalField id="payout-date" label="Paid on" error={payoutErrors.date}>
                   <Input
                     id="payout-date"
@@ -551,6 +580,14 @@ export function ManagerLedger({ managerId, email }: { managerId: number; email: 
                     className={controlClass}
                   />
                 </PortalField>
+                <W9PayoutOverrideFields
+                  show={Boolean((report as ManagerLedgerJson & { w9Required?: boolean }).w9Required)}
+                  checked={w9Override}
+                  reason={w9OverrideReason}
+                  error={payoutErrors.w9OverrideReason}
+                  onChecked={setW9Override}
+                  onReason={setW9OverrideReason}
+                />
                 <p className="text-xs text-white/60 sm:col-span-3">No bank, account, or Zelle details.</p>
                 <div className="sm:col-span-3">
                   <Button type="submit" className={primaryButton} disabled={saving}>

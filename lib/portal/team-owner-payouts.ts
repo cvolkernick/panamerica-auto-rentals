@@ -25,6 +25,7 @@ import { fleetStatement, ownerPayoutJson } from "./statement-store";
 import { teamPayoutOwnerAllowed } from "./team-payout-scope";
 import { runLogged, teamActorId, writeLogStatement } from "./team-store";
 import { parseLedgerMonth, parsePayoutCreate, type FieldErrors } from "./validate";
+import { w9HoldForOwnerPayout, w9RequiredResponse, w9TeamFieldsForOwner } from "./w9-gate";
 
 export const PAYOUT_REFERENCE_MAX = 256;
 const REFERENCE_CHARS = /^[\x21-\x7E]+$/;
@@ -146,6 +147,7 @@ async function getStatement(request: Request, db: PortalD1, ownerId: number, car
     payoutsThisMonthCents: data.payouts.thisMonthCents,
     ...(data.repayments ? { repaymentsThroughMonthCents: data.repayments.throughMonthCents } : {}),
     payouts: data.payouts.all.map((payout) => ({ ...payout, reference: references.get(payout.id) ?? null })),
+    ...(await w9TeamFieldsForOwner(db, ownerId)),
   });
 }
 
@@ -192,6 +194,9 @@ async function postPayout(
   // Checked after the duplicate-reference check, so a retry of a payout that already landed is still the plain 409.
   const dueCents = await currentAmountDue(db, cars, ownerId, parsed.value.periodMonth);
   if (parsed.value.amountCents > dueCents) return amountExceedsDue(parsed.value.amountCents, dueCents);
+
+  const hold = await w9HoldForOwnerPayout(db, ownerId, parsed.value.paidDate, parsed.value.amountCents);
+  if (hold.blocked) return w9RequiredResponse(hold);
 
   const actorId = await teamActorId(db);
   if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);

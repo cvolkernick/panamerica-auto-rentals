@@ -3,7 +3,7 @@ import { describe, test } from "node:test";
 
 import { guardConflictCode } from "../../lib/portal/car-history";
 import { closedPeriodLines } from "../../lib/portal/import-closed-periods";
-import { call } from "./support";
+import { call, putW9OnFile } from "./support";
 import { addTrip, ADMIN, as, MGR_ONLY, OWNER_A, OWNER_C, seed } from "./owner-analytics-fixture";
 
 // Car history slice A2: reconcile, transfer-owner / transfer-manager / retire, owner repayments, manager
@@ -40,6 +40,7 @@ async function payOwnerTo(fx: Fx, ownerId: number, carId: number, target = 0): P
   const amount = balance - target;
   if (amount === 0) return;
   assert.ok(amount > 0, `need a positive payout, got ${amount}`);
+  await putW9OnFile(as(fx, ADMIN), ownerId);
   const paid = await call(as(fx, ADMIN), "POST", `/api/portal/admin/owners/${ownerId}/payouts`, {
     periodMonth: "2026-11",
     paidDate: "2026-11-30",
