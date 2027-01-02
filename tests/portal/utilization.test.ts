@@ -35,17 +35,17 @@ describe("booked statuses", () => {
 describe("booked days", () => {
   const window = { start: "2026-11-01", end: "2026-11-30" };
 
-  test("start and end days are both counted", () => {
-    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05")], window), 3);
+  test("rented nights exclude the checkout day; missing end still counts 1", () => {
+    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05")], window), 2);
     assert.equal(bookedDayCount([trip("2026-11-03", null)], window), 1);
   });
 
   test("same-day turnover counts the shared day once", () => {
-    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05"), trip("2026-11-05", "2026-11-07")], window), 5);
+    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05"), trip("2026-11-05", "2026-11-07")], window), 4);
   });
 
   test("overlapping trips are a union", () => {
-    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-08"), trip("2026-11-04", "2026-11-05")], window), 6);
+    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-08"), trip("2026-11-04", "2026-11-05")], window), 5);
   });
 
   test("in-progress trip is clipped at today", () => {
@@ -65,15 +65,15 @@ describe("booked days", () => {
   });
 
   test("Wheelbase On Vacation and Returned count", () => {
-    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-04", "On Vacation"), trip("2026-11-10", "2026-11-10", "Returned")], window), 3);
+    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-04", "On Vacation"), trip("2026-11-10", "2026-11-10", "Returned")], window), 2);
   });
 
   test("a trip that starts before the ledger start is clipped to it", () => {
     const u = computeUtilization([trip("2026-10-28", "2026-11-02")], lifetimeWindow(null, "2026-11-10"));
     assert.equal(u.windowStart, "2026-11-01");
-    assert.equal(u.bookedDays, 2);
+    assert.equal(u.bookedDays, 1);
     assert.equal(u.availableDays, 10);
-    assert.equal(u.percentLabel, "20.0%");
+    assert.equal(u.percentLabel, "10.0%");
   });
 });
 
@@ -81,7 +81,7 @@ describe("windows", () => {
   test("lifetime uses a per-car ledger start", () => {
     const u = computeUtilization([trip("2026-11-01", "2026-11-30")], lifetimeWindow("2026-11-21", "2026-11-30"));
     assert.equal(u.availableDays, 10);
-    assert.equal(u.bookedDays, 10);
+    assert.equal(u.bookedDays, 9);
   });
 
   test("current month: days so far, from the later of month start and ledger start", () => {
@@ -93,7 +93,8 @@ describe("windows", () => {
     assert.deepEqual(monthWindow("2026-11", null, "2026-12-02"), { start: "2026-11-01", end: "2026-11-30" });
     const u = computeUtilization([trip("2026-11-16", "2026-11-30")], monthWindow("2026-11", "2026-11-16", "2026-12-02"));
     assert.equal(u.availableDays, 15);
-    assert.equal(u.percentLabel, "100.0%");
+    assert.equal(u.bookedDays, 14);
+    assert.equal(u.percentLabel, "93.3%");
   });
 
   test("month before ledger start or in the future shows an em dash", () => {
@@ -107,7 +108,7 @@ describe("windows", () => {
   });
 
   test("percent rounds to one decimal", () => {
-    const u = computeUtilization([trip("2026-11-01", "2026-11-03")], { start: "2026-11-01", end: "2026-11-07" });
+    const u = computeUtilization([trip("2026-11-01", "2026-11-04")], { start: "2026-11-01", end: "2026-11-07" });
     assert.equal(u.percentLabel, "42.9%");
   });
 });
@@ -116,8 +117,8 @@ describe("pooled fleet average", () => {
   test("pooled differs from the average of percentages when ledger starts differ", () => {
     const today = "2026-11-30";
     // Car A: whole month, booked 15 of 30 = 50%. Car B: starts Nov 26, booked 5 of 5 = 100%.
-    const a = computeUtilization([trip("2026-11-01", "2026-11-15")], lifetimeWindow("2026-11-01", today));
-    const b = computeUtilization([trip("2026-11-26", "2026-11-30")], lifetimeWindow("2026-11-26", today));
+    const a = computeUtilization([trip("2026-11-01", "2026-11-16")], lifetimeWindow("2026-11-01", today));
+    const b = computeUtilization([trip("2026-11-26", "2026-12-01")], lifetimeWindow("2026-11-26", today));
     assert.equal(a.percentLabel, "50.0%");
     assert.equal(b.percentLabel, "100.0%");
     const pooled = pooledUtilization([a, b]);
@@ -173,8 +174,8 @@ describe("store", () => {
     const { db, ownerId, car, add } = await seed();
     const a = await car("AAA111", null);
     const b = await car("BBB222", "2026-11-21");
-    await add(a, "2026-10-29", "2026-11-03", "Completed"); // clipped to Nov 1-3
-    await add(a, "2026-11-03", "2026-11-05", "Completed"); // turnover on Nov 3
+    await add(a, "2026-10-29", "2026-11-03", "Completed"); // nights clipped to Nov 1-2
+    await add(a, "2026-11-03", "2026-11-05", "Completed"); // nights Nov 3-4
     await add(a, "2026-11-08", "2026-11-09", "Guest cancellation");
     await add(a, "2026-11-20", "2026-12-20", "In-progress"); // clipped at today
     await add(a, "2026-12-10", "2026-12-12", "Booked");
@@ -182,10 +183,10 @@ describe("store", () => {
     const today = "2026-11-30";
     const ua = await carUtilizationFor(db, a, "2026-11", today);
     assert.equal(ua.lifetime.availableDays, 30);
-    assert.equal(ua.lifetime.bookedDays, 5 + 11); // Nov 1-5 and Nov 20-30
+    assert.equal(ua.lifetime.bookedDays, 4 + 11); // Nov 1-4 nights and Nov 20-30
     const ub = await carUtilizationFor(db, b, "2026-11", today);
     assert.equal(ub.lifetime.availableDays, 10);
-    assert.equal(ub.lifetime.bookedDays, 2);
+    assert.equal(ub.lifetime.bookedDays, 1);
 
     const cars = await listOwnedCars(db, ownerId);
     const fleet = await fleetStatement(db, cars, "2026-11", "2026-12");

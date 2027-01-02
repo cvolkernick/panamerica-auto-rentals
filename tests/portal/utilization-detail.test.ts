@@ -50,12 +50,12 @@ describe("counted income", () => {
 });
 
 describe("proration across a month boundary", () => {
-  // Nov 28 - Dec 3 is 6 booked days on the calendar, but 5 rental days (nights): 3 in Nov, 2 in Dec.
+  // Nov 28 - Dec 3 is 5 rented nights: 3 in Nov, 2 in Dec. Checkout Dec 3 is not booked.
   const spanning = trip("2026-11-28", "2026-12-03", 60_000);
 
-  test("booked days split by day; ADR income splits by rental days", () => {
+  test("booked days split by night; ADR income splits by rental days", () => {
     assert.equal(bookedDayCount([spanning], NOV), 3);
-    assert.equal(bookedDayCount([spanning], DEC), 3);
+    assert.equal(bookedDayCount([spanning], DEC), 2);
     assert.equal(proratedIncomeCents(spanning, NOV), 36_000);
     assert.equal(proratedIncomeCents(spanning, DEC), 24_000);
   });
@@ -79,9 +79,9 @@ describe("proration across a month boundary", () => {
   });
 
   test("ADR divides by rental days (nights), the same length as the fee-tier trip length", () => {
-    // Nov 3-5: 2 rental days; the calendar still counts 3 booked days (checkout day included).
+    // Nov 3-5: 2 rental nights; utilization and the calendar count those same 2 nights.
     assert.equal(tripLengthDays("2026-11-03", "2026-11-05"), 2);
-    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05", 30_000)], NOV), 3);
+    assert.equal(bookedDayCount([trip("2026-11-03", "2026-11-05", 30_000)], NOV), 2);
     const adr = averageDailyRate([trip("2026-11-03", "2026-11-05", 30_000)], NOV);
     assert.equal(adr.bookedDays, 2);
     assert.equal(adr.cents, 15_000);
@@ -108,7 +108,7 @@ describe("average daily rate", () => {
     const liveNoIncome = trip("2026-11-05", "2026-11-06", 0, { status: "In-progress", countsAsIncome: false });
     const onVacation = trip("2026-11-07", "2026-11-08", 9_000, { status: "On Vacation" });
     const window = { start: "2026-11-01", end: "2026-11-10" };
-    assert.equal(bookedDayCount([done, live, liveNoIncome, onVacation], window), 8);
+    assert.equal(bookedDayCount([done, live, liveNoIncome, onVacation], window), 4);
     const adr = averageDailyRate([done, live, liveNoIncome, onVacation], window);
     assert.equal(adr.bookedDays, 1);
     assert.equal(adr.incomeCents, 20_000);
@@ -157,19 +157,19 @@ describe("car detail bundle", () => {
     const detail = carUtilizationDetail(trips, [], input);
     assert.equal(detail.windowStart, "2026-11-01");
     assert.equal(detail.windowEnd, "2026-11-30");
-    assert.equal(detail.utilization.bookedDays, 9); // 3 + 3 + 3
+    assert.equal(detail.utilization.bookedDays, 7); // 2 + 2 + 3
     assert.equal(detail.utilization.availableDays, 30);
-    assert.equal(detail.utilization.percentLabel, "30.0%");
+    assert.equal(detail.utilization.percentLabel, "23.3%");
     assert.equal(detail.serviceDays, 0);
-    assert.equal(detail.idleDays, 21);
+    assert.equal(detail.idleDays, 23);
     assert.equal(detail.days.length, 30);
     const booked = detail.days.filter((day) => day.state === "booked").map((day) => day.date);
     assert.deepEqual(booked, [
-      "2026-11-01", "2026-11-02", "2026-11-03",
-      "2026-11-10", "2026-11-11", "2026-11-12",
+      "2026-11-01", "2026-11-02",
+      "2026-11-10", "2026-11-11",
       "2026-11-28", "2026-11-29", "2026-11-30",
     ]);
-    assert.equal(detail.days.filter((day) => day.state === "available").length, 21);
+    assert.equal(detail.days.filter((day) => day.state === "available").length, 23);
     // ADR uses rental days: 2 + 2 + 3 (Nov 28-30 of the Nov 28 - Dec 3 trip, 5 rental days).
     assert.equal(detail.adrBookedDays, 7);
     assert.equal(detail.adrIncomeCents, 30_000 + 36_000 + 36_000);
@@ -193,10 +193,10 @@ describe("car detail bundle", () => {
 
   test("a trip and a block on the same day: the day is booked", () => {
     const detail = carUtilizationDetail(trips, [block("2026-11-02", "2026-11-05")], input);
-    assert.equal(detail.serviceDays, 2); // Nov 4-5; Nov 2-3 are booked
+    assert.equal(detail.serviceDays, 3); // Nov 3-5; Nov 2 is booked, Nov 3 is checkout
     const byDate = new Map(detail.days.map((day) => [day.date, day.state]));
     assert.equal(byDate.get("2026-11-02"), "booked");
-    assert.equal(byDate.get("2026-11-03"), "booked");
+    assert.equal(byDate.get("2026-11-03"), "service");
     assert.equal(byDate.get("2026-11-04"), "service");
   });
 
@@ -264,7 +264,7 @@ describe("car detail bundle", () => {
   });
 });
 
-describe("existing callers keep their outputs (regression)", () => {
+describe("utilization callers share the rented-night count", () => {
   const plain = (startDate: string, endDate: string | null, status = "Completed"): UtilizationTrip => ({
     startDate,
     endDate,
@@ -279,28 +279,28 @@ describe("existing callers keep their outputs (regression)", () => {
   ];
   const callerInput = { ledgerStart: "2026-11-01", month: "2026-11", today: "2026-11-30" };
 
-  test("carUtilization output is exactly what it was", () => {
+  test("carUtilization counts rented nights", () => {
     assert.deepEqual(carUtilization(sample, callerInput), {
       lifetime: {
-        bookedDays: 16,
+        bookedDays: 15,
         availableDays: 30,
-        ratio: 16 / 30,
-        percentLabel: "53.3%",
+        ratio: 15 / 30,
+        percentLabel: "50.0%",
         windowStart: "2026-11-01",
         windowEnd: "2026-11-30",
       },
       month: {
-        bookedDays: 16,
+        bookedDays: 15,
         availableDays: 30,
-        ratio: 16 / 30,
-        percentLabel: "53.3%",
+        ratio: 15 / 30,
+        percentLabel: "50.0%",
         windowStart: "2026-11-01",
         windowEnd: "2026-11-30",
       },
     });
   });
 
-  test("computeUtilization and pooledUtilization output is exactly what it was", () => {
+  test("computeUtilization and pooledUtilization count rented nights", () => {
     assert.deepEqual(computeUtilization(sample, lifetimeWindow("2026-11-21", "2026-11-30")), {
       bookedDays: 10,
       availableDays: 10,
@@ -312,10 +312,10 @@ describe("existing callers keep their outputs (regression)", () => {
     const a = computeUtilization([plain("2026-11-01", "2026-11-15")], lifetimeWindow("2026-11-01", "2026-11-30"));
     const b = computeUtilization([plain("2026-11-26", "2026-11-30")], lifetimeWindow("2026-11-26", "2026-11-30"));
     assert.deepEqual(pooledUtilization([a, b]), {
-      bookedDays: 20,
+      bookedDays: 18,
       availableDays: 35,
-      ratio: 20 / 35,
-      percentLabel: "57.1%",
+      ratio: 18 / 35,
+      percentLabel: "51.4%",
     });
   });
 
@@ -337,9 +337,9 @@ describe("existing callers keep their outputs (regression)", () => {
     await add(a, "2026-11-20", "2026-12-20", "In-progress", 0, 0);
     const today = "2026-11-30";
     const util = await carUtilizationFor(db, a, "2026-11", today);
-    assert.equal(util.lifetime.bookedDays, 5 + 11);
+    assert.equal(util.lifetime.bookedDays, 4 + 11);
     assert.equal(util.lifetime.availableDays, 30);
-    assert.equal(util.lifetime.percentLabel, "53.3%");
+    assert.equal(util.lifetime.percentLabel, "50.0%");
     assert.deepEqual(util.month, util.lifetime);
     const cars = await listOwnedCars(db, ownerId);
     const fleet = await fleetStatement(db, cars, "2026-11", "2026-12");
@@ -399,7 +399,7 @@ describe("store loader (in-memory D1, read-only)", () => {
     await add(a, "2026-12-05", "2026-12-09", "In-progress", 0, 0); // clipped at today (Dec 6)
     await add(a, "2026-12-20", "2026-12-22", "Booked", 0, 0); // future, ignored
     const nov = await carUtilizationDetailFor(db, a, "2026-11", "2026-12-06", [block("2026-11-15", "2026-11-16")]);
-    assert.equal(nov.utilization.bookedDays, 4 + 2 + 3);
+    assert.equal(nov.utilization.bookedDays, 3 + 1 + 3);
     assert.equal(nov.utilization.availableDays, 30);
     assert.equal(nov.serviceDays, 2);
     assert.equal(nov.adrIncomeCents, 34_000 + 12_000 + 36_000);
@@ -407,7 +407,7 @@ describe("store loader (in-memory D1, read-only)", () => {
     assert.equal(nov.adrCents, 11_714);
     const dec = await carUtilizationDetailFor(db, a, "2026-12", "2026-12-06");
     assert.equal(dec.utilization.availableDays, 6);
-    assert.equal(dec.utilization.bookedDays, 3 + 2); // Dec 1-3 and Dec 5-6
+    assert.equal(dec.utilization.bookedDays, 2 + 2); // Dec 1-2 nights and Dec 5-6
     assert.equal(dec.adrBookedDays, 2); // Dec 1-2 of the Nov 28 - Dec 3 trip; Dec 3 is checkout
     assert.equal(dec.adrIncomeCents, 24_000);
     assert.equal(dec.serviceDays, 0);
@@ -424,7 +424,7 @@ describe("store loader (in-memory D1, read-only)", () => {
     await add(b, "2026-11-22", "2026-11-23", "Completed", 8_000);
     const detail = await carUtilizationDetailFor(db, b, "2026-11", "2026-11-30");
     assert.equal(detail.utilization.availableDays, 10);
-    assert.equal(detail.utilization.bookedDays, 2);
+    assert.equal(detail.utilization.bookedDays, 1);
     assert.equal(detail.adrIncomeCents, 8_000);
     assert.equal(detail.adrCents, 8_000); // 1 rental day (Nov 22)
   });

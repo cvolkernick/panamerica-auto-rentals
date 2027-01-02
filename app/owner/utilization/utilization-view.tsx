@@ -63,10 +63,10 @@ export function OwnerUtilizationView({ data }: { data: OwnerUtilizationJson }) {
           value={best ? `${best.model} ${best.licensePlate}` : "—"}
           note={best ? `${best.percentLabel} · ${best.bookedDays} days booked` : "No days in the window yet"}
         />
-        <Tile label="Idle days" accent="gold" value={String(k.idleDays)} note={data.open ? "Available, not booked, through today" : "Available, not booked"} />
+        <Tile label="Idle days" accent="gold" value={String(k.idleDays)} note={data.open ? "Available, not a rented night, through today" : "Available, not a rented night"} />
       </div>
 
-      <Panel id="by-vehicle" title="Utilization by vehicle" subtitle="Booked days, rate, and share of the month" className="mt-6">
+      <Panel id="by-vehicle" title="Utilization by vehicle" subtitle="Rented nights, rate, and share of the month" className="mt-6">
         <ul className="mt-4 divide-y divide-white/5">
           {data.vehicles.map((v) => (
             <li key={v.carId} data-util-row className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 py-3 md:grid-cols-[12rem_minmax(0,1fr)_4.5rem_6rem_4rem]">

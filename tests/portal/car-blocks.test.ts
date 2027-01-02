@@ -265,7 +265,7 @@ describe("utilization calendars", () => {
 
   test("helper: a booked day wins; past blocked days count in serviceDays and leave idle; kinds split", () => {
     const input = { ledgerStart: "2026-11-01", month: "2026-11", today: "2026-11-30" };
-    const trips = [{ startDate: "2026-11-02", endDate: "2026-11-03", status: "Completed", countsAsIncome: true, payoutCents: 10_000 }];
+    const trips = [{ startDate: "2026-11-02", endDate: "2026-11-04", status: "Completed", countsAsIncome: true, payoutCents: 10_000 }];
     const base = carUtilizationDetail(trips, [], input);
     const detail = carUtilizationDetail(
       trips,
