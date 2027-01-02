@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent } from "react
 
 import { portalRequest } from "@/components/portal/api";
 import { CarInsuranceBadge } from "@/components/portal/car-insurance-badge";
+import { W9PayoutOverrideFields } from "@/components/portal/w9-payout-override";
 import { PortalField, PortalNotice, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -132,6 +133,8 @@ export function FleetSummary({
   const [amount, setAmount] = useState("");
   const [paidDate, setPaidDate] = useState<string | null>(null);
   const [note, setNote] = useState("");
+  const [w9Override, setW9Override] = useState(false);
+  const [w9OverrideReason, setW9OverrideReason] = useState("");
   const [utilizationView, setUtilizationView] = useState<"lifetime" | "month">("lifetime");
   const admin = ownerId !== null;
   const month = monthOverride ?? (today ? today.slice(0, 7) : "");
@@ -167,19 +170,31 @@ export function FleetSummary({
     setNotice("");
     const result = await portalRequest(`/api/portal/admin/owners/${ownerId}/payouts`, {
       method: "POST",
-      body: { periodMonth: month, paidDate: paidDate ?? today, amountCents: cents, note },
+      body: {
+        periodMonth: month,
+        paidDate: paidDate ?? today,
+        amountCents: cents,
+        note,
+        ...(w9Override ? { w9Override: true, w9OverrideReason } : {}),
+      },
     });
     setSaving(false);
     if (!result.ok) {
       const fields = { ...(result.error?.fields ?? {}) };
       if (fields.amountCents) fields.amount = fields.amountCents;
       setErrors(fields);
-      setNotice("Could not record the payout.");
+      setNotice(
+        result.error?.error === "w9_required"
+          ? (result.error.reason ?? "A W-9 is required before this payout can be recorded.")
+          : "Could not record the payout."
+      );
       return;
     }
     setErrors({});
     setAmount("");
     setNote("");
+    setW9Override(false);
+    setW9OverrideReason("");
     setNotice("Payout recorded.");
     setReload((value) => value + 1);
   }
@@ -424,6 +439,11 @@ export function FleetSummary({
 
           <div className="mt-8 min-w-0 max-w-full rounded-xl bg-navy-mid p-5 ring-1 ring-white/10 sm:p-8" data-fleet-payout>
             <h3 className="font-heading text-xs tracking-[0.16em] text-gold uppercase">Payout, all cars</h3>
+            {admin && data.w9Required ? (
+              <p className="mt-3 inline-flex rounded-md bg-gold/15 px-2 py-1 font-heading text-xs tracking-[0.14em] text-gold uppercase" data-w9-needed>
+                W-9 needed
+              </p>
+            ) : null}
             <dl className="mt-4 grid gap-3 text-sm text-white tabular-nums">
               <div className="flex justify-between gap-4">
                 <dt className="text-white/80">Fleet net through {monthLabel}</dt>
@@ -457,6 +477,11 @@ export function FleetSummary({
             {admin ? (
               data.month <= data.currentMonth ? (
                 <form className="mt-5 grid gap-5 sm:grid-cols-3" onSubmit={recordPayout}>
+                  {notice ? (
+                    <div className="sm:col-span-3">
+                      <PortalNotice>{notice}</PortalNotice>
+                    </div>
+                  ) : null}
                   <PortalField id={`fleet-payout-date-${ownerId}`} label="Paid on" error={errors.paidDate}>
                     <Input
                       id={`fleet-payout-date-${ownerId}`}
@@ -490,6 +515,14 @@ export function FleetSummary({
                       className={controlClass}
                     />
                   </PortalField>
+                  <W9PayoutOverrideFields
+                    show={Boolean(data.w9Required)}
+                    checked={w9Override}
+                    reason={w9OverrideReason}
+                    error={errors.w9OverrideReason}
+                    onChecked={setW9Override}
+                    onReason={setW9OverrideReason}
+                  />
                   <p className="text-xs text-white/60 sm:col-span-3">
                     No bank, account, or Zelle details. A payout draws down the net of all this owner&apos;s cars.
                   </p>

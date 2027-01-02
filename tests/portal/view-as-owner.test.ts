@@ -37,6 +37,7 @@ function ownerReads(fx: Fixture): string[] {
     "/api/portal/account/public-name",
     "/api/portal/account/sms",
     "/api/portal/w9",
+    "/api/portal/w9-gate",
     "/api/portal/owner/maintenance-approvals",
   ];
 }

@@ -5,7 +5,7 @@ import { canOpenReceipt } from "../../lib/portal/receipts";
 import { recordsToCsv, snapshotVerified, windowMonthList } from "../../lib/portal/car-archive";
 import { handlePortal } from "../../lib/portal/handler";
 import type { PortalEnv } from "../../lib/portal/env";
-import { call, request } from "./support";
+import { call, putW9OnFile, request } from "./support";
 import { addExpense, addFile, addTrip, ADMIN, as, MGR_ONLY, OWNER_A, OWNER_B, OWNER_C, seed } from "./owner-analytics-fixture";
 
 // Car history slice B: closed-period statements reproducible from the closing snapshots (sha256 verified,
@@ -53,6 +53,7 @@ async function transferA1(fx: Fx): Promise<void> {
   const plan = await call(admin, "GET", `/api/portal/admin/cars/${fx.ids.carA1}/reconcile?action=transfer-owner&date=${DATE}&ownerId=${fx.ids.c}`);
   const balance = (plan.data as { blockers: { code: string; balanceCents?: number }[] }).blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
   if (balance > 0) {
+    await putW9OnFile(admin, fx.ids.a);
     const paid = await call(admin, "POST", `/api/portal/admin/owners/${fx.ids.a}/payouts`, { periodMonth: "2026-11", paidDate: "2026-11-30", amountCents: balance, note: "settle" });
     assert.equal(paid.status, 201, paid.text);
   }
@@ -97,6 +98,7 @@ describe("closing snapshots: reproducible and verified", () => {
     const plan = await call(admin, "GET", `/api/portal/admin/cars/${fx.ids.carDual}/reconcile?action=retire&date=${DATE}`);
     const owed = (plan.data as { blockers: { code: string; balanceCents?: number }[] }).blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
     if (owed > 0) {
+      await putW9OnFile(admin, fx.ids.dual);
       const paid = await call(admin, "POST", `/api/portal/admin/owners/${fx.ids.dual}/payouts`, { periodMonth: "2026-11", paidDate: "2026-11-30", amountCents: owed, note: "settle" });
       assert.equal(paid.status, 201, paid.text);
     }

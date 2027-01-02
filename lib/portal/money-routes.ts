@@ -2,6 +2,14 @@ import { withCarIdInsurance } from "./car-insurance";
 import { ownerCarArchive } from "./car-archive";
 import { getCarById, getOwnerById, listOwnedCars } from "./db";
 import { payoutAnchorCar, payoutLedgerStartErrors } from "./owner-payouts";
+import {
+  insertPayoutWithW9Override,
+  overrideTableReady,
+  parseW9Override,
+  w9AdminFieldsForOwner,
+  w9HoldForOwnerPayout,
+  w9RequiredResponse,
+} from "./w9-gate";
 import { getOwnerVisibleCar, listOwnerVisibleCars } from "./owner-visible-cars";
 import type { PortalEnv } from "./env";
 import { releaseReceiptForEnv } from "./receipt-cleanup";
@@ -337,7 +345,8 @@ async function fleetResponse(
   const data = await fleetStatement(db, cars, month.value ?? current, current, ownerId);
   // 0047 insurance (FE-181): attached after the owner allowlist so owners see it on the Fleet summary.
   const view = forOwner ? ownerFleetStatementView(data) : data;
-  return json({ ...view, cars: await withCarIdInsurance(db, view.cars) });
+  const w9 = forOwner ? null : await w9AdminFieldsForOwner(db, ownerId);
+  return json({ ...view, ...(w9 ?? {}), cars: await withCarIdInsurance(db, view.cars) });
 }
 
 /**
@@ -380,13 +389,51 @@ async function ownerPayoutRoutes(
   if (!body.ok) return body.response;
   const parsed = parsePayoutCreate(body.value, currentMonthEastern());
   if (!parsed.ok) return validationError(parsed.fields);
+  const override = parseW9Override(body.value);
+  if (!override.ok) return validationError(override.fields);
   const anchor = payoutAnchorCar(cars);
   // A payout dated before every car's ledger start would never count.
   const ledgerErrors = await payoutLedgerStartErrors(db, cars, parsed.value);
   if (ledgerErrors) return validationError(ledgerErrors);
+  const hold = await w9HoldForOwnerPayout(db, ownerId, parsed.value.paidDate, parsed.value.amountCents);
+  if (hold.blocked && !override.value.override) return w9RequiredResponse(hold);
+  if (hold.blocked && override.value.override && !(await overrideTableReady(db))) {
+    return json({ error: "conflict", reason: "migration_pending" }, 409);
+  }
   let id: number;
   try {
-    id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);
+    if (hold.blocked && override.value.override && override.value.reason) {
+      id = await insertPayoutWithW9Override(
+        db,
+        db
+          .prepare(
+            `INSERT INTO payouts (car_id, period_month, paid_date, amount_cents, note, created_by, owner_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?)`
+          )
+          .bind(
+            Number(anchor.id),
+            parsed.value.periodMonth,
+            parsed.value.paidDate,
+            parsed.value.amountCents,
+            parsed.value.note,
+            actorId,
+            ownerId
+          ),
+        {
+          accountId: ownerId,
+          payeeKind: "owner",
+          payeeId: ownerId,
+          payoutKind: "owner",
+          year: hold.year,
+          ytdBeforeCents: hold.ytdPayoutsCents,
+          amountCents: hold.amountCents,
+          reason: override.value.reason,
+          createdBy: actorId,
+        }
+      );
+    } else {
+      id = await insertPayout(db, Number(anchor.id), parsed.value, actorId, ownerId);
+    }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (/CHECK constraint failed/i.test(message)) return validationError({ body: "That payout is not valid." });

@@ -80,6 +80,7 @@ import { handleTeam, isTeamPath } from "./team";
 import { routeAdminBatches } from "./team-expense-batches";
 import { routeAdminExpenseRequests } from "./manager-expense-requests";
 import { routeAdminW9, routeSelfW9, W9_SELF_PATH } from "./w9-routes";
+import { routeSelfW9Gate, W9_GATE_PATH } from "./w9-gate";
 import { carDeleteConflict } from "./money-store";
 import {
   parseCarCreate,
@@ -285,6 +286,11 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
   if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, viewOwner.id);
+  if (path === W9_GATE_PATH) {
+    const manager = await findManagerRole(db, viewOwner.id);
+    const submitPath = manager && !(await accountRoles(db, viewOwner)).roles.owner ? "/manager/#w9" : "/owner/account/#w9";
+    return routeSelfW9Gate(db, method, viewOwner.id, submitPath);
+  }
 
   // Phone and SMS consent: every signed-in account edits its own. GET may follow view-as; writes use the session.
   const accountSms = await routeAccountSms(request, db, path, method, viewOwner.id, auth.owner.id);

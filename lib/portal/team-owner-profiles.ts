@@ -5,11 +5,12 @@
  *   PATCH /api/portal/team/owners/:id    rename an owner ({ name })
  *   POST  /api/portal/team/owners        create an owner (team-create.ts)
  *
- * Profile fields: id, name, email (read-only), createdAt, plus phone and SMS consent (read-only).
- * Never password_hash, admin or role flags, public-name settings, payout, bank, tax or W-9 data.
- * The only editable field is name, validated with the same rule as the admin owner PATCH
- * (trimmed, inner whitespace collapsed, 1-120 characters). Any other key in the PATCH body is
- * refused with 400, so email, phone, SMS consent, roles and financial fields cannot be touched here.
+ * Profile fields: id, name, email (read-only), createdAt, phone and SMS consent (read-only), plus
+ * w9_required and ytd_payouts (cents) so a payout agent can see the W-9 hold. Never password_hash,
+ * admin or role flags, public-name settings, payout rows, bank, tax IDs or W-9 form data. The only
+ * editable field is name, validated with the same rule as the admin owner PATCH (trimmed, inner
+ * whitespace collapsed, 1-120 characters). Any other key in the PATCH body is refused with 400, so
+ * email, phone, SMS consent, roles and financial fields cannot be touched here.
  *
  * Scope: only the full team token reaches these routes. Read and expense tokens get 403 owner_profile_scope;
  * the payout and ops payout tokens are refused earlier in authorize() with 403 payout_token_scope, exactly as
@@ -23,6 +24,7 @@ import { getOwnerById, listOwners, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { createTeamOwner } from "./team-create";
+import { w9TeamFieldsForOwner } from "./w9-gate";
 
 const PROFILE_ROUTE = /^\/owners(?:\/([1-9]\d*))?$/;
 const NAME_MAX = 120;
@@ -98,9 +100,10 @@ export async function handleTeamOwnerProfiles(
     if (method === "POST") return createTeamOwner(request, db);
     if (method !== "GET") return methodNotAllowed("GET, POST");
     const [owners, sms] = await Promise.all([listOwners(db), listAccountSmsAdmin(db)]);
-    return json({
-      owners: owners.map((row) =>
-        ownerProfileJson(
+    const rows = [];
+    for (const row of owners) {
+      rows.push({
+        ...ownerProfileJson(
           row,
           teamSmsJson(
             sms.get(Number(row.id)) ?? {
@@ -112,16 +115,23 @@ export async function handleTeamOwnerProfiles(
               smsConsentSource: null,
             }
           )
-        )
-      ),
-    });
+        ),
+        ...(await w9TeamFieldsForOwner(db, Number(row.id))),
+      });
+    }
+    return json({ owners: rows });
   }
   const id = Number(match[1]);
   if (!Number.isSafeInteger(id)) return notFound();
   if (method === "GET") {
     const row = await getOwnerById(db, id);
     if (!row) return notFound();
-    return json({ owner: ownerProfileJson(row, teamSmsJson(await readAccountSmsAdmin(db, id))) });
+    return json({
+      owner: {
+        ...ownerProfileJson(row, teamSmsJson(await readAccountSmsAdmin(db, id))),
+        ...(await w9TeamFieldsForOwner(db, id)),
+      },
+    });
   }
   if (method === "PATCH") {
     const existing = await getOwnerById(db, id);
