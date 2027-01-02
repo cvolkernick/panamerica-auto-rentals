@@ -1114,7 +1114,7 @@ def list_managers(transport=None):
 
 
 def get_manager(manager_id: int, transport=None):
-    """One manager: id, name, active, balance owed (full or read token)."""
+    """One manager: id, name, active, balance owed, phone and SMS consent (read-only; full or read token)."""
     return request("GET", f"/managers/{_id('manager_id', manager_id)}", transport=transport)
 
 
@@ -1551,12 +1551,12 @@ OWNER_NAME_MAX = 120
 
 
 def list_owners(transport=None):
-    """List owner profiles: id, name, email (read-only), createdAt (full team token)."""
+    """List owner profiles: id, name, email (read-only), createdAt, phone and SMS consent (full team token)."""
     return request("GET", "/owners", transport=transport)
 
 
 def get_owner(owner_id: int, transport=None):
-    """One owner's profile by id (full team token)."""
+    """One owner's profile by id, including phone and SMS consent (read-only, full team token)."""
     return request("GET", f"/owners/{_id('owner_id', owner_id)}", transport=transport)
 
 

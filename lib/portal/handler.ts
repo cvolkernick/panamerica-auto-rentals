@@ -60,6 +60,7 @@ import { listOwnerCars, ownerCarById, setOwnerPurchasePrice } from "./purchase-p
 import { getOwnerVisibleCar } from "./owner-visible-cars";
 import { routeOwnerListing } from "./sale-listing";
 import { routeOwnerPublicName } from "./owner-public-name";
+import { listAccountSmsAdmin, routeAccountSms } from "./account-sms";
 import { routeOwnerCosts } from "./owner-costs-store";
 import { routeCarArchiveAdmin } from "./car-archive";
 import { routeCarTransfers } from "./car-transfers";
@@ -284,6 +285,10 @@ async function route(request: Request, env: PortalEnv): Promise<Response> {
 
   // W-9: every signed-in account (owner or manager) submits its own. The account is the session's.
   if (path === W9_SELF_PATH) return routeSelfW9(request, env, db, method, viewOwner.id);
+
+  // Phone and SMS consent: every signed-in account edits its own. GET may follow view-as; writes use the session.
+  const accountSms = await routeAccountSms(request, db, path, method, viewOwner.id, auth.owner.id);
+  if (accountSms) return accountSms;
 
   // Owner routes read through an owner-view binding: a car's money starts at the owner's window
   // start from ownerCarWindows() (owner-car-windows.ts), so a new owner never sees the previous
@@ -551,11 +556,19 @@ async function routeAdmin(
 
   if (path === "/api/portal/admin/owners") {
     if (method === "GET") {
-      const [owners, roles] = await Promise.all([listOwners(db), accountRoleMap(db)]);
+      const [owners, roles, sms] = await Promise.all([listOwners(db), accountRoleMap(db), listAccountSmsAdmin(db)]);
       return json({
         owners: owners.map((row) => ({
           ...ownerJson(row, env),
           roles: roles.get(Number(row.id)) ?? { owner: true, manager: false },
+          ...(sms.get(Number(row.id)) ?? {
+            phone: null,
+            smsOptIn: false,
+            smsOptInAt: null,
+            smsOptOutAt: null,
+            smsConsentVersion: null,
+            smsConsentSource: null,
+          }),
         })),
       });
     }

@@ -23,6 +23,7 @@
  *   POST  /api/portal/admin/cars/:id/managers         { managerId | null, startDate }
  *   POST  /api/portal/admin/cars/:id/managers/undo    undo the last assignment change
  */
+import { listAccountSmsAdmin, readAccountSmsAdmin } from "./account-sms";
 import { getCarById, getOwnerByEmail, getOwnerById, getPasswordHash, uniqueField } from "./db";
 import type { PortalD1 } from "./d1";
 import { carIsRetired, guardConflictCode, managerChangeStatements } from "./car-history";
@@ -131,14 +132,29 @@ function openAssignmentConflict(error: unknown): boolean {
   return /UNIQUE/i.test(message) && /car_manager_assignments|car_id/i.test(message);
 }
 
+async function managerSms(db: PortalD1, accountId: number | null) {
+  if (accountId == null) {
+    return {
+      phone: null,
+      smsOptIn: false,
+      smsOptInAt: null,
+      smsOptOutAt: null,
+      smsConsentVersion: null,
+      smsConsentSource: null,
+    };
+  }
+  return readAccountSmsAdmin(db, accountId);
+}
+
 async function managerDetail(db: PortalD1, manager: ManagerRow) {
-  const [assignments, rates] = await Promise.all([
+  const [assignments, rates, sms] = await Promise.all([
     listAssignmentsForManager(db, Number(manager.id)),
     listRates(db, Number(manager.id)),
+    managerSms(db, manager.account_id == null ? null : Number(manager.account_id)),
   ]);
   const accrual = await managerAccrual(db, rates, assignments, Number(manager.id));
   return {
-    manager: managerJson(manager, rates, todayEastern()),
+    manager: { ...managerJson(manager, rates, todayEastern()), ...sms },
     assignments: assignments.map(assignmentJson),
     accrual,
   };
@@ -189,12 +205,13 @@ export async function routeAdminManagers(
       const monthRaw = parseLedgerMonth(new URL(request.url).searchParams.get("month"));
       if (!monthRaw.ok) return validationError(monthRaw.fields);
       const month = monthRaw.value ?? currentMonthEastern();
-      const [managers, assignments, allRates, floors, tables] = await Promise.all([
+      const [managers, assignments, allRates, floors, tables, sms] = await Promise.all([
         listManagers(db),
         listAllAssignments(db),
         listAllRates(db),
         listCarFloors(db),
         loadLedgerRows(db, null),
+        listAccountSmsAdmin(db),
       ]);
       const today = todayEastern();
       const currentMonth = currentMonthEastern();
@@ -212,8 +229,27 @@ export async function routeAdminManagers(
           month,
           currentMonth,
         });
+        const accountSms =
+          manager.account_id == null
+            ? {
+                phone: null,
+                smsOptIn: false,
+                smsOptInAt: null,
+                smsOptOutAt: null,
+                smsConsentVersion: null,
+                smsConsentSource: null,
+              }
+            : (sms.get(Number(manager.account_id)) ?? {
+                phone: null,
+                smsOptIn: false,
+                smsOptInAt: null,
+                smsOptOutAt: null,
+                smsConsentVersion: null,
+                smsConsentSource: null,
+              });
         rows.push({
           ...managerJson(manager, rates, today),
+          ...accountSms,
           currentCars: mine.filter((row) => row.end_date === null).map(assignmentJson),
           accruedCents: accrual.accruedCents,
           feeCents: accrual.feeCents,
