@@ -98,6 +98,7 @@ describe("team read-only token", () => {
       "/write-log",
       `/cars/${carId}/manager`,
       "/managers/assignments",
+      "/review-items?status=open",
     ]) {
       const res = await team(env, READ, "GET", path);
       assert.equal(res.status, 200, `${path}: ${res.text}`);
@@ -127,6 +128,7 @@ describe("team read-only token", () => {
       ["POST", "/whoami", {}],
       ["POST", "/business-expenses", { name: "Shop vacuum", category: "Supplies", amountCents: 100, entryDate: "2026-12-10" }],
       ["PATCH", "/business-expenses/1", { amountCents: 100 }],
+      ["POST", "/review-items/1/dismiss", { note: "clawback does not match" }],
     ];
     for (const [method, path, body] of writes) {
       const res = await team(env, READ, method, path, body);

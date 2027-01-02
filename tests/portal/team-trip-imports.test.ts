@@ -465,7 +465,7 @@ describe("team trip import: token scope", () => {
 describe("team trip import: migration 0032", () => {
   test("before 0032 every POST is 409 migration_pending and nothing is staged; GET still answers", async () => {
     // 0053 rebuilds team_write_log from the 0032 schema, so a pre-0032 database must not apply it either.
-    const env = teamEnv(createMemoryD1({ skip: ["0032_team_trip_imports.sql", "0053_business_expense_write_log.sql"] }));
+    const env = teamEnv(createMemoryD1({ skip: ["0032_team_trip_imports.sql", "0053_business_expense_write_log.sql", "0054_team_review_item_dismiss.sql"] }));
     await addCar(env, "TEST001", "1TSTCAR0000000001");
     const res = await send(env, FULL, "POST", "/imports", { body: turoForm([turoRow()]) });
     assert.equal(res.status, 409, res.text);
