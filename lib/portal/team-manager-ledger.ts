@@ -32,6 +32,7 @@ import {
   type ManagerRow,
 } from "./managers";
 import { redactTeamText } from "./team-guard";
+import { w9TeamFieldsForManager } from "./w9-gate";
 
 type TeamMoneyScope = "full" | "read" | "expense" | "payout" | "ops_payout";
 
@@ -303,6 +304,7 @@ export async function routeTeamManagerLedger(
         active: true,
         balanceOwedCents: loaded.money.balanceOwedCents,
         endingOwedCents: loaded.money.endingOwedCents,
+        ...(await w9TeamFieldsForManager(db, manager)),
       },
     });
   }
@@ -331,6 +333,7 @@ export async function routeTeamManagerLedger(
       approvedExpenseCents: payoutDue.approvedExpenseCents,
       overpaidCents: payoutDue.overpaidCents,
       ledgerReady: payoutDue.ledgerReady,
+      ...(await w9TeamFieldsForManager(db, manager)),
     });
   }
 

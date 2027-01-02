@@ -5,8 +5,9 @@
  *   PATCH /api/portal/team/owners/:id    rename an owner ({ name })
  *   POST  /api/portal/team/owners        create an owner (team-create.ts)
  *
- * Profile fields only: id, name, email (read-only), createdAt. Never password_hash, admin or role flags,
- * public-name settings, payout, bank, tax or W-9 data. The only editable field is name, validated with the
+ * Profile fields: id, name, email (read-only), createdAt, plus w9_required and ytd_payouts (cents) so a
+ * payout agent can see the W-9 hold. Never password_hash, admin or role flags, public-name settings,
+ * payout rows, bank, tax IDs or W-9 form data. The only editable field is name, validated with the
  * same rule as the admin owner PATCH (trimmed, inner whitespace collapsed, 1-120 characters). Any other key
  * in the PATCH body is refused with 400, so email (the sign-in identity), roles and financial fields cannot
  * be touched here.
@@ -22,6 +23,7 @@ import { getOwnerById, listOwners, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { createTeamOwner } from "./team-create";
+import { w9TeamFieldsForOwner } from "./w9-gate";
 
 const PROFILE_ROUTE = /^\/owners(?:\/([1-9]\d*))?$/;
 const NAME_MAX = 120;
@@ -89,14 +91,18 @@ export async function handleTeamOwnerProfiles(
     if (method === "POST") return createTeamOwner(request, db);
     if (method !== "GET") return methodNotAllowed("GET, POST");
     const owners = await listOwners(db);
-    return json({ owners: owners.map(ownerProfileJson) });
+    const rows = [];
+    for (const row of owners) {
+      rows.push({ ...ownerProfileJson(row), ...(await w9TeamFieldsForOwner(db, Number(row.id))) });
+    }
+    return json({ owners: rows });
   }
   const id = Number(match[1]);
   if (!Number.isSafeInteger(id)) return notFound();
   if (method === "GET") {
     const row = await getOwnerById(db, id);
     if (!row) return notFound();
-    return json({ owner: ownerProfileJson(row) });
+    return json({ owner: { ...ownerProfileJson(row), ...(await w9TeamFieldsForOwner(db, id)) } });
   }
   if (method === "PATCH") {
     const existing = await getOwnerById(db, id);

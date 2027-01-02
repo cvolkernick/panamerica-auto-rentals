@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { portalRequest, portalUpload } from "@/components/portal/api";
 import { FileLink } from "@/components/portal/file-link";
+import { W9GateBanner } from "@/components/portal/w9-gate-banner";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell, portalInputClass } from "@/components/portal/ui";
 import { Button } from "@/components/ui/button";
@@ -341,6 +342,7 @@ export function ManagerExpenses() {
       switcher={<PortalRoleSwitcher roles={sessionRoleFlags(gate.session)} current="manager" />}
       actions={<PortalLogout onDone={() => setReloadToken((value) => value + 1)} />}
     >
+      <W9GateBanner submitPath="/manager/#w9" />
       {gate.migrationPending ? (
         <PortalNotice>Expense requests are not set up yet (migration 0038 pending).</PortalNotice>
       ) : null}

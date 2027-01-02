@@ -61,7 +61,8 @@ async function setup() {
   return env;
 }
 
-const PROFILE_KEYS = ["createdAt", "email", "id", "name"];
+const PROFILE_KEYS = ["createdAt", "email", "id", "name", "w9_required", "ytd_payouts"];
+const PATCH_KEYS = ["createdAt", "email", "id", "name"];
 
 beforeEach(() => resetTeamRateLimit());
 
@@ -77,7 +78,8 @@ describe("team owner profiles (full team token)", () => {
     assert.equal(nestor?.name, "Nestor Soto");
     assert.equal(nestor?.email, "nestor@example.test");
     assert.equal(typeof nestor?.createdAt, "string");
-    assert.doesNotMatch(res.text, /hash-secret|password|is_admin|isAdmin|storedAdmin|owner_role|w9|bank|payout/i);
+    assert.doesNotMatch(res.text, /hash-secret|password|is_admin|isAdmin|storedAdmin|owner_role|bank|taxId|ssn/i);
+    assert.doesNotMatch(res.text, /"w9":/);
   });
 
   test("GET /owners/:id reads one profile; unknown id is 404", async () => {
@@ -95,7 +97,7 @@ describe("team owner profiles (full team token)", () => {
     const before = await ownerRow(env, 7);
     const res = await team(env, FULL, "PATCH", "/owners/7", { name: "  Nestor   Soto-Gonzalez " });
     assert.equal(res.status, 200, res.text);
-    assert.deepEqual(Object.keys(res.data?.owner).sort(), PROFILE_KEYS);
+    assert.deepEqual(Object.keys(res.data?.owner).sort(), PATCH_KEYS);
     assert.equal(res.data?.owner.name, "Nestor Soto-Gonzalez");
     const after = await ownerRow(env, 7);
     assert.equal(after?.name, "Nestor Soto-Gonzalez");

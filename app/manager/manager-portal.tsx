@@ -9,6 +9,7 @@ import { PortalCarPhoto } from "@/components/portal/car-photo";
 import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { MaintenanceManagerSummary } from "@/components/portal/maintenance/maintenance-manager-summary";
 import { MaintenancePanel } from "@/components/portal/maintenance/maintenance-panel";
+import { W9GateBanner } from "@/components/portal/w9-gate-banner";
 import { W9Section } from "@/components/portal/w9-section";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
@@ -400,6 +401,7 @@ export function ManagerPortal() {
       switcher={<PortalRoleSwitcher roles={sessionRoleFlags(session)} current="manager" />}
       actions={<PortalLogout onDone={() => setReloadToken((v) => v + 1)} />}
     >
+      <W9GateBanner submitPath="/manager/#w9" />
       <MaintenanceManagerSummary />
       {linkNotice ? (
         <p

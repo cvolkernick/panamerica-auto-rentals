@@ -26,7 +26,7 @@ const OWNER_ID_RE = /^[1-9]\d{0,9}$/;
 
 /** Paths whose reads are scoped to the session owner and therefore support the admin preview. */
 export function isOwnerScopedReadPath(path: string): boolean {
-  if (path === "/api/portal/session" || path === "/api/portal/cars" || path === "/api/portal/w9") return true;
+  if (path === "/api/portal/session" || path === "/api/portal/cars" || path === "/api/portal/w9" || path === "/api/portal/w9-gate") return true;
   if (path === "/api/portal/account/public-name") return true;
   if (path.startsWith("/api/portal/fleet/")) return true;
   if (path.startsWith("/api/portal/owner/")) return true;

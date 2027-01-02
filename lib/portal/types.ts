@@ -183,6 +183,10 @@ export type FleetStatementJson = Omit<FleetStatementBase, "cars"> & {
     insuranceStatus?: import("./car-insurance").InsuranceStatus | null;
     insuranceType?: import("./car-insurance").InsuranceType | null;
   })[];
+  w9OnFile?: boolean;
+  w9Required?: boolean;
+  ytdPayoutsCents?: number;
+  year?: number;
 };
 
 export type StatementJson = CarStatementJson["statement"];

@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { call } from "./support";
+import { call, putW9OnFile } from "./support";
 import { ADMIN, as, OWNER_A, OWNER_B, OWNER_C, seed } from "./owner-analytics-fixture";
 import { isPublicRef, makePublicRef, parseAskCents, parseSaleListing } from "../../lib/portal/sale-listing";
 import {
@@ -39,6 +39,7 @@ async function settleOwner(fx: Fx, ownerId: number, carId: number, action: strin
   const blockers = (plan.data as { blockers: { code: string; balanceCents?: number }[] }).blockers;
   const owed = blockers.find((b) => b.code === "owner_balance_not_zero")?.balanceCents ?? 0;
   if (owed === 0) return;
+  await putW9OnFile(as(fx, ADMIN), ownerId);
   const paid = await call(as(fx, ADMIN), "POST", `/api/portal/admin/owners/${ownerId}/payouts`, {
     periodMonth: "2026-11",
     paidDate: "2026-11-30",

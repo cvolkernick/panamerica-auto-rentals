@@ -53,6 +53,14 @@ import {
 } from "./manager-ledger";
 import { parseLedgerMonth } from "./validate";
 import {
+  logW9PayoutOverride,
+  overrideTableReady,
+  parseW9Override,
+  w9AdminFieldsForManager,
+  w9HoldForManagerPayout,
+  w9RequiredResponse,
+} from "./w9-gate";
+import {
   assignmentJson,
   closeAssignment,
   createAccountForManager,
@@ -219,6 +227,7 @@ export async function routeAdminManagers(
           feeCents: accrual.feeCents,
           tripCount: accrual.tripCount,
           ...money,
+          ...(await w9AdminFieldsForManager(db, manager)),
         });
       }
       return json({
@@ -322,7 +331,10 @@ export async function routeAdminManagers(
     if (!monthRaw.ok) return validationError(monthRaw.fields);
     const month = monthRaw.value ?? currentMonthEastern();
     const [rates, assignments] = await Promise.all([listRates(db, id), listAssignmentsForManager(db, id)]);
-    return json(await managerLedgerReport(db, existing, rates, assignments, month));
+    return json({
+      ...(await managerLedgerReport(db, existing, rates, assignments, month)),
+      ...(await w9AdminFieldsForManager(db, existing)),
+    });
   }
 
   const payoutItem = path.match(/^\/api\/portal\/admin\/managers\/([1-9]\d*)\/payouts\/([1-9]\d*)$/);
@@ -349,12 +361,36 @@ export async function routeAdminManagers(
     if (!body.ok) return body.response;
     const parsed = parseManagerPayout(body.value, todayEastern());
     if (!parsed.ok) return validationError(parsed.fields);
+    const override = parseW9Override(body.value);
+    if (!override.ok) return validationError(override.fields);
     const floor = await ledgerFloorForWrite(db, null);
     if (!floor.ok) return validationError(floor.fields);
     const early = dateBeforeFloor(parsed.value.date, floor.floor);
     if (early) return validationError(early);
+    const manager = await getManager(db, id);
+    if (!manager) return notFound();
+    const hold = await w9HoldForManagerPayout(db, manager, parsed.value.date, parsed.value.amountCents);
+    if (hold.blocked && !override.value.override) return w9RequiredResponse(hold);
+    if (hold.blocked && override.value.override && !(await overrideTableReady(db))) {
+      return json({ error: "conflict", reason: "migration_pending" }, 409);
+    }
     try {
       const payoutId = await insertManagerPayout(db, id, parsed.value, actorId);
+      if (hold.blocked && override.value.override && override.value.reason) {
+        const logged = await logW9PayoutOverride(db, {
+          accountId: manager.account_id == null ? null : Number(manager.account_id),
+          payeeKind: "manager",
+          payeeId: id,
+          payoutKind: "manager",
+          payoutId,
+          year: hold.year,
+          ytdBeforeCents: hold.ytdPayoutsCents,
+          amountCents: hold.amountCents,
+          reason: override.value.reason,
+          createdBy: actorId,
+        });
+        if (logged === "migration_pending") return json({ error: "conflict", reason: "migration_pending" }, 409);
+      }
       const row = await getManagerPayout(db, id, payoutId);
       if (!row) return json({ error: "server_error" }, 500);
       return json({ payout: payoutJson(row) }, 201);
