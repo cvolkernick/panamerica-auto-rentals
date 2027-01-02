@@ -3,6 +3,9 @@
  * (a row in w9_forms, the same "on file" the admin W-9 list uses) before more
  * payouts can be recorded. Amounts due are unchanged; only creating a payout is held.
  *
+ * The hold checks the paid date's year and the current ET year, so dating a payout in another
+ * year does not skip the current year's $600 check.
+ *
  * YTD is paid owner payouts plus paid manager payouts for the same login account,
  * because one W-9 covers that person. Calendar year is the payment date's year
  * (paid_date / manager payout date). January 1 starts a new year at $0.
@@ -226,44 +229,34 @@ export async function w9GateStatusForAccount(
   };
 }
 
-export async function w9HoldForOwnerPayout(
-  db: PortalD1,
-  ownerId: number,
+/**
+ * The hold looks at the paid date's calendar year and at the current calendar year in ET.
+ * Owner payout dates are not limited to today, so a date in another year must not move a payout
+ * out of the current year's $600 check. The year with the larger year-to-date total decides,
+ * and that year is the one reported and logged.
+ */
+async function holdAcrossYears(
   paidDate: string,
-  amountCents: number
+  amountCents: number,
+  w9OnFile: boolean,
+  ready: boolean,
+  accountId: number | null,
+  ytdFor: (year: number) => Promise<number>,
+  now = new Date()
 ): Promise<W9PayoutHold> {
-  const year = calendarYearOf(paidDate);
-  const [w9OnFile, ytdPayoutsCents] = await Promise.all([
-    w9OnFileForAccount(db, ownerId),
-    ytdPayoutsForOwner(db, ownerId, year),
-  ]);
+  const paidYear = calendarYearOf(paidDate);
+  const currentYear = currentCalendarYear(now);
+  const years = paidYear === currentYear ? [paidYear] : [paidYear, currentYear];
+  let year = paidYear;
+  let ytdPayoutsCents = -1;
+  for (const candidate of years) {
+    const ytd = await ytdFor(candidate);
+    if (ytd > ytdPayoutsCents) {
+      ytdPayoutsCents = ytd;
+      year = candidate;
+    }
+  }
   const projectedYtdCents = ytdPayoutsCents + amountCents;
-  const ready = await w9StorageReady(db);
-  return {
-    blocked: ready && !w9OnFile && projectedYtdCents >= W9_THRESHOLD_CENTS,
-    year,
-    ytdPayoutsCents,
-    projectedYtdCents,
-    amountCents,
-    w9OnFile,
-    accountId: ownerId,
-  };
-}
-
-export async function w9HoldForManagerPayout(
-  db: PortalD1,
-  manager: ManagerRow,
-  paidDate: string,
-  amountCents: number
-): Promise<W9PayoutHold> {
-  const year = calendarYearOf(paidDate);
-  const accountId = manager.account_id == null ? null : Number(manager.account_id);
-  const [w9OnFile, ytdPayoutsCents] = await Promise.all([
-    w9OnFileForAccount(db, accountId),
-    ytdPayoutsForManager(db, manager, year),
-  ]);
-  const projectedYtdCents = ytdPayoutsCents + amountCents;
-  const ready = await w9StorageReady(db);
   return {
     blocked: ready && !w9OnFile && projectedYtdCents >= W9_THRESHOLD_CENTS,
     year,
@@ -273,6 +266,33 @@ export async function w9HoldForManagerPayout(
     w9OnFile,
     accountId,
   };
+}
+
+export async function w9HoldForOwnerPayout(
+  db: PortalD1,
+  ownerId: number,
+  paidDate: string,
+  amountCents: number
+): Promise<W9PayoutHold> {
+  const w9OnFile = await w9OnFileForAccount(db, ownerId);
+  const ready = await w9StorageReady(db);
+  return holdAcrossYears(paidDate, amountCents, w9OnFile, ready, ownerId, (year) =>
+    ytdPayoutsForOwner(db, ownerId, year)
+  );
+}
+
+export async function w9HoldForManagerPayout(
+  db: PortalD1,
+  manager: ManagerRow,
+  paidDate: string,
+  amountCents: number
+): Promise<W9PayoutHold> {
+  const accountId = manager.account_id == null ? null : Number(manager.account_id);
+  const w9OnFile = await w9OnFileForAccount(db, accountId);
+  const ready = await w9StorageReady(db);
+  return holdAcrossYears(paidDate, amountCents, w9OnFile, ready, accountId, (year) =>
+    ytdPayoutsForManager(db, manager, year)
+  );
 }
 
 export function w9RequiredResponse(hold: W9PayoutHold): Response {

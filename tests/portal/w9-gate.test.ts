@@ -346,3 +346,92 @@ describe("team API W-9 fields and payout hold", () => {
     assert.equal(managerDue.data?.ytd_payouts, 60_000);
   });
 });
+
+describe("W-9 gate uses the current ET year as well as the paid-date year", () => {
+  test("owner payout dated in another year is still held by the current year's $600", async () => {
+    const admin = envFor(PANAMERICA);
+    const ownerId = await addOwner(admin, "Date Owner", "date.owner@example.test");
+    const carId = await addCar(admin, ownerId, 6);
+    await addIncome(admin, carId, 200_000);
+    await insertOwnerPayout(admin, ownerId, carId, "2026-12-01", 60_000);
+    for (const paidDate of ["2025-12-10", "2027-01-05"]) {
+      const blocked = await call(admin, "POST", `/api/portal/admin/owners/${ownerId}/payouts`, {
+        periodMonth: "2026-11",
+        paidDate,
+        amountCents: 5_000,
+      });
+      assert.equal(blocked.status, 409, `${paidDate}: ${blocked.text}`);
+      assert.equal(blocked.data?.error, "w9_required");
+      assert.equal(blocked.data?.year, 2026);
+    }
+  });
+
+  test("team payout token cannot skip the hold with another year's paid date or override", async () => {
+    resetTeamRateLimit();
+    const admin = envFor(PANAMERICA);
+    const ownerId = await addOwner(admin, "Date Team", "date.team@example.test");
+    const carId = await addCar(admin, ownerId, 7);
+    await addIncome(admin, carId, 200_000);
+    await insertOwnerPayout(admin, ownerId, carId, "2026-12-01", 60_000);
+    const blocked = await team(admin, OPS, "POST", `/owners/${ownerId}/payouts`, {
+      periodMonth: "2026-11",
+      paidDate: "2025-12-10",
+      amountCents: 100,
+      reference: "XM-W9-BACKDATE",
+    });
+    assert.equal(blocked.status, 409, blocked.text);
+    assert.equal(blocked.data?.error, "w9_required");
+    const override = await team(admin, OPS, "POST", `/owners/${ownerId}/payouts`, {
+      periodMonth: "2026-11",
+      paidDate: "2026-12-10",
+      amountCents: 100,
+      reference: "XM-W9-OVERRIDE",
+      w9Override: true,
+      w9OverrideReason: "Team tried to override",
+    });
+    assert.equal(override.status, 400, override.text);
+  });
+
+  test("in January, a payout back-dated into last year is held when this year is already at $600", async () => {
+    unfreezeClock();
+    freezeClock("2027-01-15T17:00:00.000Z");
+    const admin = envFor(PANAMERICA);
+    const accountId = await addOwner(admin, "Jan Manager", "jan.manager@example.test");
+    const managerId = await addManager(admin, accountId, "Jan Manager");
+    await requireDb(admin)
+      .prepare(`INSERT INTO manager_payouts (manager_id, date, amount_cents, note, created_by) VALUES (?, '2027-01-10', 60000, 'seed', 1)`)
+      .bind(managerId)
+      .run();
+    const blocked = await call(admin, "POST", `/api/portal/admin/managers/${managerId}/payouts`, {
+      date: "2026-12-20",
+      amountCents: 100,
+    });
+    assert.equal(blocked.status, 409, blocked.text);
+    assert.equal(blocked.data?.error, "w9_required");
+    assert.equal(blocked.data?.year, 2027);
+    unfreezeClock();
+    freezeClock();
+  });
+
+  test("January 1 boundary is midnight ET, not midnight UTC", async () => {
+    const admin = envFor(PANAMERICA);
+    const ownerId = await addOwner(admin, "Boundary Owner", "boundary.owner@example.test");
+    const carId = await addCar(admin, ownerId, 8);
+    await insertOwnerPayout(admin, ownerId, carId, "2026-12-31", 60_000);
+    const owner = envFor("boundary.owner@example.test", requireDb(admin));
+
+    unfreezeClock();
+    freezeClock("2027-01-01T04:30:00.000Z"); // 2026-12-31 23:30 ET
+    const before = await call(owner, "GET", "/api/portal/w9-gate");
+    assert.equal(before.data?.year, 2026);
+    assert.equal(before.data?.ytdPayoutsCents, 60_000);
+
+    unfreezeClock();
+    freezeClock("2027-01-01T05:30:00.000Z"); // 2027-01-01 00:30 ET
+    const after = await call(owner, "GET", "/api/portal/w9-gate");
+    assert.equal(after.data?.year, 2027);
+    assert.equal(after.data?.ytdPayoutsCents, 0);
+    unfreezeClock();
+    freezeClock();
+  });
+});
