@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 
+import { AccountSmsAdminFacts } from "@/components/portal/account-sms-section";
 import { portalRequest } from "@/components/portal/api";
 import { InviteLinkPanel, useInviteLinks } from "@/components/portal/invite-link";
 import {
@@ -60,9 +61,15 @@ type ManagerRow = ManagerJson & {
   endingOwedCents: number;
   overpaidCents: number;
   w9Required?: boolean;
+  phone?: string | null;
+  smsOptIn?: boolean;
 };
 
-type Detail = { manager: ManagerJson; assignments: AssignmentJson[]; accrual: ManagerAccrual };
+type Detail = {
+  manager: ManagerJson & { phone?: string | null; smsOptIn?: boolean };
+  assignments: AssignmentJson[];
+  accrual: ManagerAccrual;
+};
 
 function fieldsFrom(error: PortalErrorJson | null): Record<string, string> {
   return error?.fields ?? {};
@@ -510,7 +517,10 @@ export function ManagersAdmin() {
                         {m.name}
                       </Link>
                     </td>
-                    <td className={`${td} wrap-anywhere`}>{m.accountEmail ?? "Not linked"}</td>
+                    <td className={`${td} wrap-anywhere`}>
+                      {m.accountEmail ?? "Not linked"}
+                      {m.accountId !== null ? <AccountSmsAdminFacts phone={m.phone} smsOptIn={m.smsOptIn} /> : null}
+                    </td>
                     <td className={td}>
                       {shareLabel(m.shareBps)}
                       {m.nextRate ? (
@@ -834,6 +844,7 @@ export function ManagersAdmin() {
                   /manager/. The manager view is read-only and shows only this manager&apos;s cars, for the dates they
                   managed them.
                 </p>
+                <AccountSmsAdminFacts phone={detail.manager.phone} smsOptIn={detail.manager.smsOptIn} />
                 <div>
                   <Button type="button" variant="outline" className={secondaryButton} disabled={saving} onClick={makeInvite}>
                     {inviteLinks.pendingId === detail.manager.id ? "Creating link" : "Create invite link"}

@@ -28,6 +28,7 @@ const OWNER_ID_RE = /^[1-9]\d{0,9}$/;
 export function isOwnerScopedReadPath(path: string): boolean {
   if (path === "/api/portal/session" || path === "/api/portal/cars" || path === "/api/portal/w9" || path === "/api/portal/w9-gate") return true;
   if (path === "/api/portal/account/public-name") return true;
+  if (path === "/api/portal/account/sms" || path === "/api/portal/account/sms/opt-out") return true;
   if (path.startsWith("/api/portal/fleet/")) return true;
   if (path.startsWith("/api/portal/owner/")) return true;
   if (/^\/api\/portal\/cars\/[1-9]\d*(\/(detail|statement|report|archive|expenses|listing|my-costs(\/.*)?)?)?$/.test(path)) return true;

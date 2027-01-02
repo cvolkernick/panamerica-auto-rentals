@@ -9,6 +9,7 @@
  * the same managerAccrual / buildManagerBalances / managerPayoutDue path the admin
  * and manager UIs use. No writes, no emails, no bank or account numbers.
  */
+import { readAccountSmsAdmin, teamSmsJson } from "./account-sms";
 import type { PortalD1 } from "./d1";
 import { json, validationError } from "./http";
 import { currentMonthEastern, monthBounds, todayEastern } from "./ledger";
@@ -297,6 +298,17 @@ export async function routeTeamManagerLedger(
 
   if (one) {
     const loaded = await moneyForOne(db, manager);
+    const sms =
+      manager.account_id == null
+        ? teamSmsJson({
+            phone: null,
+            smsOptIn: false,
+            smsOptInAt: null,
+            smsOptOutAt: null,
+            smsConsentVersion: null,
+            smsConsentSource: null,
+          })
+        : teamSmsJson(await readAccountSmsAdmin(db, Number(manager.account_id)));
     return json({
       manager: {
         id,
@@ -304,6 +316,7 @@ export async function routeTeamManagerLedger(
         active: true,
         balanceOwedCents: loaded.money.balanceOwedCents,
         endingOwedCents: loaded.money.endingOwedCents,
+        ...sms,
         ...(await w9TeamFieldsForManager(db, manager)),
       },
     });

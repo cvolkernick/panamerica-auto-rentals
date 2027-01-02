@@ -10,6 +10,7 @@ import { PortalRoleSwitcher } from "@/components/portal/role-switcher";
 import { MaintenanceManagerSummary } from "@/components/portal/maintenance/maintenance-manager-summary";
 import { MaintenancePanel } from "@/components/portal/maintenance/maintenance-panel";
 import { W9GateBanner } from "@/components/portal/w9-gate-banner";
+import { AccountSmsSection } from "@/components/portal/account-sms-section";
 import { W9Section } from "@/components/portal/w9-section";
 import { PortalLogin, PortalLogout, PortalNotice, PortalShell } from "@/components/portal/ui";
 import { sessionRoleFlags } from "@/lib/portal/destinations";
@@ -493,6 +494,7 @@ export function ManagerPortal() {
           ))}
         </ul>
       )}
+      <AccountSmsSection />
       <W9Section />
     </PortalShell>
   );

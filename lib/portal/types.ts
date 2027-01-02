@@ -142,7 +142,15 @@ export type OwnerCarJson = CarJson & {
 
 /** Every role that applies to the signed-in account. Owner and manager can both be true. */
 /** Admin owners list row: the account plus its owner and manager roles (admin-only JSON). */
-export type AdminAccountJson = OwnerJson & { roles?: { owner: boolean; manager: boolean } };
+export type AdminAccountJson = OwnerJson & {
+  roles?: { owner: boolean; manager: boolean };
+  phone?: string | null;
+  smsOptIn?: boolean;
+  smsOptInAt?: string | null;
+  smsOptOutAt?: string | null;
+  smsConsentVersion?: string | null;
+  smsConsentSource?: string | null;
+};
 
 export type SessionRoles = {
   roles: { admin: boolean; owner: boolean; manager: boolean };

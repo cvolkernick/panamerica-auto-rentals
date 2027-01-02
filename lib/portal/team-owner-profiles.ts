@@ -5,12 +5,12 @@
  *   PATCH /api/portal/team/owners/:id    rename an owner ({ name })
  *   POST  /api/portal/team/owners        create an owner (team-create.ts)
  *
- * Profile fields: id, name, email (read-only), createdAt, plus w9_required and ytd_payouts (cents) so a
- * payout agent can see the W-9 hold. Never password_hash, admin or role flags, public-name settings,
- * payout rows, bank, tax IDs or W-9 form data. The only editable field is name, validated with the
- * same rule as the admin owner PATCH (trimmed, inner whitespace collapsed, 1-120 characters). Any other key
- * in the PATCH body is refused with 400, so email (the sign-in identity), roles and financial fields cannot
- * be touched here.
+ * Profile fields: id, name, email (read-only), createdAt, phone and SMS consent (read-only), plus
+ * w9_required and ytd_payouts (cents) so a payout agent can see the W-9 hold. Never password_hash,
+ * admin or role flags, public-name settings, payout rows, bank, tax IDs or W-9 form data. The only
+ * editable field is name, validated with the same rule as the admin owner PATCH (trimmed, inner
+ * whitespace collapsed, 1-120 characters). Any other key in the PATCH body is refused with 400, so
+ * email, phone, SMS consent, roles and financial fields cannot be touched here.
  *
  * Scope: only the full team token reaches these routes. Read and expense tokens get 403 owner_profile_scope;
  * the payout and ops payout tokens are refused earlier in authorize() with 403 payout_token_scope, exactly as
@@ -19,6 +19,7 @@
  * Audit: team_write_log cannot record these writes without a migration (its action CHECK has no owner action
  * and car_id is NOT NULL with a FK to cars), so no log row is written and no schema changes.
  */
+import { listAccountSmsAdmin, readAccountSmsAdmin, teamSmsJson } from "./account-sms";
 import { getOwnerById, listOwners, type OwnerRow } from "./db";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
@@ -40,12 +41,20 @@ function methodNotAllowed(allow: string): Response {
   return json({ error: "method_not_allowed" }, 405, { allow });
 }
 
-export function ownerProfileJson(row: OwnerRow) {
+export function ownerProfileJson(row: OwnerRow, sms?: ReturnType<typeof teamSmsJson>) {
   return {
     id: Number(row.id),
     name: row.name,
     email: row.email.trim().toLowerCase(),
     createdAt: row.created_at,
+    ...(sms ?? {
+      phone: null,
+      smsOptIn: false,
+      smsOptInAt: null,
+      smsOptOutAt: null,
+      smsConsentVersion: null,
+      smsConsentSource: null,
+    }),
   };
 }
 
@@ -90,10 +99,25 @@ export async function handleTeamOwnerProfiles(
   if (match[1] === undefined) {
     if (method === "POST") return createTeamOwner(request, db);
     if (method !== "GET") return methodNotAllowed("GET, POST");
-    const owners = await listOwners(db);
+    const [owners, sms] = await Promise.all([listOwners(db), listAccountSmsAdmin(db)]);
     const rows = [];
     for (const row of owners) {
-      rows.push({ ...ownerProfileJson(row), ...(await w9TeamFieldsForOwner(db, Number(row.id))) });
+      rows.push({
+        ...ownerProfileJson(
+          row,
+          teamSmsJson(
+            sms.get(Number(row.id)) ?? {
+              phone: null,
+              smsOptIn: false,
+              smsOptInAt: null,
+              smsOptOutAt: null,
+              smsConsentVersion: null,
+              smsConsentSource: null,
+            }
+          )
+        ),
+        ...(await w9TeamFieldsForOwner(db, Number(row.id))),
+      });
     }
     return json({ owners: rows });
   }
@@ -102,7 +126,12 @@ export async function handleTeamOwnerProfiles(
   if (method === "GET") {
     const row = await getOwnerById(db, id);
     if (!row) return notFound();
-    return json({ owner: { ...ownerProfileJson(row), ...(await w9TeamFieldsForOwner(db, id)) } });
+    return json({
+      owner: {
+        ...ownerProfileJson(row, teamSmsJson(await readAccountSmsAdmin(db, id))),
+        ...(await w9TeamFieldsForOwner(db, id)),
+      },
+    });
   }
   if (method === "PATCH") {
     const existing = await getOwnerById(db, id);
@@ -114,7 +143,7 @@ export async function handleTeamOwnerProfiles(
     await db.prepare(`UPDATE owners SET name = ? WHERE id = ?`).bind(parsed.name, id).run();
     const row = await getOwnerById(db, id);
     if (!row) return notFound();
-    return json({ owner: ownerProfileJson(row) });
+    return json({ owner: ownerProfileJson(row, teamSmsJson(await readAccountSmsAdmin(db, id))) });
   }
   return methodNotAllowed("GET, PATCH");
 }

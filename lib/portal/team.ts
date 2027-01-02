@@ -47,15 +47,16 @@
  *   /fleet-availability/bookings lists stored rows (full or read token). No renter data is stored or returned.
  * - Owner create (team-create.ts): POST /owners { name, email, promoFirstMonth? }. Full token only.
  * - Owner profiles (team-owner-profiles.ts): GET /owners, GET /owners/:id, PATCH /owners/:id { name }. Full token
- *   only; read and expense tokens get 403 owner_profile_scope. Returns id, name, email (read-only) and createdAt;
- *   only name is editable. Payout routes under /owners/:id/ stay payout-token only.
+ *   only; read and expense tokens get 403 owner_profile_scope. Returns id, name, email (read-only), createdAt,
+ *   and phone plus SMS consent (read-only). Only name is editable. Payout routes under /owners/:id/ stay payout-token only.
  * - Vehicle connection monitoring (integrations/team.ts): GET /cars/:id/telemetry, full team token only.
  * - Managers: read-only lookup of which manager runs each car today (name, since,
  *   contact_ref "manager:<id>", portal-account flag) and owner_type company/client.
  *   No owner names, no emails, no phone numbers.
- *   GET /managers lists managers and open assignments (no balances). GET /managers/:id,
- *   GET /managers/:id/ledger and GET /managers/:id/payout-due are read-only manager money
- *   routes for the full and read tokens only. No bank or account numbers.
+ *   GET /managers lists managers and open assignments (no balances, no phone). GET /managers/:id
+ *   adds phone and SMS consent from the linked portal account (read-only). GET /managers/:id/ledger
+ *   and GET /managers/:id/payout-due are read-only manager money routes for the full and read
+ *   tokens only. No bank or account numbers.
  *   GET /managers/:id/splits is the dated share history (full or read token). Expense tokens
  *   403 manager_money_scope. This route does not write.
  * The management fee, carry-forward, and payout-due figures are computed by the

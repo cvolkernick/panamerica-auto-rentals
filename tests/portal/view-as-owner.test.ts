@@ -35,7 +35,9 @@ function ownerReads(fx: Fixture): string[] {
     "/api/portal/cars/" + a1 + "/my-costs?month=" + MONTH,
     "/api/portal/cars/" + a1 + "/listing",
     "/api/portal/account/public-name",
+    "/api/portal/account/sms",
     "/api/portal/w9",
+    "/api/portal/w9-gate",
     "/api/portal/owner/maintenance-approvals",
   ];
 }
@@ -150,6 +152,8 @@ describe("admin View as owner: API isolation", () => {
       ["DELETE", "/api/portal/cars/" + a1 + "/listing", undefined],
       ["POST", "/api/portal/cars/" + a1 + "/my-costs", { label: "x" }],
       ["PUT", "/api/portal/account/public-name", { name: "Changed" }],
+      ["PUT", "/api/portal/account/sms", { phone: "3055550100" }],
+      ["POST", "/api/portal/account/sms/opt-out", {}],
       ["PUT", "/api/portal/w9", {}],
     ];
     for (const [method, path, body] of writes) {
@@ -221,6 +225,7 @@ describe("admin View as owner: client helpers", () => {
       "app/owner/purchase-price.tsx",
       "app/owner/vehicle/make-me-sell.tsx",
       "components/portal/public-name-section.tsx",
+      "components/portal/account-sms-section.tsx",
       "components/portal/w9-section.tsx",
       "components/portal/my-costs.tsx",
       "components/portal/owner-maintenance-approvals.tsx",

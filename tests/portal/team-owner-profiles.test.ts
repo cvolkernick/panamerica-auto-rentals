@@ -61,8 +61,32 @@ async function setup() {
   return env;
 }
 
-const PROFILE_KEYS = ["createdAt", "email", "id", "name", "w9_required", "ytd_payouts"];
-const PATCH_KEYS = ["createdAt", "email", "id", "name"];
+const PROFILE_KEYS = [
+  "createdAt",
+  "email",
+  "id",
+  "name",
+  "phone",
+  "smsConsentSource",
+  "smsConsentVersion",
+  "smsOptIn",
+  "smsOptInAt",
+  "smsOptOutAt",
+  "w9_required",
+  "ytd_payouts",
+];
+const PATCH_KEYS = [
+  "createdAt",
+  "email",
+  "id",
+  "name",
+  "phone",
+  "smsConsentSource",
+  "smsConsentVersion",
+  "smsOptIn",
+  "smsOptInAt",
+  "smsOptOutAt",
+];
 
 beforeEach(() => resetTeamRateLimit());
 
@@ -131,6 +155,7 @@ describe("team owner profiles (full team token)", () => {
       "email", "password", "password_hash", "passwordHash", "isAdmin", "storedAdmin", "is_admin", "owner_role",
       "ownerRole", "roles", "public_display_name", "publicDisplayName", "bank", "bankAccount", "routingNumber",
       "payout", "payoutMethod", "taxId", "ssn", "w9", "token",
+      "phone", "smsOptIn", "sms_opt_in", "smsOptInAt", "smsConsentVersion", "smsConsentSource",
     ];
     for (const key of forbidden) {
       for (const body of [{ [key]: "x" }, { name: "Changed", [key]: "x" }]) {
