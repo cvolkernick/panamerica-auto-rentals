@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- JSON response bodies in tests */
 import assert from "node:assert/strict";
-import { beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, mock, test } from "node:test";
 
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
@@ -85,6 +85,17 @@ async function assignments(env: PortalEnv, carId: number) {
   return result.results;
 }
 
+// Existing fixtures were written on their start day; only these setup calls move the clock back.
+async function teamOnPastDay(day: string, ...args: Parameters<typeof team>): ReturnType<typeof team> {
+  mock.timers.enable({ apis: ["Date"], now: new Date(day + "T17:00:00Z") });
+  try {
+    return await team(...args);
+  } finally {
+    mock.timers.reset();
+    resetTeamRateLimit();
+  }
+}
+
 beforeEach(() => resetTeamRateLimit());
 
 describe("team connector car-manager assignment", async () => {
@@ -131,7 +142,7 @@ describe("team connector car-manager assignment", async () => {
 
   test("lists managers with assigned cars, and assignments per manager and per car (full and read)", async () => {
     const { env, carA, carB, ariel, ben } = await fleet();
-    assert.equal((await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: past } })).status, 201);
+    assert.equal((await teamOnPastDay(past, env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: past } })).status, 201);
 
     for (const token of [FULL, READ, EXPENSE]) {
       const list = await team(env, "GET", "/managers", { token });
@@ -170,7 +181,7 @@ describe("team connector car-manager assignment", async () => {
 
   test("assigns, is idempotent for the same manager, reassigns by closing the window, and logs each change", async () => {
     const { env, carA, ariel, ben } = await fleet();
-    const assigned = await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: past } });
+    const assigned = await teamOnPastDay(past, env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: past } });
     assert.equal(assigned.status, 201, assigned.text);
     assert.equal(assigned.data?.changed, true);
     assert.equal(assigned.data?.current.managerId, ariel);
@@ -193,7 +204,7 @@ describe("team connector car-manager assignment", async () => {
     assert.equal((await assignments(env, carA)).length, 1);
 
     // Same-day reassign is refused by the window rule (end_date must be after start_date).
-    const sameDay = await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: ben, startDate: past } });
+    const sameDay = await teamOnPastDay(past, env, "POST", `/cars/${carA}/manager`, { body: { managerId: ben, startDate: past } });
     assert.equal(sameDay.status, 400, sameDay.text);
 
     const moved = await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: ben } });
@@ -221,7 +232,7 @@ describe("team connector car-manager assignment", async () => {
     const missing = await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: 9999 } });
     assert.equal(missing.status, 400, missing.text);
     assert.ok(missing.data?.fields.managerId);
-    const floor = await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: addDays(past, -1) } });
+    const floor = await teamOnPastDay(addDays(past, -1), env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: addDays(past, -1) } });
     assert.equal(floor.status, 400, floor.text);
     const norate = await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: noRate } });
     assert.equal(norate.status, 400, norate.text);
@@ -232,7 +243,7 @@ describe("team connector car-manager assignment", async () => {
 
   test("unassigns by closing the open window, keeps history, is idempotent, and logs", async () => {
     const { env, carA, carB, ariel } = await fleet();
-    await team(env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: past } });
+    await teamOnPastDay(past, env, "POST", `/cars/${carA}/manager`, { body: { managerId: ariel, startDate: past } });
 
     const read = await team(env, "DELETE", `/cars/${carA}/manager`, { token: READ });
     assert.equal(read.status, 403);

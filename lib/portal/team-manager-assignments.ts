@@ -17,6 +17,7 @@
  * No manager emails, owner names or share rates are returned.
  */
 import { carIsRetired, guardConflictCode, managerChangeStatements } from "./car-history";
+import { backdateRefusal } from "./team-manager-setup";
 import type { PortalD1 } from "./d1";
 import { json, readJson, validationError } from "./http";
 import { todayEastern } from "./ledger";
@@ -167,6 +168,8 @@ async function changeManager(
   const start = startDateOf(startRaw);
   if (!start.ok) return start.response;
   const startDate = start.value;
+  const backdated = backdateRefusal("startDate", startDate);
+  if (backdated) return backdated;
 
   const before = await listAssignmentsForCar(db, carId);
   const open = before.find((row) => row.end_date === null) ?? null;

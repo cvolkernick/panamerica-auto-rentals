@@ -16,8 +16,8 @@
  *   GET   /api/portal/team/managers/:id/assignments
  *         already served by team-manager-assignments.ts.
  *
- * Split writes stay admin-only. A start_date before today in Eastern time returns a
- * warning: accrual is recomputed from the assignment windows at the existing split.
+ * Split writes stay admin-only. Dates before today in Eastern time are refused with 409
+ * backdate_not_allowed: backdating is admin-only.
  */
 import { carIsRetired, guardConflictCode, MANAGER_ROUTE_REASON, managerChangeStatements, openSegment } from "./car-history";
 import { getCarById } from "./db";
@@ -114,14 +114,16 @@ function positiveId(raw: unknown): number | null {
   return null;
 }
 
-function retroactiveWarning(startDate: string): string | null {
+/** Team tokens may only assign or end manager windows from today (America/New_York) onward. */
+export function backdateRefusal(field: string, date: string): Response | null {
   const today = todayEastern();
-  if (startDate >= today) return null;
-  return (
-    `start_date ${startDate} is before today (${today}). ` +
-    "Manager share for trips already in this window is recomputed at the manager's existing split. " +
-    "Owner statements and owner payouts are unchanged. A manager month locked at the amount paid stays locked, " +
-    "and the difference carries into the next month."
+  if (date >= today) return null;
+  const message =
+    "Backdating manager assignments is admin-only. " +
+    field + " " + date + " is before today (" + today + ", America/New_York). Use today or a later date. Nothing was saved.";
+  return json(
+    { error: "backdate_not_allowed", reason: "backdate_not_allowed", message, detail: message, fields: { [field]: message } },
+    409
   );
 }
 
@@ -377,6 +379,8 @@ async function assignCar(request: Request, db: PortalD1, managerId: number, agen
   if (carId === null) return validationError({ car_id: "Choose a car id." });
   if (!isRealDate(value.start_date)) return validationError({ start_date: "Use a real date as YYYY-MM-DD." });
   const startDate = value.start_date;
+  const backdated = backdateRefusal("start_date", startDate);
+  if (backdated) return backdated;
   let endDate: string | null = null;
   if (value.end_date !== undefined && value.end_date !== null && value.end_date !== "") {
     if (!isRealDate(value.end_date)) return validationError({ end_date: "Use a real date as YYYY-MM-DD." });
@@ -469,6 +473,8 @@ async function assignCar(request: Request, db: PortalD1, managerId: number, agen
       )
   );
 
+  const lateStart = backdateRefusal("start_date", startDate);
+  if (lateStart) return lateStart;
   try {
     await db.batch(statements);
   } catch (error) {
@@ -482,12 +488,10 @@ async function assignCar(request: Request, db: PortalD1, managerId: number, agen
   const saved = await loadAssignment(db, carId, managerId, startDate);
   if (!saved) return json({ error: "server_error" }, 500);
 
-  const warning = retroactiveWarning(startDate);
   return json(
     {
       assignment: assignmentPayload(saved),
       writeLogId: await latestLogId(db, "manager_assignment.create", Number(saved.id)),
-      ...(warning ? { warning } : {}),
     },
     201
   );
@@ -513,6 +517,8 @@ async function endAssignment(
   if (extra.length > 0) return validationError({ body: `Unknown field: ${extra[0]}.` });
   if (!isRealDate(value.end_date)) return validationError({ end_date: "Use a real date as YYYY-MM-DD." });
   const endDate = value.end_date;
+  const backdated = backdateRefusal("end_date", endDate);
+  if (backdated) return backdated;
 
   const located = await db
     .prepare(`SELECT car_id FROM car_manager_assignments WHERE id = ? AND manager_id = ?`)
@@ -551,6 +557,8 @@ async function endAssignment(
     before: assignmentPayload(row),
     after: { ...assignmentPayload(row), end_date: endDate, open: false },
   });
+  const lateEnd = backdateRefusal("end_date", endDate);
+  if (lateEnd) return lateEnd;
   try {
     const guarded: PortalD1 = {
       prepare: (query: string) => db.prepare(query),

@@ -1,10 +1,9 @@
 /* eslint-disable @typescript-eslint/no-explicit-any -- JSON response bodies in tests */
 import assert from "node:assert/strict";
-import { beforeEach, describe, test } from "node:test";
+import { beforeEach, describe, test, type TestContext } from "node:test";
 
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
-import { currentMonthEastern, todayEastern } from "../../lib/portal/ledger";
 import { resetTeamRateLimit } from "../../lib/portal/team";
 import { createMemoryD1 } from "./memory-d1";
 import { call, devEnv, PANAMERICA, requireDb } from "./support";
@@ -72,6 +71,18 @@ async function seedRate(env: PortalEnv, managerId: number, bps = 1000, from = "2
 }
 
 beforeEach(() => resetTeamRateLimit());
+
+/** Existing window tests use November/December 2026 fixtures, written as of November 1, 2026. */
+function fixtureTest(name: string, fn: (t: TestContext) => Promise<void>) {
+  test(name, async (t) => {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2026-11-01T17:00:00Z") });
+    try {
+      await fn(t);
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+}
 
 describe("team connector manager setup", () => {
   test("full token creates a name-only manager; other tokens and a missing agent name are refused", async () => {
@@ -143,7 +154,7 @@ describe("team connector manager setup", () => {
     assert.equal(Number(managers?.n), 1);
   });
 
-  test("assignment reuses the admin window rules, rejects overlap, ends with PATCH, and logs each write", async () => {
+  fixtureTest("assignment reuses the admin window rules, rejects overlap, ends with PATCH, and logs each write", async () => {
     const env = envWith();
     const carId = await seedCar(env, 1);
     const ariel = await team(env, "POST", "/managers", { body: { name: "Ariel Setup" } });
@@ -173,7 +184,7 @@ describe("team connector manager setup", () => {
     assert.equal(assigned.status, 201, assigned.text);
     assert.equal(assigned.data?.assignment.manager_id, arielId);
     assert.equal(assigned.data?.assignment.end_date, null);
-    assert.match(String(assigned.data?.warning), /before today/);
+    assert.equal(assigned.data?.warning, undefined);
 
     const listed = await team(env, "GET", `/managers/${arielId}/assignments`, { token: READ });
     assert.equal(listed.status, 200, listed.text);
@@ -220,7 +231,7 @@ describe("team connector manager setup", () => {
     );
   });
 
-  test("a start date before the current month warns and recomputes manager share without changing the owner statement", async () => {
+  test("a team backdated start is refused; an admin backdated start recomputes manager share without changing the owner statement", async () => {
     const env = envWith();
     const carId = await seedCar(env, 2);
     const created = await team(env, "POST", "/managers", { body: { name: "Retro Manager" } });
@@ -243,14 +254,20 @@ describe("team connector manager setup", () => {
     const ledgerBefore = await team(env, "GET", `/managers/${managerId}/ledger`);
     assert.equal(ledgerBefore.data?.entries?.length ?? 0, 0);
 
-    const assigned = await team(env, "POST", `/managers/${managerId}/assignments`, {
+    const refused = await team(env, "POST", "/managers/" + managerId + "/assignments", {
       body: { car_id: carId, start_date: "2026-11-01" },
     });
+    assert.equal(refused.status, 409, refused.text);
+    assert.equal(refused.data?.error, "backdate_not_allowed");
+    const unchanged = await team(env, "GET", "/managers/" + managerId + "/payout-due");
+    assert.equal(unchanged.data?.amountDueCents, 0);
+
+    // Backdating remains available to portal admins.
+    const assigned = await call(env, "POST", "/api/portal/admin/cars/" + carId + "/managers", {
+      managerId,
+      startDate: "2026-11-01",
+    });
     assert.equal(assigned.status, 201, assigned.text);
-    assert.equal(typeof assigned.data?.warning, "string");
-    assert.match(assigned.data.warning, /before today/);
-    assert.match(assigned.data.warning, new RegExp(todayEastern()));
-    assert.ok("2026-11-01" < `${currentMonthEastern()}-01`);
 
     const statementAfter = await team(env, "GET", `/cars/${carId}/statement?month=2026-11`);
     assert.equal(statementAfter.status, 200, statementAfter.text);
@@ -322,7 +339,7 @@ describe("team connector manager setup", () => {
     return [ids[0], ids[1]];
   }
 
-  test("bounded assignments record both the start and the end in car history", async () => {
+  fixtureTest("bounded assignments record both the start and the end in car history", async () => {
     const env = envWith();
     const db = requireDb(env);
     const [a, b] = await setupTwoManagers(env);
@@ -363,7 +380,7 @@ describe("team connector manager setup", () => {
     assert.deepEqual({ ...recorded }, { start_date: "2026-11-05", end_date: "2026-11-10" });
   });
 
-  test("concurrent assignment and end writes roll back when the car changed", async () => {
+  fixtureTest("concurrent assignment and end writes roll back when the car changed", async () => {
     const env = envWith();
     const db: any = requireDb(env);
     const [a, b] = await setupTwoManagers(env);
@@ -418,7 +435,7 @@ describe("team connector manager setup", () => {
     assert.equal(ended.end_date, "2026-12-10");
   });
 
-  test("an earlier day in the current month warns; today and future dates do not", async (t) => {
+  test("an earlier day in the current month is refused; today and future dates are allowed", async (t) => {
     const env = envWith();
     const [a] = await setupTwoManagers(env);
     const cars = [await seedCar(env, 1), await seedCar(env, 2), await seedCar(env, 3)];
@@ -429,16 +446,20 @@ describe("team connector manager setup", () => {
         const result = await team(env, "POST", "/managers/" + a + "/assignments", {
           body: { car_id: cars[i], start_date: dates[i] },
         });
-        assert.equal(result.status, 201, result.text);
-        if (i === 0) assert.match(String(result.data.warning), /before today \(2027-01-15\)/);
-        else assert.equal(result.data.warning, undefined);
+        if (i === 0) {
+          assert.equal(result.status, 409, result.text);
+          assert.equal(result.data.error, "backdate_not_allowed");
+        } else {
+          assert.equal(result.status, 201, result.text);
+          assert.equal(result.data.warning, undefined);
+        }
       }
     } finally {
       t.mock.timers.reset();
     }
   });
 
-  test("a failed audit insert rolls back manager creation, assignment and ending", async () => {
+  fixtureTest("a failed audit insert rolls back manager creation, assignment and ending", async () => {
     const memory = createMemoryD1();
     const env = envWith(memory);
     const [a, b] = await setupTwoManagers(env);
@@ -464,6 +485,138 @@ describe("team connector manager setup", () => {
       body: { end_date: "2026-12-15" },
     }).catch(() => null);
     assert.equal(await snapshot(), before);
+  });
+
+  test("team routes reject yesterday and past end dates without writing, and allow today and future dates", async (t) => {
+    const env = envWith();
+    const db = requireDb(env);
+    const [a, b] = await setupTwoManagers(env);
+    const cars = [await seedCar(env, 1), await seedCar(env, 2), await seedCar(env, 3)];
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-01-10T17:00:00Z") });
+    try {
+      const existing = await team(env, "POST", "/managers/" + a + "/assignments", {
+        body: { car_id: cars[2], start_date: "2027-01-10" },
+      });
+      assert.equal(existing.status, 201, existing.text);
+      t.mock.timers.setTime(new Date("2027-01-15T17:00:00Z").getTime());
+
+      const snapshot = async () => {
+        const tables = await db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all<{ name: string }>();
+        const out: Record<string, unknown> = {};
+        for (const { name } of tables.results) {
+          out[name] = (await db.prepare('SELECT * FROM "' + name + '"').all()).results;
+        }
+        return JSON.stringify(out);
+      };
+      const before = await snapshot();
+      const rejects = [
+        await team(env, "POST", "/managers/" + a + "/assignments", { body: { car_id: cars[0], start_date: "2027-01-14" } }),
+        await team(env, "POST", "/managers/" + a + "/assignments", {
+          body: { car_id: cars[0], start_date: "2027-01-14", end_date: "2027-01-20" },
+        }),
+        await team(env, "PATCH", "/managers/" + a + "/assignments/" + existing.data.assignment.id, {
+          body: { end_date: "2027-01-14" },
+        }),
+        await team(env, "POST", "/cars/" + cars[2] + "/manager", { body: { managerId: b, startDate: "2027-01-14" } }),
+        await team(env, "DELETE", "/cars/" + cars[2] + "/manager", { body: { startDate: "2027-01-14" } }),
+        await team(env, "DELETE", "/cars/" + cars[2] + "/manager?startDate=2027-01-14"),
+      ];
+      for (const result of rejects) {
+        assert.equal(result.status, 409, result.text);
+        assert.equal(result.data?.error, "backdate_not_allowed");
+        assert.equal(result.data?.reason, "backdate_not_allowed");
+        assert.match(String(result.data?.message), /admin-only/);
+      }
+      assert.equal(await snapshot(), before);
+
+      const today = await team(env, "POST", "/managers/" + a + "/assignments", {
+        body: { car_id: cars[0], start_date: "2027-01-15" },
+      });
+      assert.equal(today.status, 201, today.text);
+      assert.equal(today.data?.warning, undefined);
+
+      const future = await team(env, "PATCH", "/managers/" + a + "/assignments/" + today.data.assignment.id, {
+        body: { end_date: "2027-01-20" },
+      });
+      assert.equal(future.status, 200, future.text);
+      assert.equal(future.data?.assignment.end_date, "2027-01-20");
+
+      const endToday = await team(env, "PATCH", "/managers/" + a + "/assignments/" + existing.data.assignment.id, {
+        body: { end_date: "2027-01-15" },
+      });
+      assert.equal(endToday.status, 200, endToday.text);
+      assert.equal(endToday.data?.assignment.end_date, "2027-01-15");
+
+      const legacy = await team(env, "POST", "/cars/" + cars[1] + "/manager", { body: { managerId: b, startDate: "2027-01-15" } });
+      assert.equal(legacy.status, 201, legacy.text);
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+
+  test("backdating is decided by midnight in America/New_York, in winter and summer", async (t) => {
+    const env = envWith();
+    const db = requireDb(env);
+    const [a] = await setupTwoManagers(env);
+    const cars: number[] = [];
+    for (let i = 1; i <= 8; i++) cars.push(await seedCar(env, i));
+    let next = 0;
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-01-16T04:59:59Z") });
+    try {
+      const cases = [
+        // Winter: midnight ET is 05:00 UTC the next day.
+        { before: "2027-01-16T04:59:59Z", after: "2027-01-16T05:00:00Z", day: "2027-01-15", previous: "2027-01-01" },
+        // Summer: midnight ET is 04:00 UTC the next day.
+        { before: "2027-07-16T03:59:59Z", after: "2027-07-16T04:00:00Z", day: "2027-07-15", previous: "2027-07-01" },
+      ];
+      for (const c of cases) {
+        t.mock.timers.setTime(new Date(c.previous + "T17:00:00Z").getTime());
+        const ends: number[] = [];
+        for (let i = 0; i < 2; i++) {
+          const created = await team(env, "POST", "/managers/" + a + "/assignments", {
+            body: { car_id: cars[next++], start_date: c.previous },
+          });
+          assert.equal(created.status, 201, created.text);
+          ends.push(created.data.assignment.id);
+        }
+
+        t.mock.timers.setTime(new Date(c.before).getTime());
+        const startBefore = await team(env, "POST", "/managers/" + a + "/assignments", {
+          body: { car_id: cars[next++], start_date: c.day },
+        });
+        assert.equal(startBefore.status, 201, startBefore.text);
+        const endBefore = await team(env, "PATCH", "/managers/" + a + "/assignments/" + ends[0], { body: { end_date: c.day } });
+        assert.equal(endBefore.status, 200, endBefore.text);
+
+        t.mock.timers.setTime(new Date(c.after).getTime());
+        const counts = async () => {
+          const out: number[] = [];
+          for (const table of ["car_manager_assignments", "car_assignment_history", "team_write_log"]) {
+            const row = await db.prepare("SELECT COUNT(*) AS n FROM " + table).first<{ n: number }>();
+            out.push(Number(row?.n));
+          }
+          return out;
+        };
+        const beforeCounts = await counts();
+        const startAfter = await team(env, "POST", "/managers/" + a + "/assignments", {
+          body: { car_id: cars[next++], start_date: c.day },
+        });
+        assert.equal(startAfter.status, 409, startAfter.text);
+        assert.equal(startAfter.data?.error, "backdate_not_allowed");
+        const endAfter = await team(env, "PATCH", "/managers/" + a + "/assignments/" + ends[1], { body: { end_date: c.day } });
+        assert.equal(endAfter.status, 409, endAfter.text);
+        assert.equal(endAfter.data?.error, "backdate_not_allowed");
+        assert.deepEqual(await counts(), beforeCounts);
+        const stillOpen = await db.prepare("SELECT end_date FROM car_manager_assignments WHERE id = ?").bind(ends[1]).first<{ end_date: string | null }>();
+        assert.equal(stillOpen?.end_date, null);
+
+        const nextDay = c.day.slice(0, 8) + "16";
+        const allowed = await team(env, "PATCH", "/managers/" + a + "/assignments/" + ends[1], { body: { end_date: nextDay } });
+        assert.equal(allowed.status, 200, allowed.text);
+      }
+    } finally {
+      t.mock.timers.reset();
+    }
   });
 
 });

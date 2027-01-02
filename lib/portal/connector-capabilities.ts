@@ -171,12 +171,12 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_assign_car_manager",
     access: "write",
-    summary: "Full token: assign a manager to a car or move the car to another manager (same window rules as admin).",
+    summary: "Full token: assign a manager to a car or move the car to another manager (same window rules as admin). Start date must be today (America/New_York) or later; backdating is admin-only.",
   },
   {
     name: "panam_unassign_car_manager",
     access: "write",
-    summary: "Full token: unassign a car's manager by closing the open window. History is kept.",
+    summary: "Full token: unassign a car's manager by closing the open window today (America/New_York) or later. Backdating is admin-only. History is kept.",
   },
   {
     name: "panam_create_manager",
@@ -186,12 +186,12 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   {
     name: "panam_assign_manager_car",
     access: "write",
-    summary: "Full token: assign a car to a manager with a start date and optional end date. Same overlap rules as admin. A past start date returns a warning.",
+    summary: "Full token: assign a car to a manager with a start date and optional end date. Same window rules as admin. The start date must be today (America/New_York) or later; backdating is admin-only.",
   },
   {
     name: "panam_end_manager_assignment",
     access: "write",
-    summary: "Full token: end an open manager assignment on an exclusive end date. History is kept.",
+    summary: "Full token: end an open manager assignment on an exclusive end date, today (America/New_York) or later. Backdating is admin-only. History is kept.",
   },
   {
     name: "panam_list_manager_splits",

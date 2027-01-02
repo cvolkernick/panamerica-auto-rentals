@@ -59,8 +59,8 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 | GET | `/managers/assignments` | read-only; the same item for every car, in car-id order |
 | GET | `/managers/:id/splits` | read-only; full or read token; dated split history (`rate` basis points, `effectiveDate`, `createdAt`, `actor`, `note`). `note` is always null. Expense token: `403 manager_money_scope`. Payout tokens: `403 payout_token_scope`. |
 | POST | `/managers` | full token only: `{ name, email?, phone? }`. Same name rules as admin. Optional contact only. Does not create a login, invite, or send email, and does not set a split. |
-| POST | `/managers/:id/assignments` | full token only: `{ car_id, start_date, end_date? }`. Same window rules as admin (`planAssignment`). A `start_date` before today (Eastern) returns `warning`. |
-| PATCH | `/managers/:id/assignments/:assignmentId` | full token only: `{ end_date }` ends an open assignment. History is kept. |
+| POST | `/managers/:id/assignments` | full token only: `{ car_id, start_date, end_date? }`. Same window rules as admin (`planAssignment`). The start date must be today (America/New_York) or later; backdating is admin-only (409 `backdate_not_allowed`). |
+| PATCH | `/managers/:id/assignments/:assignmentId` | full token only: `{ end_date }` ends an open assignment today (America/New_York) or later. Backdating is admin-only (409 `backdate_not_allowed`). History is kept. |
 | GET | `/managers/:id/assignments` | already exists: one manager's assignment history. |
 | GET | `/business-financials` | read-only; full and read tokens only (scope `business_financials:read`). See [Business financials](#business-financials-read-only) |
 | POST | `/business-expenses` | full token only: add one business operating expense. JSON, or multipart `data` + optional receipt `file`. |
@@ -78,7 +78,9 @@ Server side of the car connector MCP (`tools/car-connector-mcp`). See that READM
 
 `POST /managers/:id/assignments` uses `planAssignment`, the first-rate floor, and the retired-car check from the admin car-manager route. A start on or before the current manager's start is refused. A later start closes the current window, same as admin reassignment. Optional `end_date` is exclusive and must be after `start_date`. `PATCH .../assignments/:assignmentId` with `{ end_date }` closes an open window, the same close admin unassign uses.
 
-A `start_date` before today in America/New_York still saves, and the response includes `warning`. Accrual is computed from assignment windows when a statement, ledger, or payout-due is read. Trips whose start date falls in the new window earn the manager's existing split for those months. Owner car statements and owner payouts do not change: manager share is the company's cost, not an owner deduction. A manager month already locked at the amount paid stays at that locked amount, and the difference carries into the next month. Already-recorded manager payouts are not rewritten.
+On all team-token manager assignment routes, a start date or end date before today in America/New_York is refused with `409 backdate_not_allowed`, and nothing is written. This includes `POST /managers/:id/assignments`, `PATCH /managers/:id/assignments/:assignmentId`, and the earlier `POST` and `DELETE /cars/:id/manager` routes. Today itself and future dates are allowed. Backdating is admin-only.
+
+Accrual is computed from assignment windows when a statement, ledger, or payout-due is read. Trips whose start date falls in the new window earn the manager's existing split. Owner car statements and owner payouts do not change: manager share is the company's cost, not an owner deduction. Already-recorded manager payouts are not rewritten.
 
 Each write and its `team_write_log` row are one D1 batch. Actions: `manager.create` (car_id null), `manager_assignment.create`, `manager_assignment.end`. Migration 0058 rebuilds `team_write_log` for those actions. Apply 0058 and 0059 by hand. Do not apply them from a deploy. Until 0058 is applied, these writes answer `409 migration_pending`.
 
