@@ -4,7 +4,7 @@ import { beforeEach, describe, test } from "node:test";
 
 import type { PortalEnv } from "../../lib/portal/env";
 import { handlePortal } from "../../lib/portal/handler";
-import { currentMonthEastern } from "../../lib/portal/ledger";
+import { currentMonthEastern, todayEastern } from "../../lib/portal/ledger";
 import { resetTeamRateLimit } from "../../lib/portal/team";
 import { createMemoryD1 } from "./memory-d1";
 import { call, devEnv, PANAMERICA, requireDb } from "./support";
@@ -173,7 +173,7 @@ describe("team connector manager setup", () => {
     assert.equal(assigned.status, 201, assigned.text);
     assert.equal(assigned.data?.assignment.manager_id, arielId);
     assert.equal(assigned.data?.assignment.end_date, null);
-    assert.match(String(assigned.data?.warning), /before the current month/);
+    assert.match(String(assigned.data?.warning), /before today/);
 
     const listed = await team(env, "GET", `/managers/${arielId}/assignments`, { token: READ });
     assert.equal(listed.status, 200, listed.text);
@@ -248,8 +248,8 @@ describe("team connector manager setup", () => {
     });
     assert.equal(assigned.status, 201, assigned.text);
     assert.equal(typeof assigned.data?.warning, "string");
-    assert.match(assigned.data.warning, /before the current month/);
-    assert.match(assigned.data.warning, new RegExp(currentMonthEastern()));
+    assert.match(assigned.data.warning, /before today/);
+    assert.match(assigned.data.warning, new RegExp(todayEastern()));
     assert.ok("2026-11-01" < `${currentMonthEastern()}-01`);
 
     const statementAfter = await team(env, "GET", `/cars/${carId}/statement?month=2026-11`);
@@ -287,4 +287,183 @@ describe("team connector manager setup", () => {
     const count = await requireDb(env).prepare(`SELECT COUNT(*) AS n FROM managers`).first<{ n: number }>();
     assert.equal(Number(count?.n), 0);
   });
+
+  test("manager contact details are saved but do not reach the team write log", async () => {
+    const env = envWith();
+    const created = await team(env, "POST", "/managers", {
+      body: { name: "Private Contact", email: "private@example.com", phone: "3055550100" },
+    });
+    assert.equal(created.status, 201, created.text);
+    for (const token of [FULL, READ, EXPENSE]) {
+      const log = await team(env, "GET", "/write-log", { token });
+      assert.equal(log.status, 200, log.text);
+      assert.equal(log.data.entries.length, 1);
+      assert.equal(log.text.includes("private@example.com"), false);
+      assert.equal(log.text.includes("+13055550100"), false);
+      assert.equal(log.data.entries[0].after.hasContactEmail, true);
+      assert.equal(log.data.entries[0].after.hasContactPhone, true);
+    }
+    const saved = await requireDb(env)
+      .prepare("SELECT contact_email, contact_phone FROM managers WHERE id = ?")
+      .bind(created.data.manager.id)
+      .first<any>();
+    assert.equal(saved.contact_email, "private@example.com");
+    assert.equal(saved.contact_phone, "+13055550100");
+  });
+
+  async function setupTwoManagers(env: PortalEnv): Promise<[number, number]> {
+    const ids: number[] = [];
+    for (const name of ["Window One", "Window Two"]) {
+      const created = await team(env, "POST", "/managers", { body: { name } });
+      assert.equal(created.status, 201, created.text);
+      ids.push(created.data.manager.id);
+      await seedRate(env, created.data.manager.id);
+    }
+    return [ids[0], ids[1]];
+  }
+
+  test("bounded assignments record both the start and the end in car history", async () => {
+    const env = envWith();
+    const db = requireDb(env);
+    const [a, b] = await setupTwoManagers(env);
+    for (const [n, start, end] of [
+      [1, "2026-11-03", "2026-12-01"],
+      [2, "2099-01-01", "2099-02-01"],
+      [3, "2026-11-03", "2099-02-01"],
+    ] as const) {
+      const car = await seedCar(env, n);
+      const previous = await team(env, "POST", "/managers/" + a + "/assignments", {
+        body: { car_id: car, start_date: "2026-11-01" },
+      });
+      assert.equal(previous.status, 201, previous.text);
+      const bounded = await team(env, "POST", "/managers/" + b + "/assignments", {
+        body: { car_id: car, start_date: start, end_date: end },
+      });
+      assert.equal(bounded.status, 201, bounded.text);
+      const history = await db
+        .prepare("SELECT manager_id, start_date, end_date FROM car_assignment_history WHERE car_id = ? ORDER BY id")
+        .bind(car)
+        .all<any>();
+      const tail = history.results.slice(-3).map((r) => ({ ...r }));
+      assert.deepEqual(tail, [
+        { manager_id: a, start_date: "2026-11-01", end_date: start },
+        { manager_id: b, start_date: start, end_date: end },
+        { manager_id: null, start_date: end, end_date: null },
+      ]);
+    }
+    const emptyCar = await seedCar(env, 4);
+    const past = await team(env, "POST", "/managers/" + a + "/assignments", {
+      body: { car_id: emptyCar, start_date: "2026-11-05", end_date: "2026-11-10" },
+    });
+    assert.equal(past.status, 201, past.text);
+    const recorded = await db
+      .prepare("SELECT start_date, end_date FROM car_assignment_history WHERE car_id = ? AND manager_id = ?")
+      .bind(emptyCar, a)
+      .first<any>();
+    assert.deepEqual({ ...recorded }, { start_date: "2026-11-05", end_date: "2026-11-10" });
+  });
+
+  test("concurrent assignment and end writes roll back when the car changed", async () => {
+    const env = envWith();
+    const db: any = requireDb(env);
+    const [a, b] = await setupTwoManagers(env);
+    const car = await seedCar(env, 1);
+    const original = db.batch.bind(db);
+
+    async function interleave(inner: () => Promise<unknown>, outer: () => Promise<{ status: number; data: any; text: string }>) {
+      let injected = false;
+      db.batch = async (statements: any[]) => {
+        if (!injected) {
+          injected = true;
+          await inner();
+        }
+        return original(statements);
+      };
+      try {
+        return await outer();
+      } finally {
+        db.batch = original;
+      }
+    }
+
+    const bounded = (manager: number) =>
+      team(env, "POST", "/managers/" + manager + "/assignments", {
+        body: { car_id: car, start_date: "2026-11-01", end_date: "2026-12-01" },
+      });
+    const raced = await interleave(
+      async () => assert.equal((await bounded(b)).status, 201),
+      () => bounded(a)
+    );
+    assert.equal(raced.status, 409, raced.text);
+    assert.equal(raced.data.reason, "assignment_changed");
+    const rows = await db.prepare("SELECT manager_id FROM car_manager_assignments WHERE car_id = ?").bind(car).all();
+    assert.deepEqual(rows.results.map((r: any) => Number(r.manager_id)), [b]);
+    const countLogs = async (action: string) =>
+      Number((await db.prepare("SELECT COUNT(*) AS n FROM team_write_log WHERE car_id = ? AND action = ?").bind(car, action).first()).n);
+    assert.equal(await countLogs("manager_assignment.create"), 1);
+
+    const open = await team(env, "POST", "/managers/" + a + "/assignments", {
+      body: { car_id: car, start_date: "2026-12-01" },
+    });
+    assert.equal(open.status, 201, open.text);
+    const end = (date: string) =>
+      team(env, "PATCH", "/managers/" + a + "/assignments/" + open.data.assignment.id, { body: { end_date: date } });
+    const endRace = await interleave(
+      async () => assert.equal((await end("2026-12-10")).status, 200),
+      () => end("2026-12-20")
+    );
+    assert.equal(endRace.status, 409, endRace.text);
+    assert.equal(await countLogs("manager_assignment.end"), 1);
+    const ended = await db.prepare("SELECT end_date FROM car_manager_assignments WHERE id = ?").bind(open.data.assignment.id).first();
+    assert.equal(ended.end_date, "2026-12-10");
+  });
+
+  test("an earlier day in the current month warns; today and future dates do not", async (t) => {
+    const env = envWith();
+    const [a] = await setupTwoManagers(env);
+    const cars = [await seedCar(env, 1), await seedCar(env, 2), await seedCar(env, 3)];
+    t.mock.timers.enable({ apis: ["Date"], now: new Date("2027-01-15T17:00:00Z") });
+    try {
+      const dates = ["2027-01-03", "2027-01-15", "2027-01-20"];
+      for (let i = 0; i < dates.length; i++) {
+        const result = await team(env, "POST", "/managers/" + a + "/assignments", {
+          body: { car_id: cars[i], start_date: dates[i] },
+        });
+        assert.equal(result.status, 201, result.text);
+        if (i === 0) assert.match(String(result.data.warning), /before today \(2027-01-15\)/);
+        else assert.equal(result.data.warning, undefined);
+      }
+    } finally {
+      t.mock.timers.reset();
+    }
+  });
+
+  test("a failed audit insert rolls back manager creation, assignment and ending", async () => {
+    const memory = createMemoryD1();
+    const env = envWith(memory);
+    const [a, b] = await setupTwoManagers(env);
+    const car = await seedCar(env, 1);
+    const open = await team(env, "POST", "/managers/" + a + "/assignments", {
+      body: { car_id: car, start_date: "2026-11-01" },
+    });
+    assert.equal(open.status, 201, open.text);
+    const snapshot = async () => {
+      const out: unknown[] = [];
+      for (const table of ["managers", "car_manager_assignments", "car_assignment_history", "team_write_log"]) {
+        out.push((await memory.prepare("SELECT * FROM " + table + " ORDER BY id").all()).results);
+      }
+      return JSON.stringify(out);
+    };
+    const before = await snapshot();
+    memory.exec("CREATE TRIGGER fail_review_audit BEFORE INSERT ON team_write_log WHEN NEW.agent_name <> '' BEGIN SELECT RAISE(ABORT, 'audit failed'); END;");
+    await team(env, "POST", "/managers", { body: { name: "Rollback Manager" } }).catch(() => null);
+    await team(env, "POST", "/managers/" + b + "/assignments", {
+      body: { car_id: car, start_date: "2026-12-01", end_date: "2026-12-10" },
+    }).catch(() => null);
+    await team(env, "PATCH", "/managers/" + a + "/assignments/" + open.data.assignment.id, {
+      body: { end_date: "2026-12-15" },
+    }).catch(() => null);
+    assert.equal(await snapshot(), before);
+  });
+
 });

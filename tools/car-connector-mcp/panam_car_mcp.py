@@ -2038,7 +2038,7 @@ def build_server():
     def panam_assign_manager_car(manager_id: int, car_id: int, start_date: str, end_date: str | None = None) -> dict:
         """Full team token: assign car_id to manager_id from start_date, optional exclusive end_date.
         Overlap is refused with the same window rules as the admin managers page. A start_date before
-        the current month returns a warning: past manager share is recomputed at the existing split."""
+        today (Eastern) returns a warning: past manager share is recomputed at the existing split."""
         return assign_manager_car(manager_id, car_id, start_date, end_date)
 
     @mcp.tool()

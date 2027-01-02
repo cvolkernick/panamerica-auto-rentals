@@ -16,15 +16,15 @@
  *   GET   /api/portal/team/managers/:id/assignments
  *         already served by team-manager-assignments.ts.
  *
- * Split writes stay admin-only. A start_date before the current Eastern month returns a
+ * Split writes stay admin-only. A start_date before today in Eastern time returns a
  * warning: accrual is recomputed from the assignment windows at the existing split.
  */
-import { carIsRetired, guardConflictCode, managerChangeStatements } from "./car-history";
+import { carIsRetired, guardConflictCode, MANAGER_ROUTE_REASON, managerChangeStatements, openSegment } from "./car-history";
 import { getCarById } from "./db";
-import type { PortalD1 } from "./d1";
+import type { D1Prepared, PortalD1 } from "./d1";
 import { normalizeLoginEmail } from "./email";
 import { json, readJson, validationError } from "./http";
-import { currentMonthEastern, todayEastern } from "./ledger";
+import { todayEastern } from "./ledger";
 import {
   closeAssignment,
   getManager,
@@ -115,14 +115,98 @@ function positiveId(raw: unknown): number | null {
 }
 
 function retroactiveWarning(startDate: string): string | null {
-  const monthStart = `${currentMonthEastern()}-01`;
-  if (startDate >= monthStart) return null;
+  const today = todayEastern();
+  if (startDate >= today) return null;
   return (
-    `start_date ${startDate} is before the current month (${currentMonthEastern()}). ` +
-    "Manager share for trips already in those months is recomputed at the manager's existing split. " +
+    `start_date ${startDate} is before today (${today}). ` +
+    "Manager share for trips already in this window is recomputed at the manager's existing split. " +
     "Owner statements and owner payouts are unchanged. A manager month locked at the amount paid stays locked, " +
     "and the difference carries into the next month."
   );
+}
+
+const ASSIGNMENT_CHANGED = "length(agent_name) BETWEEN 1 AND 80";
+
+function isAssignmentChanged(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes("CHECK constraint failed") && message.includes(ASSIGNMENT_CHANGED);
+}
+
+/**
+ * Capture the car's assignments and car history before planning. The returned statement goes first
+ * in the write batch. If anything changed in between, it violates a CHECK (the real agent name is
+ * always 1-80 characters) and the whole batch rolls back. Otherwise it writes nothing.
+ * Closed assignments are not protected by the unique index on open assignments.
+ */
+async function assignmentGuard(db: PortalD1, carId: number, assignment?: { managerId: number; startDate: string }) {
+  const segment = await openSegment(db, carId);
+  const parts = [
+    "(SELECT json_group_array(json_array(id, manager_id, start_date, end_date)) FROM " +
+      "(SELECT id, manager_id, start_date, end_date FROM car_manager_assignments WHERE car_id = ? ORDER BY id))",
+  ];
+  if (segment !== "missing_table") {
+    parts.push("(SELECT json_group_array(json_array(id, owner_id, manager_id, start_date)) FROM " +
+      "(SELECT id, owner_id, manager_id, start_date FROM car_assignment_history WHERE car_id = ? AND end_date IS NULL ORDER BY id))");
+  }
+  const conditions: string[] = [];
+  const binds: unknown[] = [carId];
+  for (const part of parts) {
+    const row = await db.prepare(`SELECT ${part} AS snapshot`).bind(carId).first<{ snapshot: string }>();
+    conditions.push(`${part} IS NOT ?`);
+    binds.push(carId, row?.snapshot ?? "[]");
+  }
+  if (assignment) {
+    if (segment !== "missing_table") {
+      conditions.push("EXISTS (SELECT 1 FROM cars WHERE id = ? AND status = 'retired')");
+      binds.push(carId);
+    }
+    conditions.push("NOT EXISTS (SELECT 1 FROM manager_share_rates WHERE manager_id = ? AND effective_from <= ?)");
+    binds.push(assignment.managerId, assignment.startDate);
+  }
+  return db
+    .prepare(
+      `INSERT INTO team_write_log (agent_name, action, car_id, entity_id)
+       SELECT '', 'manager_assignment.create', ?, 0
+       WHERE ${conditions.join(" OR ")}`
+    )
+    .bind(...binds);
+}
+
+/** Record both ends of a bounded assignment in the permanent car history. */
+async function boundedHistoryStatements(
+  db: PortalD1, carId: number, managerId: number, startDate: string, endDate: string, actorId: number
+): Promise<D1Prepared[]> {
+  const segment = await openSegment(db, carId);
+  if (!segment || segment === "missing_table" || endDate <= segment.start_date) return [];
+  const begin = startDate < segment.start_date ? segment.start_date : startDate;
+  const close = (date: string) =>
+    db.prepare(
+      `UPDATE car_assignment_history
+          SET end_date = ?, end_kind = 'manager_transfer', end_reason = ?, closed_by = ?,
+              closed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')
+        WHERE id = ? AND end_date IS NULL`
+    ).bind(date, MANAGER_ROUTE_REASON, actorId, segment.id);
+  const statements: D1Prepared[] = [];
+  const current = segment.manager_id === null ? null : Number(segment.manager_id);
+  if (current === managerId) {
+    statements.push(close(endDate));
+  } else {
+    statements.push(close(begin));
+    statements.push(
+      db.prepare(
+        `INSERT INTO car_assignment_history
+           (car_id, owner_id, manager_id, start_date, end_date, start_kind, end_kind, reason, end_reason, created_by, closed_by, closed_at)
+         VALUES (?, ?, ?, ?, ?, 'manager_transfer', 'manager_transfer', ?, ?, ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ','now'))`
+      ).bind(carId, segment.owner_id, managerId, begin, endDate, MANAGER_ROUTE_REASON, MANAGER_ROUTE_REASON, actorId, actorId)
+    );
+  }
+  statements.push(
+    db.prepare(
+      `INSERT INTO car_assignment_history (car_id, owner_id, manager_id, start_date, start_kind, reason, created_by)
+       VALUES (?, ?, NULL, ?, 'manager_transfer', ?, ?)`
+    ).bind(carId, segment.owner_id, endDate, MANAGER_ROUTE_REASON, actorId)
+  );
+  return statements;
 }
 
 /** True when [start, end) overlaps another assignment on the same car. end null means open. */
@@ -200,7 +284,8 @@ async function createManager(request: Request, db: PortalD1, agent: string): Pro
     carId: null,
     entityId: "last_insert",
     before: null,
-    after: { name, email, phone, accountId: null, shareBps: null },
+    // The write log is readable by read and expense tokens; never copy manager contact details into it.
+    after: { name, hasContactEmail: email !== null, hasContactPhone: phone !== null, accountId: null, shareBps: null },
   });
   if (typeof db.batch !== "function") throw new Error("d1_batch_required");
   let managerId: number;
@@ -303,6 +388,7 @@ async function assignCar(request: Request, db: PortalD1, managerId: number, agen
   const floor = await firstRateError(db, managerId, startDate);
   if (floor) return floor;
 
+  const guard = await assignmentGuard(db, carId, { managerId, startDate });
   const history = await listAssignmentsForCar(db, carId);
   const plan = planAssignment(history, { managerId, startDate });
   if (!plan.ok) {
@@ -323,19 +409,16 @@ async function assignCar(request: Request, db: PortalD1, managerId: number, agen
   const actorId = await teamActorId(db);
   if (actorId === null) return json({ error: "server_error", reason: "no_admin_owner" }, 500);
 
-  const today = todayEastern();
-  const coversToday = endDate === null || endDate > today;
-  const historyChange = coversToday
-    ? await managerChangeStatements(db, carId, managerId, startDate, actorId)
-    : plan.close
-      ? await managerChangeStatements(db, carId, null, plan.close.endDate, actorId)
-      : [];
+  const historyChange =
+    endDate === null
+      ? await managerChangeStatements(db, carId, managerId, startDate, actorId)
+      : await boundedHistoryStatements(db, carId, managerId, startDate, endDate, actorId);
 
   const beforeOpen = history.find((row) => row.end_date === null) ?? null;
   if (!plan.open) return json({ error: "server_error" }, 500);
   if (typeof db.batch !== "function") throw new Error("d1_batch_required");
 
-  const statements = [];
+  const statements: D1Prepared[] = [guard];
   if (plan.close) {
     statements.push(
       db
@@ -389,6 +472,7 @@ async function assignCar(request: Request, db: PortalD1, managerId: number, agen
   try {
     await db.batch(statements);
   } catch (error) {
+    if (isAssignmentChanged(error)) return json({ error: "conflict", reason: "assignment_changed" }, 409);
     if (openAssignmentConflict(error)) return json({ error: "conflict", reason: "car_has_manager" }, 409);
     const code = guardConflictCode(error);
     if (code) return json({ error: "conflict", reason: code }, 409);
@@ -430,6 +514,13 @@ async function endAssignment(
   if (!isRealDate(value.end_date)) return validationError({ end_date: "Use a real date as YYYY-MM-DD." });
   const endDate = value.end_date;
 
+  const located = await db
+    .prepare(`SELECT car_id FROM car_manager_assignments WHERE id = ? AND manager_id = ?`)
+    .bind(assignmentId, managerId)
+    .first<{ car_id: number }>();
+  if (!located) return json({ error: "assignment_not_found" }, 404);
+  const guard = await assignmentGuard(db, Number(located.car_id));
+
   const row = await db
     .prepare(
       `SELECT a.id, a.car_id, a.manager_id, a.start_date, a.end_date, a.created_at,
@@ -443,6 +534,7 @@ async function endAssignment(
     .bind(assignmentId)
     .first<AssignmentRow>();
   if (!row || Number(row.manager_id) !== managerId) return json({ error: "assignment_not_found" }, 404);
+  if (typeof db.batch !== "function") throw new Error("d1_batch_required");
   if (row.end_date !== null) return json({ error: "conflict", reason: "already_ended" }, 409);
   if (endDate <= row.start_date) {
     return validationError({ end_date: `Use a date after ${row.start_date}, when this assignment started.` });
@@ -460,8 +552,16 @@ async function endAssignment(
     after: { ...assignmentPayload(row), end_date: endDate, open: false },
   });
   try {
-    await closeAssignment(db, assignmentId, endDate, [...historyChange, log]);
+    const guarded: PortalD1 = {
+      prepare: (query: string) => db.prepare(query),
+      batch: (statements: D1Prepared[]) => {
+        if (typeof db.batch !== "function") throw new Error("d1_batch_required");
+        return db.batch([guard, ...statements]);
+      },
+    };
+    await closeAssignment(guarded, assignmentId, endDate, [...historyChange, log]);
   } catch (error) {
+    if (isAssignmentChanged(error)) return json({ error: "conflict", reason: "assignment_changed" }, 409);
     const code = guardConflictCode(error);
     if (code) return json({ error: "conflict", reason: code }, 409);
     throw error;
