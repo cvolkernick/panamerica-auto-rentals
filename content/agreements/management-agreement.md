@@ -1,6 +1,6 @@
 # Panamerica Fleet Management Agreement
 
-Version: Final v2026-12-23 (supersedes Final v2026-12-22)
+Version: Final v2027-01-01 (supersedes Final v2026-12-23)
 Panamerica Auto, LLC , a Florida limited liability company (document number L26000295877), doing business as Panamerica Auto Rentals.
 Plan: Fleet Management, Panamerica's single management plan. Panamerica's Management Fee is a percentage of Trip Earnings that depends on the length of each trip:
 | Trip length (per reservation) | Panamerica Management Fee | Owner keeps |
@@ -163,7 +163,7 @@ This Agreement is governed by Florida law. It is the entire agreement between th
 ## 19. Title documents
 
 19.1 Owner remains the titleholder (Section 11). Owner keeps the original title, or it stays with Owner's lienholder. Company does not hold, sign, transfer, or retain any original title document, and this Agreement does not authorize Company to do so.
-19.2 At enrollment, Owner gives Company a copy of the title (showing title status and any lienholder) and a copy of the current registration, and records the title status and lienholder in Exhibit A. Owner keeps the registration current for the whole term and gives Company a copy of each renewal.
+19.2 At enrollment, Owner gives Company a copy of the current registration, and records the title status and lienholder in Exhibit A. Owner keeps the registration current for the whole term and gives Company a copy of each renewal.
 19.3 Owner notifies Company promptly of any change to the title, lien, or registration, including a loan payoff, a lien release, or a change in title status.
 
 ## 20. Accident, damage, and repair downtime
