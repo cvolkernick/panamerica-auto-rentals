@@ -313,7 +313,11 @@ describe("team maintenance file and approval reads", () => {
       const approvalWrite = await team(f.env, FULL, method, `/maintenance/${f.item}/approval`, method === "DELETE" ? undefined : {});
       assert.ok(approvalWrite.status === 405 || approvalWrite.status === 404, `${method} approval ${approvalWrite.text}`);
       const fileWrite = await team(f.env, FULL, method, `/maintenance/${f.item}/files`, method === "DELETE" ? undefined : {});
-      assert.equal(fileWrite.status, 404, `${method} files ${fileWrite.text}`);
+      if (method === "POST") {
+        assert.notEqual(fileWrite.status, 404, `${method} files ${fileWrite.text}`);
+      } else {
+        assert.equal(fileWrite.status, 404, `${method} files ${fileWrite.text}`);
+      }
     }
   });
 });

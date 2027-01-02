@@ -393,7 +393,10 @@ async function dispatch(
   }
   if (match.kind === "files" || match.kind === "file") {
     if (actor.type === "connector") {
-      // Team tokens may list and stream files already linked to the item. Uploads and removals stay 404.
+      // Team tokens may list, stream, and (full token) upload files. Removals stay 404.
+      if (match.kind === "files" && method === "POST") {
+        return uploadFileToItem(request, db, match.itemId, actor, managerCars, env);
+      }
       if (method !== "GET" && method !== "HEAD") return json({ error: "not_found" }, 404);
       if (match.kind === "files") return listTeamMaintenanceFiles(db, match.itemId);
       if (!env) return json({ error: "not_found" }, 404);
