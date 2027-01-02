@@ -18,7 +18,7 @@ export type ConnectorTool = {
 export const CONNECTOR_DOC = {
   title: "Team connector (MCP)",
   updated: "2027-01-02",
-  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + review items + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads",
+  version: "FE-4 + manager lookup + read-only token + approved expense batches + owner payout token + renter charges + trip imports + review items + business financials read + maintenance + expense receipts + business expense read and edit + team maintenance files and approval reads + manager ledger reads + manager split reads + team maintenance file upload",
 } as const;
 
 /** Per-entry ceiling for expenses and income, in cents. Must equal MAX_ENTRY_CENTS in team-store.ts. */
@@ -281,6 +281,12 @@ export const CONNECTOR_TOOLS: readonly ConnectorTool[] = [
   { name: "panam_unlink_maintenance", access: "write", summary: "Full token: soft-unlink a maintenance record. The expense or request line stays." },
   { name: "panam_list_maintenance_files", access: "read", summary: "List files linked to a maintenance item (id, name, mime, size, uploaded_at). Full or read token." },
   { name: "panam_download_maintenance_file", access: "read", summary: "Save a file linked to a maintenance item to a new local file. 404 if that file is not linked to the item. Full or read token." },
+  {
+    name: "panam_upload_maintenance_file",
+    access: "write",
+    summary:
+      "Full token: upload a quote, invoice, statement, photo or other file onto a maintenance item (PDF, JPG, PNG or HEIC, up to 10 MB). Same storage as the admin UI. Does not change status, approvals, estimates, or money.",
+  },
   { name: "panam_get_maintenance_approval", access: "read", summary: "Read a maintenance item's current approval revision, amount, owner and admin steps, and revision history. Full or read token." },
   { name: "panam_list_expense_approvals", access: "read", summary: "Read the pending expense-approvals queue (item, car, owner id, amount, stage, submitted time). Full, read, or expense token." },
 ];
@@ -305,7 +311,7 @@ export const CONNECTOR_NOT_SUPPORTED: readonly string[] = [
   "Guest names, emails, phone numbers or addresses from trip import CSVs. Import responses carry trip, car and money fields only.",
   "Business financials line items as a list: GET /business-financials stays monthly rollups only. The connector can add a business expense, read one by id, and edit one (full token; a single read also works with the read token). It never lists every business expense, never deletes one, and never reads or writes business revenue lines.",
   "Payouts by any token other than the payout token (one allow-listed owner) or the ops payout token (any owner), period close, or changing the fee tiers.",
-  "Maintenance for the expense, payout, or ops payout token. Reopening a maintenance item, deleting one, or linking a reimbursement.",
+  "Maintenance for the expense, payout, or ops payout token. Reopening a maintenance item, deleting one, linking a reimbursement, or removing a maintenance file.",
 ];
 
 /** Rules every write follows. */
@@ -324,7 +330,7 @@ export const CONNECTOR_RULES: readonly string[] = [
   "Review items: the full and read tokens can list and read them. Dismiss needs the full token, stamps only the review item, and does not change trips, Wheelbase payments, or payouts. The expense, payout, and ops payout tokens are refused.",
   "The create-only expense token cannot add, edit or delete an expense directly. It proposes a batch; an admin approves that exact batch in the portal; only then can it write those stored entries, once.",
   "Receipts: the full team token attaches, replaces and removes receipt files on car and business expenses; the expense token can attach a receipt to a car expense that has none (never replace or remove) and download car expense receipts; the read token downloads only; payout tokens are refused. A replaced or removed file is deleted for good. Car expense receipt changes are write-log rows (expense.update). A team PATCH of a business expense is a write-log row (business_expense.update, no car). Business expense create and receipt changes stay a structured server log line.",
-  "Maintenance writes are audit events on the item, not team write-log rows. The expense, payout, and ops payout tokens are refused before any read. A read token can list and get items only. Linking does not create or change an expense.",
+  "Maintenance writes are audit events on the item, not team write-log rows, except a file upload which writes one team_write_log row (maintenance.file_upload). The expense, payout, and ops payout tokens are refused before any read. A read token can list and get items only. Linking does not create or change an expense. A file upload does not change item status, approvals, estimates, or any money.",
 ];
 
 /** JSON body for GET /api/portal/admin/connector-capabilities (admin session only). */

@@ -63,6 +63,7 @@ serves it back only through the token-gated download tools or the signed-in port
 | `panam_get_maintenance(item_id)` | `GET /maintenance/:id` (activity and links) | read |
 | `panam_list_maintenance_files(item_id)` | `GET /maintenance/:id/files` (full or read token) | read |
 | `panam_download_maintenance_file(item_id, file_id, save_to)` | `GET /maintenance/:id/files/:fileId` (full or read token; 404 if not linked) | read |
+| `panam_upload_maintenance_file(item_id, kind, file_path or content+filename)` | `POST /maintenance/:id/files` (full token; multipart `file` + `kind`; PDF/JPG/PNG/HEIC, <=10 MB) | write |
 | `panam_get_maintenance_approval(item_id)` | `GET /maintenance/:id/approval` (full or read token) | read |
 | `panam_list_expense_approvals(status?)` | `GET /expense-approvals?status=pending` (full, read, or expense token) | read |
 | `panam_add_maintenance(car_id, title, category, ...)` | `POST /cars/:id/maintenance` (full token; does not create an expense) | write |
